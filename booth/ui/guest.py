@@ -78,6 +78,39 @@ DONE_QUICK_S = 10.0
 #: live image: between the bar and the picture there is no room, and what the
 #: camera shows up there is ceiling anyway.
 FORMAT_W, FORMAT_H, FORMAT_GAP, FORMAT_Y = 164, 124, 16, 104
+
+
+def close_over_picture(parent, *, on_click=None, icon_ratio: float = 0.40, shadow=None):
+    """The X that sits on top of a picture: abort a series, close an enlargement.
+
+    Those two are the only buttons that stand on something else rather than on
+    the page, so they are the only ones allowed their own look: dark glass
+    with a white symbol, which reads on a bright wall and on a dark suit alike.
+    One red and one grey X for the same gesture was a difference without a
+    meaning.
+    """
+    return Button(parent, shape="circle", bg=theme.with_alpha(theme.BONE, 0.72),
+                  fg=QColor("#FFFFFF"), border=None, icon=theme.ICON_CLOSE,
+                  icon_ratio=icon_ratio, shadow=shadow, on_click=on_click)
+
+
+def answer(parent, *, text: str = "", icon=None, icon_colour=None, on_click=None,
+           shape: str = "pill", icon_ratio: float = 0.42, shadow=None) -> "Button":
+    """Every answer a guest gives looks the same.
+
+    There used to be five different fills on this screen: amber for start,
+    green for keep, bone for delete, a third shade for yes and no, and a bare
+    outline for done. Nobody could say what the colours meant, and the one
+    that mattered least was the loudest.
+
+    So: one style for every answer. What the button does is in its word or its
+    symbol, and only the symbol carries colour - a green check, a red bin.
+    Loud is reserved for START, quiet for the way back.
+    """
+    return Button(parent, shape=shape, bg=theme.INK_3,
+                  fg=icon_colour or theme.BONE, border=theme.LINE, border_w=2,
+                  font=theme.font(38, bold=True), text=text, icon=icon,
+                  icon_ratio=icon_ratio, shadow=shadow, on_click=on_click)
 ROW_GAP = 38
 THUMB_W, THUMB_H, THUMB_FRAME = 112, 75, 4
 
@@ -287,56 +320,32 @@ class GuestScreen(QWidget):
                                 subfont=theme.font(24, weight=QFont.Weight.DemiBold),
                                 shadow=(theme.AMBER, 0.28, 6, 18), on_click=self._on_start)
         round_shadow = (SHADOW, 0.16, 6, 18)
-        self.redo_btn = Button(self, shape="circle", bg=theme.INK_2, fg=theme.BONE,
-                               border=theme.LINE, border_w=2, icon=theme.ICON_REDO,
-                               icon_ratio=0.48, shadow=round_shadow,
-                               on_click=lambda: self._act("redo_last"))
+        self.redo_btn = answer(self, shape="circle", icon=theme.ICON_REDO, icon_ratio=0.48,
+                               shadow=round_shadow, on_click=lambda: self._act("redo_last"))
         # Stadium, not circle: as circles at this size they reached down over
         # the time bar at the bottom edge. The wider shape also matches the
         # answers to the printing question right beside them in the flow.
-        self.keep_btn = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
-                               icon=theme.ICON_CHECK, icon_ratio=0.42, shadow=round_shadow,
-                               on_click=lambda: self._act("keep"))
-        self.discard_btn = Button(self, shape="pill", bg=theme.INK_2, fg=theme.ERR,
-                                  border=theme.LINE, border_w=2, icon=theme.ICON_TRASH,
-                                  icon_ratio=0.42, shadow=round_shadow,
-                                  on_click=lambda: self._act("discard"))
-        self.print_btn = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
-                                font=theme.font(30, bold=True), text="Drucken",
-                                subfont=theme.font(15, weight=QFont.Weight.DemiBold),
-                                shadow=None, on_click=self._on_print)
+        self.keep_btn = answer(self, icon=theme.ICON_CHECK, icon_colour=theme.SAGE,
+                               shadow=round_shadow, on_click=lambda: self._act("keep"))
+        self.discard_btn = answer(self, icon=theme.ICON_TRASH, icon_colour=theme.ERR,
+                                  shadow=round_shadow, on_click=lambda: self._act("discard"))
         # Abort, top right. One press, two meanings: if a shot is running it
         # alone is thrown away and the series waits on; if none is running the
         # series is meant. Deliberately without a confirmation - that would
         # cost exactly the seconds you press the button for.
-        self.abort_btn = Button(self, shape="circle", bg=theme.with_alpha(theme.BONE, 0.72),
-                                fg=QColor("#FFFFFF"), border=None, icon=theme.ICON_CLOSE,
-                                icon_ratio=0.38, shadow=bar_shadow,
-                                on_click=self._on_abort)
+        self.abort_btn = close_over_picture(self, icon_ratio=0.38, shadow=bar_shadow,
+                                            on_click=self._on_abort)
         place(self.abort_btn, theme.STAGE_W - RAND - 72, RAND, 72, 72)
         self.abort_btn.hide()
         # Drucken ist eine Frage, kein Knopf, der mehrfach gedrückt werden kann.
         # Am ersten Abend haben Kinder den alten Knopf gedrückt, so oft er sich
         # drücken liess: vier Ausdrucke desselben Bildes, und das Fertig daneben
         # hat niemand gesehen.
-        # Both answers in the same colour: the question is a real question,
-        # and nothing on the screen should push towards one of the two.
-        self.print_yes = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
-                                border=theme.LINE, border_w=2,
-                                font=theme.font(38, bold=True), text="Ja",
-                                shadow=None, on_click=lambda: self._print_step("copies"))
-        self.print_no = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
-                               border=theme.LINE, border_w=2,
-                               font=theme.font(38, bold=True), text="Nein",
-                               shadow=None, on_click=lambda: self._act("cancel"))
+        self.print_yes = answer(self, text="Ja", on_click=lambda: self._print_step("copies"))
+        self.print_no = answer(self, text="Nein", on_click=lambda: self._act("cancel"))
         self.copy_btns: list[Button] = []
         self.print_cancel = self._ghost("Zurück", lambda: self._print_step("ask"))
-        # Not a ghost any more. It is the only way out of the result screen
-        # when there is nothing to print, and it was read as decoration.
-        self.done_btn = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
-                               border=theme.LINE, border_w=2,
-                               font=theme.font(38, bold=True), text="Fertig",
-                               shadow=None, on_click=lambda: self._act("cancel"))
+        self.done_btn = answer(self, text="Fertig", on_click=lambda: self._act("cancel"))
         self.back_btn = self._ghost("Zurück", lambda: self._act("cancel"))
         self.layout_btns: list[Button] = []
         #: The format switch at the top of the start screen. One chip per
@@ -344,7 +353,7 @@ class GuestScreen(QWidget):
         #: switch and the row stays away entirely.
         self.format_btns: list[Button] = []
         self.actions = [self.kicker, self.start_btn, self.redo_btn, self.keep_btn,
-                        self.discard_btn, self.print_btn, self.done_btn, self.back_btn,
+                        self.discard_btn, self.done_btn, self.back_btn,
                         self.print_yes, self.print_no, self.print_cancel]
         for w in self.actions:
             w.hide()
@@ -367,10 +376,9 @@ class GuestScreen(QWidget):
         self.picture_card = PictureCard(self.picture_overlay, on_print=self._print)
         # Close as a round red button in the top right corner - that is where
         # people look for it, and at 88 pixels (about 15 mm) any finger hits it.
-        self.picture_close = Button(self.picture_overlay, shape="circle", bg=theme.ERR,
-                                    fg=QColor("#FFFFFF"), border=None, icon=theme.ICON_CLOSE,
-                                    icon_ratio=0.42, shadow=(SHADOW, 0.25, 4, 14),
-                                    on_click=lambda: self.picture_overlay.close_overlay())
+        self.picture_close = close_over_picture(
+            self.picture_overlay, icon_ratio=0.42, shadow=(SHADOW, 0.25, 4, 14),
+            on_click=lambda: self.picture_overlay.close_overlay())
         self.overlays = [self.status_overlay, self.light_overlay, self.picture_overlay]
         #: The light follows the finger at once; it is saved only once it rests.
         self.light_commit = QTimer(self)
@@ -949,10 +957,6 @@ class GuestScreen(QWidget):
         else:
             self._act("start", self.session.chosen_layout)
 
-    def _on_print(self) -> None:
-        if self.selected is not None:
-            self._print(self.selected)
-
     def _print_state(self) -> tuple[bool, str]:
         if not self.settings.printing_enabled:
             return False, "in den Einstellungen ausgeschaltet"
@@ -968,9 +972,7 @@ class GuestScreen(QWidget):
         hoechstens = max(1, int(self.settings.print_max_copies))
         while len(self.copy_btns) < hoechstens:
             n = len(self.copy_btns) + 1
-            btn = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
-                         font=theme.font(38, bold=True), text=f"{n}\u00d7", shadow=None,
-                         on_click=lambda _n=n: self._print_copies(_n))
+            btn = answer(self, text=f"{n}\u00d7", on_click=lambda _n=n: self._print_copies(_n))
             btn.hide()
             self.copy_btns.append(btn)
             self.actions.append(btn)
