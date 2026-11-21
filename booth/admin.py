@@ -328,6 +328,10 @@ def read_settings(config) -> dict[str, Any]:
                   "subtitle": booth_cfg.get("event_subtitle", "")},
         "layouts": [lay.to_dict() for lay in
                     build_layouts(float(booth_cfg.get("caption_size_mm", 4.5))).values()],
+        # Several formats may be on at once: the guests switch between them
+        # on the start screen. The first one in the list is what the booth
+        # starts with.
+        "active_layouts": list(booth_cfg.get("enabled_layouts") or []),
         "active_layout": (booth_cfg.get("enabled_layouts") or [None])[0],
         "backgrounds": [{"id": k, "name": v["name"],
                          "base": "#%02X%02X%02X" % v["base"],
@@ -440,6 +444,11 @@ def apply_settings(config, camera, payload: dict[str, Any]) -> dict[str, Any]:
 
     if "active_layout" in payload:
         put("enabled_layouts", [str(payload["active_layout"])])
+    if "active_layouts" in payload:
+        gewaehlt = [str(x) for x in (payload["active_layouts"] or []) if str(x)]
+        # Never all of them off: the booth would have nothing to take.
+        if gewaehlt:
+            put("enabled_layouts", gewaehlt)
     if "active_background" in payload:
         put("background_style", str(payload["active_background"]))
     for key, target in (("event_title", "title"), ("event_subtitle", "subtitle")):

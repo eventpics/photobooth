@@ -14,9 +14,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImageReader, QPainter
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPen
+from PySide6.QtWidgets import QAbstractButton, QWidget
 
 from booth.session import BoothSession, BoothSettings
 
@@ -74,6 +74,10 @@ PILL_W, PILL_H = 300, 148
 #: printer, no gallery, no code to scan. Long enough to see the picture, short
 #: enough that the next guests are not kept waiting.
 DONE_QUICK_S = 10.0
+#: The format tiles on the start screen. They sit over the top edge of the
+#: live image: between the bar and the picture there is no room, and what the
+#: camera shows up there is ceiling anyway.
+FORMAT_W, FORMAT_H, FORMAT_GAP, FORMAT_Y = 164, 124, 16, 104
 ROW_GAP = 38
 THUMB_W, THUMB_H, THUMB_FRAME = 112, 75, 4
 
@@ -84,6 +88,72 @@ ONLY_PICTURE = ("ready", "countdown", "capturing")
 #: abort button only appears there - review and result already have labelled
 #: buttons that say the same thing more plainly.
 ABBRECHBAR = ("ready", "await", "countdown", "capturing", "composing")
+
+
+class FormatTile(QAbstractButton):
+    """What the sheet will look like, as a small sketch to tap.
+
+    The guests pick the format here, so the tile shows the thing itself: a
+    sheet of paper with the pictures on it. A word like "grid3_text" says
+    nothing to anyone standing in front of the booth.
+    """
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.layout_data: dict[str, Any] = {}
+        self.layout_id = ""
+        self.selected = False
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.BlankCursor)
+
+    def set_layout(self, layout: dict[str, Any]) -> None:
+        self.layout_data = layout
+        self.layout_id = layout.get("id", "")
+        self.update()
+
+    def set_selected(self, on: bool) -> None:
+        if on != self.selected:
+            self.selected = on
+            self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        # A card behind it, because this sits over the live image: without it
+        # the sketch would stand on whatever the camera happens to see.
+        p.setPen(QPen(theme.BONE if self.selected else theme.with_alpha(theme.BONE, 0.35),
+                      3 if self.selected else 2))
+        p.setBrush(theme.INK_2 if self.selected else theme.with_alpha(theme.INK_2, 0.82))
+        p.drawRoundedRect(rect, 14, 14)
+        # The sheet itself, in the proportions it is printed in.
+        innen = rect.adjusted(12, 12, -12, -12)
+        blatt = QRectF(innen.left(), innen.top(), innen.width(), innen.width() / 1.5)
+        if blatt.height() > innen.height():
+            blatt.setHeight(innen.height())
+            blatt.setWidth(blatt.height() * 1.5)
+        blatt.moveCenter(innen.center())
+        p.setPen(QPen(theme.with_alpha(theme.BONE, 0.25), 1))
+        p.setBrush(QColor("#EFEBE1"))
+        p.drawRoundedRect(blatt, 5, 5)
+        p.setPen(Qt.PenStyle.NoPen)
+        farbe = theme.BONE if self.selected else theme.with_alpha(theme.BONE, 0.55)
+        for f in self.layout_data.get("frames") or []:
+            p.setBrush(farbe)
+            p.drawRoundedRect(QRectF(blatt.left() + f[0] * blatt.width(),
+                                     blatt.top() + f[1] * blatt.height(),
+                                     f[2] * blatt.width(), f[3] * blatt.height()), 2, 2)
+        bereich = self.layout_data.get("text_area")
+        if bereich:
+            feld = QRectF(blatt.left() + bereich[0] * blatt.width(),
+                          blatt.top() + bereich[1] * blatt.height(),
+                          bereich[2] * blatt.width(), bereich[3] * blatt.height())
+            p.setBrush(farbe)
+            for i, anteil in enumerate((0.56, 0.34)):
+                breit = feld.width() * anteil
+                p.drawRoundedRect(QRectF(feld.center().x() - breit / 2,
+                                         feld.center().y() - 3 + i * 5, breit, 2), 1, 1)
+        p.end()
 
 
 class _Bridge(QObject):
@@ -261,7 +331,12 @@ class GuestScreen(QWidget):
                                shadow=None, on_click=lambda: self._act("cancel"))
         self.copy_btns: list[Button] = []
         self.print_cancel = self._ghost("Zurück", lambda: self._print_step("ask"))
-        self.done_btn = self._ghost("Fertig", lambda: self._act("cancel"))
+        # Not a ghost any more. It is the only way out of the result screen
+        # when there is nothing to print, and it was read as decoration.
+        self.done_btn = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
+                               border=theme.LINE, border_w=2,
+                               font=theme.font(38, bold=True), text="Fertig",
+                               shadow=None, on_click=lambda: self._act("cancel"))
         self.back_btn = self._ghost("Zurück", lambda: self._act("cancel"))
         self.layout_btns: list[Button] = []
         #: The format switch at the top of the start screen. One chip per
@@ -341,32 +416,26 @@ class GuestScreen(QWidget):
             if gewaehlt:
                 self.session.choose_layout(gewaehlt)
         while len(self.format_btns) < len(layouts):
-            btn = Button(self, shape="pill", bg=None, fg=theme.DIM, border=theme.LINE,
-                         border_w=2, font=theme.font(20, bold=True), text="", shadow=None,
-                         on_click=None)
-            btn.layout_id = None
-            btn.clicked.connect(lambda _=False, b=btn: self._pick_format(b.layout_id))
-            btn.hide()
-            self.format_btns.append(btn)
-        for btn in self.format_btns[len(layouts):]:
-            btn.hide()
+            kachel = FormatTile(self)
+            kachel.clicked.connect(lambda _=False, k=kachel: self._pick_format(k.layout_id))
+            kachel.hide()
+            self.format_btns.append(kachel)
+        for kachel in self.format_btns[len(layouts):]:
+            kachel.hide()
         if len(layouts) < 2:
             return
-        sichtbar = []
-        for btn, lay in zip(self.format_btns, layouts):
-            btn.layout_id = lay["id"]
-            btn.set_text(lay["name"])
-            aktiv = lay["id"] == gewaehlt
-            btn.bg = theme.INK_2 if aktiv else None
-            btn.fg = theme.BONE if aktiv else theme.DIM
-            btn.border = theme.BONE if aktiv else theme.LINE
-            sichtbar.append((btn, btn.natural_size(26, 12)))
-        breite = sum(s.width() for _, s in sichtbar) + 12 * (len(sichtbar) - 1)
+        # Over the top edge of the live image on purpose. There is no free
+        # band between the bar and the picture, and a sketch of the sheet
+        # beats a strip of ceiling.
+        breite = len(layouts) * FORMAT_W + (len(layouts) - 1) * FORMAT_GAP
         x = (theme.STAGE_W - breite) / 2
-        for btn, size in sichtbar:
-            put(btn, x, BAR_Y + (BAR_H - size.height()) / 2, size.width(), size.height())
-            x += size.width() + 12
-            btn.show()
+        for kachel, lay in zip(self.format_btns, layouts):
+            kachel.set_layout(lay)
+            kachel.set_selected(lay["id"] == gewaehlt)
+            put(kachel, x, FORMAT_Y, FORMAT_W, FORMAT_H)
+            kachel.raise_()
+            kachel.show()
+            x += FORMAT_W + FORMAT_GAP
 
     def _pick_format(self, layout_id: str | None) -> None:
         if layout_id and self.session.choose_layout(layout_id):
@@ -771,10 +840,10 @@ class GuestScreen(QWidget):
             can = printer and self.settings.printing_enabled
             if not can:
                 # Without a printer there is nothing to ask. One way out, and
-                # it is the only button on the screen.
+                # it is the only button on the screen - so it gets the size of
+                # one.
                 self.done_btn.set_text("Fertig")
-                size = self.done_btn.natural_size(44, 18)
-                row.append((self.done_btn, size.width(), size.height()))
+                row.append((self.done_btn, PILL_W, PILL_H))
             elif self.print_step == "ask":
                 self.kicker.set_text("Ausdrucken?")
                 # Both answers the same size and both filled in: at the first
@@ -791,8 +860,7 @@ class GuestScreen(QWidget):
                 row.append((self.print_cancel, 240, PILL_H))
             else:
                 self.done_btn.set_text("Fertig")
-                size = self.done_btn.natural_size(44, 18)
-                row.append((self.done_btn, size.width(), size.height()))
+                row.append((self.done_btn, PILL_W, PILL_H))
         elif state == "choose":
             self.kicker.set_text("Was soll es werden?")
             layouts = self.session.available_layouts()

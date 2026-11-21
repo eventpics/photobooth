@@ -501,17 +501,42 @@ class SettingsScreen(QWidget):
         self.layout_tiles: list[LayoutTile] = []
         for lay in self.data["layouts"]:
             tile = LayoutTile(lay)
-            tile.set_selected(lay["id"] == self.data["active_layout"])
+            tile.set_selected(lay["id"] in self._active_layouts())
             tile.clicked.connect(lambda _=False, lid=lay["id"]: self._pick_layout(lid))
             self.layout_tiles.append(tile)
         card.box.addWidget(grid(self.layout_tiles, 4, 12, 12))
         return card
 
+    def _active_layouts(self) -> list[str]:
+        gewaehlt = list(self.data.get("active_layouts") or [])
+        if not gewaehlt and self.data.get("active_layout"):
+            gewaehlt = [self.data["active_layout"]]
+        return gewaehlt
+
     def _pick_layout(self, layout_id: str) -> None:
-        self.data["active_layout"] = layout_id
+        """Switch one format on or off.
+
+        Several at once is the point: the guests pick between them on the
+        start screen. The last one cannot be switched off - a booth with no
+        format has nothing to take.
+        """
+        gewaehlt = self._active_layouts()
+        if layout_id in gewaehlt:
+            if len(gewaehlt) == 1:
+                self.header.flash("Ein Format muss bleiben", bad=True)
+                return
+            gewaehlt = [x for x in gewaehlt if x != layout_id]
+        else:
+            gewaehlt = gewaehlt + [layout_id]
+        # In the order of the tiles, so the start screen shows them the way
+        # they stand here.
+        reihenfolge = [lay["id"] for lay in self.data["layouts"]]
+        gewaehlt.sort(key=lambda x: reihenfolge.index(x) if x in reihenfolge else 99)
+        self.data["active_layouts"] = gewaehlt
+        self.data["active_layout"] = gewaehlt[0]
         for tile in self.layout_tiles:
-            tile.set_selected(tile.layout_data["id"] == layout_id)
-        self._save({"active_layout": layout_id}, preview=True)
+            tile.set_selected(tile.layout_data["id"] in gewaehlt)
+        self._save({"active_layouts": gewaehlt}, preview=True)
 
     def _background_card(self) -> Card:
         card = Card("Hintergrund")
