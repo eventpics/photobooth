@@ -77,7 +77,10 @@ DONE_QUICK_S = 10.0
 #: The format tiles on the start screen. They sit over the top edge of the
 #: live image: between the bar and the picture there is no room, and what the
 #: camera shows up there is ceiling anyway.
-FORMAT_W, FORMAT_H, FORMAT_GAP, FORMAT_Y = 164, 124, 16, 104
+FORMAT_W, FORMAT_H, FORMAT_GAP, FORMAT_Y = 164, 124, 16, 22
+#: How much larger the chosen sheet is drawn. Size says "this one" from across
+#: the room, where a border colour does not.
+FORMAT_GROW = 16
 
 
 def close_over_picture(parent, *, on_click=None, icon_ratio: float = 0.40, shadow=None):
@@ -153,11 +156,19 @@ class FormatTile(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        # A card behind it, because this sits over the live image: without it
-        # the sketch would stand on whatever the camera happens to see.
-        p.setPen(QPen(theme.BONE if self.selected else theme.with_alpha(theme.BONE, 0.35),
-                      3 if self.selected else 2))
-        p.setBrush(theme.INK_2 if self.selected else theme.with_alpha(theme.INK_2, 0.82))
+        # The chosen sheet is marked three times over, because a thin dark
+        # border was not read at a glance: it is larger, it is the only one at
+        # full strength, and it carries the accent ring the rest do not.
+        if not self.selected:
+            p.setOpacity(0.62)
+        else:
+            rect = rect.adjusted(2, 2, -2, -2)
+            p.setPen(QPen(theme.AMBER, 5))
+            p.setBrush(theme.INK_2)
+            p.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 16, 16)
+        p.setPen(QPen(theme.AMBER if self.selected else theme.with_alpha(theme.BONE, 0.30),
+                      5 if self.selected else 2))
+        p.setBrush(theme.INK_2 if self.selected else theme.with_alpha(theme.INK_2, 0.78))
         p.drawRoundedRect(rect, 14, 14)
         # The sheet itself, in the proportions it is printed in.
         innen = rect.adjusted(12, 12, -12, -12)
@@ -435,15 +446,21 @@ class GuestScreen(QWidget):
         # Over the top edge of the live image on purpose. There is no free
         # band between the bar and the picture, and a sketch of the sheet
         # beats a strip of ceiling.
-        breite = len(layouts) * FORMAT_W + (len(layouts) - 1) * FORMAT_GAP
+        breiten = [FORMAT_W + (FORMAT_GROW if lay["id"] == gewaehlt else 0) for lay in layouts]
+        breite = sum(breiten) + (len(layouts) - 1) * FORMAT_GAP
         x = (theme.STAGE_W - breite) / 2
-        for kachel, lay in zip(self.format_btns, layouts):
+        unten = FORMAT_Y + FORMAT_H + FORMAT_GROW
+        for kachel, lay, w in zip(self.format_btns, layouts, breiten):
+            aktiv = lay["id"] == gewaehlt
+            h = FORMAT_H + (FORMAT_GROW if aktiv else 0)
             kachel.set_layout(lay)
-            kachel.set_selected(lay["id"] == gewaehlt)
-            put(kachel, x, FORMAT_Y, FORMAT_W, FORMAT_H)
+            kachel.set_selected(aktiv)
+            # All of them stand on the same line, so the chosen one grows
+            # upwards instead of hanging below the others.
+            put(kachel, x, unten - h, w, h)
             kachel.raise_()
             kachel.show()
-            x += FORMAT_W + FORMAT_GAP
+            x += w + FORMAT_GAP
 
     def _pick_format(self, layout_id: str | None) -> None:
         if layout_id and self.session.choose_layout(layout_id):
