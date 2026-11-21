@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+from booth.health import health
+
 log = logging.getLogger(__name__)
 
 #: Sign of life for the watchdog (autostart/watchdog.sh). In RAM, not on the
@@ -104,8 +106,12 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
     tick = QTimer()
-    tick.timeout.connect(lambda: None)
+    tick.timeout.connect(health.beat)
     tick.start(250)
+    # From here on a thread of its own watches that tick. If the interface
+    # stops answering, the stacks of every thread go into the journal - the
+    # four freezes at the first party left nothing behind to look at.
+    health.start()
 
     # The sign of life comes from the interface's own tick. If that hangs -
     # because the camera stopped answering, say - it stops, and the watchdog

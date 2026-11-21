@@ -89,6 +89,20 @@ else
     echo "   Regel war fehlerhaft und wurde wieder entfernt"
 fi
 
+# Same idea for the printer. A Selphy that stops mid-job needs a USB reset and
+# a CUPS restart; both want root. The script lives at a fixed path so the rule
+# can name it exactly, and nothing else.
+sudo install -m 755 "$ORDNER/autostart/printer-reset.sh" /usr/local/sbin/photobooth-printer-reset
+printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/photobooth-printer-reset *\n' "$BENUTZER" \
+    | sudo tee /etc/sudoers.d/photobooth-printer >/dev/null
+sudo chmod 440 /etc/sudoers.d/photobooth-printer
+if sudo visudo -c -f /etc/sudoers.d/photobooth-printer >/dev/null 2>&1; then
+    echo "   $BENUTZER darf den Drucker aufwecken"
+else
+    sudo rm -f /etc/sudoers.d/photobooth-printer
+    echo "   Druckerregel war fehlerhaft und wurde wieder entfernt"
+fi
+
 echo
 echo "== Aeltere Version =="
 alte_weg

@@ -239,6 +239,19 @@ def build_libcamera_controls(settings: dict[str, Any], include_af: bool = False)
     return controls
 
 
+class CameraStalled(RuntimeError):
+    """The sensor stopped delivering frames."""
+
+
+#: Longest wait for the next frame's metadata. The sensor delivers thirty a
+#: second, so anything past a few seconds means it has stopped.
+FRAME_TIMEOUT_S = 5.0
+
+#: Longest wait for a still. The mode switch alone costs the better part of a
+#: second, and a dark room lets the exposure run long, so this is generous.
+STILL_TIMEOUT_S = 20.0
+
+
 class PiCamera(CameraBase):
     """picamera2 backed implementation."""
 
@@ -248,6 +261,9 @@ class PiCamera(CameraBase):
         super().__init__(config, capture_dir)
         self.picam2 = None
         self._video_config = None
+        #: What the status panel needs to tell a stalled sensor from a slow one.
+        self.stalls = 0
+        self.stalled_at: float | None = None
         self._still_config = None
         self._crop: tuple[int, int, int, int] | None = None
         self._writes: list[threading.Thread] = []
@@ -344,6 +360,44 @@ class PiCamera(CameraBase):
                 self.picam2.close()
                 self.picam2 = None
 
+    # -- waiting with a limit -------------------------------------------------------
+    def _job(self, start, timeout: float, was: str):
+        """Run a picamera2 call that waits for frames, but give up in time.
+
+        `capture_metadata()` and the capture calls wait for the next frame and
+        never give up. When the sensor stalls - "Camera frontend has timed
+        out" in the journal, seen at the first party - that wait never ends.
+        It happens under `self.lock`, so every other camera call queues up
+        behind it, the interface among them: the picture stands still, the
+        touchscreen still reacts, and only the power switch helps.
+
+        picamera2 can hand back a job instead of a result, and a job can be
+        waited on with a timeout. So the box now notices a dead sensor in
+        seconds and says so, instead of standing there.
+        """
+        job = start()
+        try:
+            return self.picam2.wait(job, timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 - TimeoutError and whatever else
+            self.stalled_at = time.time()
+            self.stalls += 1
+            log.error("Die Kamera antwortet nicht (%s, %.0f s gewartet)", was, timeout)
+            raise CameraStalled(
+                "Die Kamera liefert keine Bilder mehr. "
+                "Meist hilft nur ein Neustart der Box.") from exc
+
+    def _metadata(self, timeout: float = FRAME_TIMEOUT_S) -> dict:
+        return self._job(lambda: self.picam2.capture_metadata(wait=False), timeout, "Messwerte")
+
+    def _array(self, name: str = "main", timeout: float = FRAME_TIMEOUT_S):
+        return self._job(lambda: self.picam2.capture_array(name, wait=False), timeout, "Bild")
+
+    def _still_array(self, timeout: float = STILL_TIMEOUT_S):
+        return self._job(
+            lambda: self.picam2.switch_mode_and_capture_array(self._still_config, "main",
+                                                              wait=False),
+            timeout, "Aufnahme")
+
     @property
     def has_autofocus(self) -> bool:
         if self.picam2 is None:
@@ -380,7 +434,7 @@ class PiCamera(CameraBase):
         with self.lock:
             self.picam2.set_controls({"AfMode": 1})
             success = bool(self.picam2.autofocus_cycle())
-            metadata = self.picam2.capture_metadata()
+            metadata = self._metadata()
         position = float(metadata.get("LensPosition", 0.0))
         controls = self.config.section("camera").setdefault("controls", {})
         controls["af_mode"] = 0
@@ -412,7 +466,7 @@ class PiCamera(CameraBase):
 
         def read():
             nonlocal temperature
-            metadata = self.picam2.capture_metadata()
+            metadata = self._metadata()
             temperature = metadata.get("ColourTemperature", temperature)
             raw = metadata.get("ColourGains")
             return (float(raw[0]), float(raw[1])) if raw else None
@@ -469,13 +523,23 @@ class PiCamera(CameraBase):
         """
         for _ in range(frames):
             try:
-                self.picam2.capture_metadata()
+                self._metadata()
             except Exception:  # noqa: BLE001
                 return
 
     @staticmethod
     def _write_jpeg(pixels, path: Path, quality: int) -> None:
-        """Write the JPEG under another name first: half a picture must never be left behind."""
+        """Write the JPEG under another name first: half a picture must never be left behind.
+
+        The preview stream hands over four channels (XBGR8888), the still
+        stream three. The fourth carries no picture, and the encoder refuses
+        an array it did not expect - so it goes here, in one place, rather
+        than at every call site.
+        """
+        if getattr(pixels, "ndim", 0) == 3 and pixels.shape[2] == 4:
+            import numpy as np  # noqa: PLC0415
+
+            pixels = np.ascontiguousarray(pixels[:, :, :3])
         try:
             import simplejpeg  # noqa: PLC0415 - kommt mit picamera2
             data = simplejpeg.encode_jpeg(pixels, quality=quality, colorspace="RGB")
@@ -494,7 +558,7 @@ class PiCamera(CameraBase):
         if self.picam2 is None or not self.running:
             return None
         try:
-            lux = self.picam2.capture_metadata().get("Lux")
+            lux = self._metadata().get("Lux")
         except Exception:  # noqa: BLE001 - a readout, nothing more
             return None
         return round(float(lux), 1) if lux else None
@@ -525,7 +589,7 @@ class PiCamera(CameraBase):
 
         def read():
             nonlocal lux
-            metadata = self.picam2.capture_metadata()
+            metadata = self._metadata()
             lux = metadata.get("Lux", lux)
             exposure = metadata.get("ExposureTime")
             gain = metadata.get("AnalogueGain")
@@ -633,7 +697,7 @@ class PiCamera(CameraBase):
         with self.lock:
             if self.picam2 is None:
                 raise RuntimeError("Kamera ist nicht gestartet")
-            return self.picam2.capture_array("main")
+            return self._array("main")
 
     def begin_close_up(self) -> None:
         with self.lock:
@@ -701,7 +765,7 @@ class PiCamera(CameraBase):
                 raise RuntimeError("Kamera ist nicht gestartet")
             self._still_config["controls"].update(controls)
             try:
-                return self.picam2.switch_mode_and_capture_array(self._still_config, "main")
+                return self._still_array()
             finally:
                 self.apply_controls(self.config.section("camera").get("controls", {}))
 
@@ -740,7 +804,7 @@ class PiCamera(CameraBase):
         # then is simply the previous one.
         self._let_controls_land(12)
         with self.lock:
-            ziel = self._frame_mean(self.picam2.capture_array("main"))
+            ziel = self._frame_mean(self._array("main"))
         if ziel <= 1.0:
             raise RuntimeError("Die Vorschau ist schwarz, da ist nichts zu vergleichen")
 
@@ -792,9 +856,39 @@ class PiCamera(CameraBase):
         path = self._capture_path()
         started = time.monotonic()
 
+        # Two ways to take the picture, and they differ in what they cost the
+        # interface rather than in what they show.
+        #
+        # The mode switch reads the whole sensor and gives the most pixels,
+        # but picamera2 has to tear down the preview, allocate buffers for the
+        # still and build the preview again - on the interface's thread,
+        # because that is where the camera delivers its frames. Measured in
+        # the stress test: usually 0.4 s, occasionally 8 s, and at the first
+        # party the box froze four times.
+        #
+        # The fast way takes the frame that is already running. No switch, no
+        # new buffers, no freeze - and no second exposure either, so the
+        # picture is exactly as bright as the live image. It costs resolution:
+        # the preview stream is what gets saved.
+        schnell = bool(cam.get("fast_capture", False))
         with self.lock:
             if self.picam2 is None:
                 raise RuntimeError("Kamera ist nicht gestartet")
+            if schnell:
+                pixels = self._array("main")
+                groesse = list(pixels.shape[1::-1])
+                switched = time.monotonic()
+                info = {
+                    "file": path.name,
+                    "duration_ms": round((switched - started) * 1000),
+                    "camera_ms": round((switched - started) * 1000),
+                    "save_ms": None,
+                    "size": groesse,
+                    "mode": "fast",
+                }
+                self._save_async(pixels, path, int(cam.get("jpeg_quality", 90)), info)
+                self.last_capture = info
+                return info
             # picamera2 switches to full resolution, grabs a frame and goes
             # back to preview mode. That happens on the interface's thread,
             # because that is where the live image receives camera frames - so
@@ -811,7 +905,7 @@ class PiCamera(CameraBase):
                 # camera: set there they never reach the capture. _still_controls
                 # explains it, match_capture_to_preview measured it.
                 self._still_config["controls"].update(self._still_controls())
-                pixels = self.picam2.switch_mode_and_capture_array(self._still_config, "main")
+                pixels = self._still_array()
             finally:
                 self.apply_controls(cam.get("controls", {}))
         switched = time.monotonic()
@@ -826,8 +920,17 @@ class PiCamera(CameraBase):
         # two seconds in the stress test - and for that whole time the guests
         # were looking at a "0" on the screen. Anyone who needs the file waits
         # for it with wait_for_writes().
-        quality = int(cam.get("jpeg_quality", 90))
+        self._save_async(pixels, path, int(cam.get("jpeg_quality", 90)), info)
+        self.last_capture = info
+        return info
 
+    def _save_async(self, pixels, path: Path, quality: int, info: dict[str, Any]) -> None:
+        """Write the JPEG on a thread of its own.
+
+        With a busy card this took up to two seconds in the stress test, and
+        for all of that time the guests were looking at a "0" on the screen.
+        Anyone who needs the file waits for it with wait_for_writes().
+        """
         def write() -> None:
             began = time.monotonic()
             try:
@@ -842,8 +945,6 @@ class PiCamera(CameraBase):
         writer = threading.Thread(target=write, name="jpeg-writer")
         writer.start()
         self._writes = [t for t in self._writes if t.is_alive()] + [writer]
-        self.last_capture = info
-        return info
 
     def wait_for_writes(self, timeout: float = 30.0) -> None:
         deadline = time.monotonic() + timeout

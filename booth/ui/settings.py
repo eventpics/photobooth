@@ -78,6 +78,7 @@ PAGE_TITLES = {key: title for key, title, _ in PAGES}
 class _Bridge(QObject):
     preview = Signal(object)
     wlan = Signal(dict)
+    printer = Signal(dict)
     swatch = Signal(str, object)
     eventpics = Signal(str, dict)
 
@@ -184,10 +185,12 @@ class SettingsScreen(QWidget):
         self.controls: dict[str, QWidget] = {}
         self.capture_light = False
         self.bridge = _Bridge()
+        self.printer_state = None
         self.bridge.preview.connect(self._preview_ready)
         self.bridge.swatch.connect(self._swatch_ready)
         self.bridge.eventpics.connect(self._eventpics_result)
         self.bridge.wlan.connect(self._wlan_ready)
+        self.bridge.printer.connect(self._printer_done)
         self.preview_timer = QTimer(self)
         self.preview_timer.setSingleShot(True)
         self.preview_timer.setInterval(300)
@@ -334,6 +337,7 @@ class SettingsScreen(QWidget):
             column.addLayout(self._top_row())
             column.addWidget(self._group_card("Bilder und Druck",
                                               schema.get("Bilder und Druck", [])))
+            column.addWidget(self._printer_card())
         elif self.page == "capture":
             column.addWidget(self._camera_card(schema.get("Licht", [])))
         elif self.page == "eventpics":
@@ -1080,6 +1084,59 @@ class SettingsScreen(QWidget):
             wifi.disconnect()
             return ""
         self._wlan_arbeit(auftrag, "Wird getrennt …")
+
+    # -- the printer, and what to do when it stops ----------------------------------
+    def _printer_card(self) -> QWidget:
+        """State, queue and two ways out.
+
+        At the first party the Selphy stopped after twenty prints, the queue
+        grew to thirty-six jobs, and the box had no way to say so, let alone
+        do anything about it. Both are here now: the queue can be thrown away,
+        and the printer can be woken without pulling its power.
+        """
+        card = Card("Drucker")
+        self.printer_state = label("wird geprüft …", "help", wrap=True)
+        card.box.addWidget(self.printer_state)
+        card.box.addSpacing(14)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(button("Warteschlange leeren", "quiet", lambda: self._printer_task("clear")))
+        row.addWidget(button("Drucker aufwecken", "action", lambda: self._printer_task("wake")))
+        row.addStretch(1)
+        card.box.addLayout(row)
+        card.box.addSpacing(10)
+        hinweis = label("„Aufwecken“ ist der Weg für einen Drucker, der nichts mehr tut und "
+                        "dessen Menü nicht mehr reagiert: Die Box leert die Warteschlange, "
+                        "setzt die USB-Verbindung zurück und startet den Druckdienst neu. "
+                        "Das ersetzt das Stromtrennen und dauert ein paar Sekunden.", "help",
+                        wrap=True)
+        card.box.addWidget(hinweis)
+        self._printer_task("status")
+        return card
+
+    def _printer_task(self, what: str) -> None:
+        texte = {"status": "wird geprüft …", "clear": "Warteschlange wird geleert …",
+                 "wake": "Drucker wird aufgeweckt, einen Moment …"}
+        self.printer_state.setText(texte[what])
+
+        def work() -> None:
+            try:
+                antwort = self.backend.printer_task(what)
+            except Exception as fehler:  # noqa: BLE001 - shown on the card
+                antwort = {"ok": False, "text": str(fehler)}
+            self.bridge.printer.emit(antwort)
+
+        threading.Thread(target=work, name="ui-printer", daemon=True).start()
+
+    def _printer_done(self, antwort: dict) -> None:
+        if not hasattr(self, "printer_state") or self.printer_state is None:
+            return
+        try:
+            self.printer_state.setText(antwort.get("text") or "")
+        except RuntimeError:
+            # The page was left while the thread was still working.
+            return
+        self.printer_state.setStyleSheet("" if antwort.get("ok") else "color:#FCA5A5;")
 
     def _group_card(self, name: str, fields: list[dict[str, Any]], title: bool = True) -> QWidget:
         card = Card(name if title else "")

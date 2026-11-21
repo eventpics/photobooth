@@ -153,7 +153,15 @@ def queue() -> list[str]:
         return [f"Fehler: {exc}"]
 
 
-def print_file(path: Path, printer: str = "", media: str = "", extra: list[str] | None = None) -> dict[str, Any]:
+def print_file(path: Path, printer: str = "", media: str = "",
+               extra: list[str] | None = None, copies: int = 1) -> dict[str, Any]:
+    """One job, however many copies.
+
+    Copies go to CUPS as a count, never as several jobs. At the first party
+    the same picture was sent four times in three minutes, the queue grew to
+    thirty-six jobs, and the Selphy stopped mid-stream and never came back.
+    One job per picture is what the printer can work through.
+    """
     if not cups_available():
         raise PrinterError("CUPS ist nicht installiert (lpstat/lp fehlen).")
     if not path.exists():
@@ -162,6 +170,9 @@ def print_file(path: Path, printer: str = "", media: str = "", extra: list[str] 
     args = ["lp"]
     if printer:
         args += ["-d", printer]
+    copies = max(1, int(copies or 1))
+    if copies > 1:
+        args += ["-n", str(copies)]
     if media:
         args += ["-o", f"media={media}"]
     for option in extra or []:
@@ -169,8 +180,50 @@ def print_file(path: Path, printer: str = "", media: str = "", extra: list[str] 
     args.append(str(path))
 
     output = _run(args).strip()
-    log.info("Print job submitted: %s", output)
-    return {"command": " ".join(args), "output": output}
+    log.info("Print job submitted: %s (%d copies)", output, copies)
+    return {"command": " ".join(args), "output": output, "copies": copies,
+            "job": _job_id(output)}
+
+
+def _job_id(output: str) -> str:
+    """The job name out of lp's answer: "request id is Selphy-7 (1 file(s))"."""
+    teile = output.split()
+    return teile[3] if len(teile) > 3 and teile[0] == "request" else ""
+
+
+def cancel_all(printer: str = "") -> int:
+    """Throw the whole queue away. Returns how many jobs there were."""
+    jobs = queue()
+    args = ["cancel", "-a"]
+    if printer:
+        args.append(printer)
+    _run(args)
+    return len(jobs)
+
+
+#: The helper that autostart/setup.sh installs, with its one sudo permission.
+RESET = "/usr/local/sbin/photobooth-printer-reset"
+
+
+def wake(printer: str = "") -> dict[str, Any]:
+    """Get a wedged printer going again: queue away, USB reset, CUPS restart.
+
+    This is what an evening of unplugging the Selphy taught us, put into one
+    button. It takes a few seconds, most of it the CUPS restart.
+    """
+    if not Path(RESET).exists():
+        raise PrinterError(
+            "Das Hilfsskript fehlt. Auf der Box einmal „bash autostart/setup.sh“ laufen lassen.")
+    try:
+        result = subprocess.run(["sudo", "-n", RESET, printer or ""],
+                                capture_output=True, text=True, timeout=60, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise PrinterError("Der Drucker antwortet auch nach einer Minute nicht.") from exc
+    output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0:
+        raise PrinterError(output.strip() or f"Exit-Code {result.returncode}")
+    log.info("Printer woken: %s", " / ".join(output.split()))
+    return {"ok": True, "output": output.strip()}
 
 
 def build_test_page(target: Path, size: tuple[int, int] = (1800, 1200)) -> Path:

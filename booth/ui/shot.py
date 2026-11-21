@@ -111,6 +111,9 @@ class ShotScreen(QWidget):
         self.column.addLayout(self.buttons)
         self.column.addStretch(1)
 
+        #: Which calibration step the screen last showed, so it only changes
+        #: the text when the measurement moves on.
+        self.step_seen = ""
         self.tick = QTimer(self)
         self.tick.timeout.connect(self._tick)
         self.left = 0
@@ -217,6 +220,7 @@ class ShotScreen(QWidget):
                 self._say(self.busy, "Moment …")
             else:
                 self._say(self.busy, "Wird eingemessen, bitte still stehen bleiben …")
+                self.step_seen = ""
                 # After a revert, once without the light search, or the booth
                 # would set exactly what was just discarded.
                 suchen = self._licht_suchen
@@ -225,11 +229,22 @@ class ShotScreen(QWidget):
             self._show_only(self.busy, self.clock)
         waited = elapsed - COUNTDOWN_S
         self.clock.setText(f"{round(waited)} s")
+        if self.mode == "calibrate":
+            # Which step is running, straight from the measurement. Silence is
+            # what made the first party's failure unreadable.
+            fortschritt = self.backend.calibrate_progress()
+            schritt = fortschritt.get("step") or ""
+            if schritt and schritt != self.step_seen:
+                self.step_seen = schritt
+                self._say(self.busy, f"{schritt} …")
         if self.mode == "calibrate" and waited > CALIBRATE_LIMIT_S:
             self.tick.stop()
             self.running = False
-            self._failed(f"Keine Antwort nach {round(waited)} Sekunden. "
-                         "Schau in die Meldungen, dort steht der Grund.")
+            steckt = (self.backend.calibrate_progress().get("step") or "").lower()
+            woran = f" Die Box steht bei: {steckt}." if steckt else ""
+            self._failed(f"Keine Antwort nach {round(waited)} Sekunden.{woran} "
+                         "Meist antwortet die Kamera nicht mehr, dann hilft nur "
+                         "ein Neustart der Box.")
 
     def _run(self, work: Callable[[], dict[str, Any]]) -> None:
         # Never on the UI thread: the camera events run there too.

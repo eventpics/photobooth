@@ -96,6 +96,9 @@ class GuestScreen(QWidget):
         self.gallery_key: tuple = ()
         self.gallery_read = 0.0
         self.selected: Path | None = None
+        #: Where the printing question stands: ask, copies, sent, or nothing
+        #: to ask because no printer is attached.
+        self.print_step = "ask"
         self.thumb_key: tuple = ()
         self.qr_for: tuple[str, str] | None = None
         self.links_checked = 0.0
@@ -216,11 +219,22 @@ class GuestScreen(QWidget):
                                 on_click=self._on_abort)
         place(self.abort_btn, theme.STAGE_W - RAND - 72, RAND, 72, 72)
         self.abort_btn.hide()
+        # Drucken ist eine Frage, kein Knopf, der mehrfach gedrückt werden kann.
+        # Am ersten Abend haben Kinder den alten Knopf gedrückt, so oft er sich
+        # drücken liess: vier Ausdrucke desselben Bildes, und das Fertig daneben
+        # hat niemand gesehen.
+        self.print_yes = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT,
+                                border=None, font=theme.font(30, bold=True), text="Ja",
+                                shadow=None, on_click=lambda: self._print_step("copies"))
+        self.print_no = self._ghost("Nein", lambda: self._act("cancel"))
+        self.copy_btns: list[Button] = []
+        self.print_cancel = self._ghost("Zurück", lambda: self._print_step("ask"))
         self.done_btn = self._ghost("Fertig", lambda: self._act("cancel"))
         self.back_btn = self._ghost("Zurück", lambda: self._act("cancel"))
         self.layout_btns: list[Button] = []
         self.actions = [self.kicker, self.start_btn, self.redo_btn, self.keep_btn,
-                        self.discard_btn, self.print_btn, self.done_btn, self.back_btn]
+                        self.discard_btn, self.print_btn, self.done_btn, self.back_btn,
+                        self.print_yes, self.print_no, self.print_cancel]
         for w in self.actions:
             w.hide()
 
@@ -401,6 +415,9 @@ class GuestScreen(QWidget):
 
         if state != "done":
             self.selected = None
+            # A new picture asks anew. Without this the question would stay on
+            # "already printed" for the next guests.
+            self.print_step = "ask"
             self.thumb_key = ()
             self.qr_for = None
             self.qr_panel.hide()
@@ -600,7 +617,7 @@ class GuestScreen(QWidget):
         n_taken = len(view.get("shot_paths") or [])
         printer = bool(self.status.get("printer_ok"))
         key = (state, shot, shots, n_taken, printer, self.settings.printing_enabled,
-               view.get("error"))
+               self.print_step, view.get("error"))
         if key == self.buttons_key:
             return
         self.buttons_key = key
@@ -625,17 +642,29 @@ class GuestScreen(QWidget):
             row += [(self.keep_btn, ROUND, ROUND), (self.discard_btn, ROUND, ROUND)]
         elif state == "done":
             can = printer and self.settings.printing_enabled
-            reason = "" if can else ("in den Einstellungen ausgeschaltet"
-                                     if not self.settings.printing_enabled
-                                     else "kein Drucker angeschlossen")
-            self.print_btn.set_text("Drucken", reason)
-            self.print_btn.setEnabled(can)
-            self.print_btn.bg = theme.SAGE if can else theme.INK_3
-            self.print_btn.fg = theme.SAGE_TEXT if can else theme.FAINT
-            size = self.print_btn.natural_size(60, 22)
-            row.append((self.print_btn, size.width(), size.height()))
-            size = self.done_btn.natural_size(44, 18)
-            row.append((self.done_btn, size.width(), size.height()))
+            if not can:
+                # Without a printer there is nothing to ask. One way out, and
+                # it is the only button on the screen.
+                self.done_btn.set_text("Fertig")
+                size = self.done_btn.natural_size(44, 18)
+                row.append((self.done_btn, size.width(), size.height()))
+            elif self.print_step == "ask":
+                self.kicker.set_text("AUSDRUCKEN?")
+                size = self.print_yes.natural_size(60, 22)
+                row.append((self.print_yes, size.width(), size.height()))
+                size = self.print_no.natural_size(60, 22)
+                row.append((self.print_no, size.width(), size.height()))
+            elif self.print_step == "copies":
+                self.kicker.set_text("WIE OFT?")
+                for btn, n in self._copy_buttons():
+                    size = btn.natural_size(40, 22)
+                    row.append((btn, size.width(), size.height()))
+                size = self.print_cancel.natural_size(40, 18)
+                row.append((self.print_cancel, size.width(), size.height()))
+            else:
+                self.done_btn.set_text("Fertig")
+                size = self.done_btn.natural_size(44, 18)
+                row.append((self.done_btn, size.width(), size.height()))
         elif state == "choose":
             self.kicker.set_text("WAS SOLL ES WERDEN?")
             layouts = self.session.available_layouts()
@@ -738,7 +767,40 @@ class GuestScreen(QWidget):
             return False, "kein Drucker angeschlossen"
         return True, ""
 
-    def _print(self, path: Path) -> None:
+    def _copy_buttons(self) -> list[tuple[Button, int]]:
+        """One button per number of copies, as many as the settings allow."""
+        hoechstens = max(1, int(self.settings.print_max_copies))
+        while len(self.copy_btns) < hoechstens:
+            n = len(self.copy_btns) + 1
+            btn = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
+                         font=theme.font(30, bold=True), text=str(n), shadow=None,
+                         on_click=lambda _n=n: self._print_copies(_n))
+            btn.hide()
+            self.copy_btns.append(btn)
+            self.actions.append(btn)
+        for btn in self.copy_btns[hoechstens:]:
+            btn.hide()
+        return [(btn, i + 1) for i, btn in enumerate(self.copy_btns[:hoechstens])]
+
+    def _print_step(self, step: str) -> None:
+        """Move the printing question on: ask, copies, sent."""
+        self.print_step = step
+        self.buttons_key = None
+        self._render()
+
+    def _print_copies(self, copies: int) -> None:
+        """Print this picture, this many times, and only once.
+
+        The job goes to the printer as a single job with a copy count, not as
+        several jobs. The Selphy works its way through a job; a queue of
+        separate jobs is what it choked on at the first party.
+        """
+        if self.selected is None or self.printing:
+            return
+        self._print_step("sent")
+        self._print(self.selected, copies)
+
+    def _print(self, path: Path, copies: int = 1) -> None:
         if self.printing:
             return
         self.printing = True
@@ -746,8 +808,9 @@ class GuestScreen(QWidget):
 
         def run() -> None:
             try:
-                res = self.backend.print_picture(name)
-                self.bridge.toast.emit("Wird gedruckt …" if res.get("ok")
+                res = self.backend.print_picture(name, copies=copies)
+                wieviel = "Wird gedruckt …" if copies == 1 else f"{copies} Bilder werden gedruckt …"
+                self.bridge.toast.emit(wieviel if res.get("ok")
                                        else res.get("error") or "Druck fehlgeschlagen")
             finally:
                 self.printing = False

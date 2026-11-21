@@ -89,23 +89,100 @@ class Backend:
                 return candidate
         return None
 
-    def print_picture(self, name: str) -> dict[str, Any]:
+    def _calibrate_step(self, text: str) -> None:
+        """What the measurement is doing right now, for the screen to show.
+
+        The first party ended with the box saying "no answer after 75
+        seconds, look in the messages". There was nothing to look at: nothing
+        had failed, a step was simply still running. Now the screen says
+        which one, every second.
+        """
+        self._calib_step = text
+        self._calib_since = time.monotonic()
+        log.info("Einmessen: %s", text)
+
+    def calibrate_progress(self) -> dict[str, Any]:
+        schritt = getattr(self, "_calib_step", "")
+        return {"step": schritt,
+                "seconds": round(time.monotonic() - getattr(self, "_calib_since", 0.0), 1)
+                if schritt else 0.0}
+
+    def print_picture(self, name: str, copies: int = 1) -> dict[str, Any]:
         path = self.picture(name)
         if path is None:
             return {"ok": False, "error": "Bild nicht gefunden"}
         if not self.printer_ok():
             return {"ok": False, "error": "Kein Drucker eingerichtet"}
         cfg = self.config.section("printer")
+        # A Selphy needs the better part of a minute per picture. At the first
+        # party four jobs of the same picture went out inside three minutes,
+        # the queue grew to thirty-six, and the printer stopped mid-stream and
+        # never came back. So: a short queue, and a clear word instead of
+        # another job on the pile.
+        try:
+            wartet = len(printer_mod.queue())
+        except Exception:  # noqa: BLE001 - if the queue cannot be read, carry on
+            wartet = 0
+        grenze = max(1, int(cfg.get("queue_limit", 3)))
+        if wartet >= grenze:
+            return {"ok": False,
+                    "error": f"Der Drucker hat noch {wartet} Bilder vor sich. "
+                             "Gleich wieder, er braucht pro Bild etwa eine Minute."}
         try:
             result = printer_mod.print_file(
                 path, printer=str(cfg.get("name", "")), media=str(cfg.get("media", "")),
-                extra=list(cfg.get("extra_options", [])))
+                extra=list(cfg.get("extra_options", [])), copies=copies)
         except Exception as exc:  # noqa: BLE001 - a printer problem must not stop the box
             log.exception("Printing %s failed", path.name)
             self.events.add(f"Druck fehlgeschlagen: {path.name}: {exc}", "error")
             return {"ok": False, "error": str(exc) or "Druck fehlgeschlagen"}
-        self.events.add(f"Gedruckt: {path.name}", "good")
+        wieviel = "" if copies <= 1 else f" ({copies}\u00d7)"
+        self.events.add(f"Gedruckt: {path.name}{wieviel}", "good")
         return {"ok": True, **(result or {})}
+
+    def printer_task(self, what: str) -> dict[str, Any]:
+        """What the settings page can do with the printer: look, empty, wake.
+
+        Each of these runs a process and can take seconds, the wake-up most of
+        all. The interface calls it on a thread of its own.
+        """
+        name = str(self.config.section("printer").get("name", ""))
+        try:
+            if what == "clear":
+                weg = printer_mod.cancel_all(name)
+                self.events.add(f"Warteschlange geleert: {weg} Auftr\u00e4ge", "warn" if weg else "")
+                return {"ok": True, "text": self._printer_text(f"{weg} Auftr\u00e4ge verworfen.")}
+            if what == "wake":
+                printer_mod.wake(name)
+                self.events.add("Drucker aufgeweckt: Warteschlange leer, USB neu, "
+                                "Druckdienst neu gestartet", "good")
+                return {"ok": True, "text": self._printer_text("Drucker wurde aufgeweckt.")}
+            return {"ok": True, "text": self._printer_text("")}
+        except Exception as fehler:  # noqa: BLE001 - belongs on the screen, not in a crash
+            log.exception("Printer task %s failed", what)
+            return {"ok": False, "text": str(fehler) or "Hat nicht geklappt"}
+
+    def _printer_text(self, vorne: str) -> str:
+        """One line about the printer: what it is doing and how much is waiting."""
+        teile = [vorne] if vorne else []
+        try:
+            zustand = printer_mod.presence()
+        except Exception as fehler:  # noqa: BLE001
+            return " ".join(teile + [f"Drucker nicht erreichbar: {fehler}"]).strip()
+        if not zustand.get("queue"):
+            teile.append("Kein Drucker eingerichtet.")
+            return " ".join(teile).strip()
+        teile.append(f"Drucker „{zustand['queue']}“")
+        teile.append("ist angesteckt." if zustand.get("attached") else "ist nicht angesteckt.")
+        try:
+            wartet = len(printer_mod.queue())
+        except Exception:  # noqa: BLE001
+            wartet = -1
+        if wartet > 0:
+            teile.append(f"{wartet} Auftr\u00e4ge warten.")
+        elif wartet == 0:
+            teile.append("Keine Auftr\u00e4ge in der Warteschlange.")
+        return " ".join(teile).strip()
 
     def link_for(self, name: str) -> str | None:
         """The direct link to an uploaded picture, and nothing else."""
@@ -220,6 +297,7 @@ class Backend:
         capture_duty = float(gpio_cfg.get("light_capture_duty", 1.0))
         ramp_s = float(gpio_cfg.get("light_ramp_ms", 200)) / 1000.0
         result: dict[str, Any] = {}
+        self._calibrate_step("Licht wird gesucht" if tune_light else "Wird vorbereitet")
         # The search raises the lamp until a moving hand is frozen. That is
         # the right default for somebody setting up their first booth, and
         # the wrong one for a host who has already chosen how bright the
@@ -229,6 +307,7 @@ class Backend:
             tune_light = False
             result["light_search"] = "aus"
         if tune_light:
+            self._calibrate_step("Aufnahmelicht wird gesucht")
             gefunden = self._tune_capture_light(capture_duty, ramp_s)
             result["light"] = {"before": round(capture_duty, 2),
                                "after": gefunden["duty"], "steps": gefunden["steps"]}
@@ -242,10 +321,23 @@ class Backend:
             # exposure and white balance are already fixed, otherwise the
             # comparison measures the auto modes rather than the two sensor
             # modes.
-            for name, func in (("exposure", camera.measure_exposure),
-                               ("white_balance", camera.measure_white_balance),
-                               ("focus", camera.autofocus),
-                               ("capture", camera.match_capture_to_preview)):
+            schritte = [("exposure", "Belichtung wird gemessen", camera.measure_exposure),
+                        ("white_balance", "Weißabgleich wird gemessen",
+                         camera.measure_white_balance),
+                        ("focus", "Fokus wird gesucht", camera.autofocus)]
+            # The fourth step compares a still against the live image. With
+            # the fast capture there is nothing to compare: the picture is
+            # that live image, so it is as bright as the preview by
+            # construction and the step would only cost two seconds.
+            if not bool(self.config.section("camera").get("fast_capture", False)):
+                schritte.append(("capture", "Aufnahme wird angeglichen",
+                                 camera.match_capture_to_preview))
+            else:
+                result["capture"] = {"gain_factor": 1.0, "ratio": 1.0, "matched": True,
+                                     "note": "Schnelle Aufnahme: Foto und Vorschau sind "
+                                             "dasselbe Bild."}
+            for name, sagen, func in schritte:
+                self._calibrate_step(sagen)
                 try:
                     result[name] = func()
                 except Exception as exc:  # noqa: BLE001 - report per step

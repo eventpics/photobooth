@@ -97,6 +97,11 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
         # In stops, the unit every camera uses for this: one step is twice or
         # half the light. Named for what it does to the picture, not for the
         # control it moves.
+        _bool("camera", "fast_capture", "Schnelle Aufnahme",
+              "Nimmt das Bild aus dem laufenden Livebild, ohne Moduswechsel. Die "
+              "Oberfläche hängt dabei nicht, und das Foto ist so hell wie die "
+              "Vorschau. Dafür hat es die Auflösung des Livebildes statt die des "
+              "ganzen Sensors.", default=False),
         _slider("camera", "exposure_bias_ev", "Bildhelligkeit",
                 "Wie hell die Box beim Einmessen zielt. Minus macht die Fotos "
                 "dunkler, plus heller; eine Stufe ist doppelt oder halb so viel "
@@ -125,7 +130,11 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
     ],
     "Bilder und Druck": [
         _bool("booth", "printing_enabled", "Drucken erlauben",
-              "Zeigt auf dem Ergebnisbildschirm einen Druckknopf, sobald ein Drucker da ist"),
+              "Fragt auf dem Ergebnisbildschirm „Ausdrucken?“, sobald ein Drucker da ist"),
+        _slider("booth", "print_max_copies", "Ausdrucke je Bild",
+                "Wie oft ein Gast dasselbe Bild drucken darf. Die Box fragt erst "
+                "„Ausdrucken?“ und dann „Wie oft?“, und mehr als diese Zahl steht "
+                "nicht zur Auswahl.", min=1, max=6, step=1, default=4),
         _bool("booth", "gallery_enabled", "Letzte Bilder auf der Startseite",
               "Zeigt sie neben dem Livebild, zum Nachdrucken. Aus gutem Grund aus: "
               "jeder an der Box sieht damit die Bilder aller Vorgänger."),

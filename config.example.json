@@ -32,7 +32,8 @@
     "preview_sensor_size": [
       2304,
       1296
-    ]
+    ],
+    "fast_capture": false
   },
   "gpio": {
     "shutter_pin": 17,
@@ -53,6 +54,7 @@
   "printer": {
     "name": "",
     "media": "Postcard",
+    "queue_limit": 3,
     "extra_options": [
       "StpBorderless=True",
       "StpImageType=Photo"
@@ -85,7 +87,8 @@
     "pin": "1234",
     "caption_font": "serif",
     "caption_colour": "",
-    "caption_size_mm": 3.9
+    "caption_size_mm": 3.9,
+    "print_max_copies": 4
   },
   "usb": {
     "enabled": true,

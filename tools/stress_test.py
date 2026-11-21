@@ -299,6 +299,13 @@ def main() -> int:
     alive = QTimer()
     alive.timeout.connect(heartbeat)
     alive.start(5000)
+    # The same watch the box itself runs: if the interface stops answering
+    # during the test, the stacks of every thread land in the log.
+    from booth.health import health  # noqa: PLC0415
+    beat = QTimer()
+    beat.timeout.connect(health.beat)
+    beat.start(250)
+    health.start()
     write({"event": "start", "quick": quick, "rss_mb": rss_mb(), "throttled": throttled()})
     QTimer.singleShot(8000, lambda: setattr(main, "driver", Driver(app, window, backend, quick)))
     code = app.exec()
