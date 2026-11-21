@@ -66,6 +66,10 @@ GALLERY_W, GALLERY_H, GALLERY_GAP = 192, 128, 12
 GALLERY_LEFT_X = RAND
 GALLERY_RIGHT_X = 1920 - RAND - GALLERY_W
 ROUND = 180
+#: The two answers to every question on this screen: keep or delete, yes or
+#: no, and the numbers beside them. One size for all of them, wide enough for
+#: a thumb and low enough to stay clear of the time bar at the bottom edge.
+PILL_W, PILL_H = 300, 148
 ROW_GAP = 38
 THUMB_W, THUMB_H, THUMB_FRAME = 112, 75, 4
 
@@ -207,12 +211,16 @@ class GuestScreen(QWidget):
                                border=theme.LINE, border_w=2, icon=theme.ICON_REDO,
                                icon_ratio=0.48, shadow=round_shadow,
                                on_click=lambda: self._act("redo_last"))
-        self.keep_btn = Button(self, shape="circle", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
-                               icon=theme.ICON_CHECK, shadow=round_shadow,
+        # Stadium, not circle: as circles at this size they reached down over
+        # the time bar at the bottom edge. The wider shape also matches the
+        # answers to the printing question right beside them in the flow.
+        self.keep_btn = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
+                               icon=theme.ICON_CHECK, icon_ratio=0.42, shadow=round_shadow,
                                on_click=lambda: self._act("keep"))
-        self.discard_btn = Button(self, shape="circle", bg=theme.INK_2, fg=theme.ERR,
+        self.discard_btn = Button(self, shape="pill", bg=theme.INK_2, fg=theme.ERR,
                                   border=theme.LINE, border_w=2, icon=theme.ICON_TRASH,
-                                  shadow=round_shadow, on_click=lambda: self._act("discard"))
+                                  icon_ratio=0.42, shadow=round_shadow,
+                                  on_click=lambda: self._act("discard"))
         self.print_btn = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
                                 font=theme.font(30, bold=True), text="Drucken",
                                 subfont=theme.font(15, weight=QFont.Weight.DemiBold),
@@ -231,8 +239,11 @@ class GuestScreen(QWidget):
         # Am ersten Abend haben Kinder den alten Knopf gedrückt, so oft er sich
         # drücken liess: vier Ausdrucke desselben Bildes, und das Fertig daneben
         # hat niemand gesehen.
-        self.print_yes = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT,
-                                border=None, font=theme.font(38, bold=True), text="Ja",
+        # Both answers in the same colour: the question is a real question,
+        # and nothing on the screen should push towards one of the two.
+        self.print_yes = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
+                                border=theme.LINE, border_w=2,
+                                font=theme.font(38, bold=True), text="Ja",
                                 shadow=None, on_click=lambda: self._print_step("copies"))
         self.print_no = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
                                border=theme.LINE, border_w=2,
@@ -243,6 +254,10 @@ class GuestScreen(QWidget):
         self.done_btn = self._ghost("Fertig", lambda: self._act("cancel"))
         self.back_btn = self._ghost("Zurück", lambda: self._act("cancel"))
         self.layout_btns: list[Button] = []
+        #: The format switch at the top of the start screen. One chip per
+        #: enabled format; with a single one enabled there is nothing to
+        #: switch and the row stays away entirely.
+        self.format_btns: list[Button] = []
         self.actions = [self.kicker, self.start_btn, self.redo_btn, self.keep_btn,
                         self.discard_btn, self.print_btn, self.done_btn, self.back_btn,
                         self.print_yes, self.print_no, self.print_cancel]
@@ -300,6 +315,54 @@ class GuestScreen(QWidget):
             elif not dimmbar and drin:
                 self.bar.remove(knopf)
                 knopf.hide()
+
+    def _sync_formats(self) -> None:
+        """One chip per enabled format, centred in the top bar.
+
+        Yesterday the host switched between single picture and the three
+        picture strip all evening, and every switch meant going into the
+        settings. Now it is where the guests stand: visible before the start,
+        gone the moment only one format is enabled.
+        """
+        layouts = self.session.available_layouts()
+        gewaehlt = self.session.chosen_layout
+        if gewaehlt not in {lay["id"] for lay in layouts}:
+            gewaehlt = layouts[0]["id"] if layouts else None
+            if gewaehlt:
+                self.session.choose_layout(gewaehlt)
+        while len(self.format_btns) < len(layouts):
+            btn = Button(self, shape="pill", bg=None, fg=theme.DIM, border=theme.LINE,
+                         border_w=2, font=theme.font(20, bold=True), text="", shadow=None,
+                         on_click=None)
+            btn.layout_id = None
+            btn.clicked.connect(lambda _=False, b=btn: self._pick_format(b.layout_id))
+            btn.hide()
+            self.format_btns.append(btn)
+        for btn in self.format_btns[len(layouts):]:
+            btn.hide()
+        if len(layouts) < 2:
+            return
+        sichtbar = []
+        for btn, lay in zip(self.format_btns, layouts):
+            btn.layout_id = lay["id"]
+            btn.set_text(lay["name"])
+            aktiv = lay["id"] == gewaehlt
+            btn.bg = theme.INK_2 if aktiv else None
+            btn.fg = theme.BONE if aktiv else theme.DIM
+            btn.border = theme.BONE if aktiv else theme.LINE
+            sichtbar.append((btn, btn.natural_size(26, 12)))
+        breite = sum(s.width() for _, s in sichtbar) + 12 * (len(sichtbar) - 1)
+        x = (theme.STAGE_W - breite) / 2
+        for btn, size in sichtbar:
+            put(btn, x, BAR_Y + (BAR_H - size.height()) / 2, size.width(), size.height())
+            x += size.width() + 12
+            btn.show()
+
+    def _pick_format(self, layout_id: str | None) -> None:
+        if layout_id and self.session.choose_layout(layout_id):
+            self.buttons_key = None
+            self._sync_formats()
+            self._render()
 
     def _layout_bar(self) -> None:
         BW, GAP, WERT = 76, 14, 120
@@ -447,8 +510,14 @@ class GuestScreen(QWidget):
 
     def _render(self, view: dict[str, Any]) -> None:
         state = view["state"]
+        # The format is only switched before anything has started. During a
+        # run the chips would change what is being shot halfway through.
         if state == "idle":
+            self._sync_formats()
             self._render_gallery()
+        else:
+            for btn in self.format_btns:
+                btn.hide()
         if state in ("review", "done"):
             self._render_result(view)
         else:
@@ -628,7 +697,7 @@ class GuestScreen(QWidget):
         n_taken = len(view.get("shot_paths") or [])
         printer = bool(self.status.get("printer_ok"))
         key = (state, shot, shots, n_taken, printer, self.settings.printing_enabled,
-               self.print_step, view.get("error"))
+               self.print_step, self.session.chosen_layout, view.get("error"))
         if key == self.buttons_key:
             return
         self.buttons_key = key
@@ -642,8 +711,13 @@ class GuestScreen(QWidget):
             # uploaded. Better to offer no start at all.
             pass
         elif state == "idle":
+            # How many pictures the chosen format takes, written under START.
+            # It used to appear only when a single format was enabled; now the
+            # chips above say which one is meant, so the number always fits.
             layouts = self.session.available_layouts()
-            count = layouts[0]["shots"] if len(layouts) == 1 else 0
+            gewaehlt = self.session.chosen_layout
+            passend = [lay for lay in layouts if lay["id"] == gewaehlt] or layouts
+            count = passend[0]["shots"] if passend else 0
             row.append(self._start_sized(self._counter(1, count)))
         elif state == "await":
             row.append(self._start_sized(self._counter(shot, shots)))
@@ -651,7 +725,7 @@ class GuestScreen(QWidget):
                 row.append((self.redo_btn, ROUND, ROUND))
         elif state == "review":
             self.kicker.set_text("Behalten oder löschen?")
-            row += [(self.keep_btn, ROUND, ROUND), (self.discard_btn, ROUND, ROUND)]
+            row += [(self.keep_btn, PILL_W, PILL_H), (self.discard_btn, PILL_W, PILL_H)]
         elif state == "done":
             can = printer and self.settings.printing_enabled
             if not can:
@@ -666,15 +740,14 @@ class GuestScreen(QWidget):
                 # party the quiet "done" beside the print button was simply
                 # not seen. Which one is which comes from the colour, not from
                 # one of them being louder.
-                breit, hoch = 360, 150
+                breit, hoch = PILL_W + 60, PILL_H
                 row.append((self.print_yes, breit, hoch))
                 row.append((self.print_no, breit, hoch))
             elif self.print_step == "copies":
                 self.kicker.set_text("Wie oft?")
-                hoch = 150
                 for btn, _n in self._copy_buttons():
-                    row.append((btn, hoch, hoch))
-                row.append((self.print_cancel, 240, hoch))
+                    row.append((btn, PILL_H, PILL_H))
+                row.append((self.print_cancel, 240, PILL_H))
             else:
                 self.done_btn.set_text("Fertig")
                 size = self.done_btn.natural_size(44, 18)
@@ -765,7 +838,7 @@ class GuestScreen(QWidget):
         if self.state == "await":
             self._act("next_shot")
         else:
-            self._act("start")
+            self._act("start", self.session.chosen_layout)
 
     def _on_print(self) -> None:
         if self.selected is not None:

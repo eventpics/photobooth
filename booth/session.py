@@ -106,6 +106,9 @@ class BoothSession:
         self._advance = threading.Event()
 
         self.state = IDLE
+        #: Which format the start screen currently shows. The guests set it
+        #: there, the hardware button follows it.
+        self.chosen_layout: str | None = None
         self.layout_id: str | None = None
         self.shot = 0
         self.shots = 0
@@ -121,6 +124,18 @@ class BoothSession:
     @property
     def settings(self) -> BoothSettings:
         return BoothSettings.from_config(self.config)
+
+    def choose_layout(self, layout_id: str) -> bool:
+        """Remember which format the next picture gets.
+
+        The guests pick it on the start screen, and the hardware shutter has
+        to agree with that: pressing the button must give the format that is
+        shown, not a question nobody asked for.
+        """
+        if layout_id not in {lay["id"] for lay in self.available_layouts()}:
+            return False
+        self.chosen_layout = layout_id
+        return True
 
     def available_layouts(self) -> list[dict[str, Any]]:
         settings = self.settings
@@ -196,6 +211,11 @@ class BoothSession:
             layouts = self.available_layouts()
             if not layouts:
                 return {"ok": False, "error": "Kein Layout freigegeben"}
+            if layout_id is None:
+                # What the start screen shows is what the button takes.
+                gewaehlt = getattr(self, "chosen_layout", None)
+                if gewaehlt and gewaehlt in {lay["id"] for lay in layouts}:
+                    layout_id = gewaehlt
             if layout_id is None:
                 # Never show a choice with one option.
                 if len(layouts) > 1:
