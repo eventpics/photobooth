@@ -52,14 +52,20 @@ PREVIEW_FULL = (192, RAND, 1536, 1024)
 #: The finished sheet during review and at the end. Smaller than the live
 #: image, because labelled buttons sit underneath it - and they must not cover
 #: the picture that is being decided about.
-STAGE_TOP, STAGE_H = 108, 790
-ACTIONS_CY = 974
+#:
+#: Ninety pixels shorter than it was. At the first party the question under
+#: the picture was read as "print", and the quiet way out beside it was not
+#: read at all: children pressed print again and again. So the picture gives
+#: up some height, the buttons take it, and the question above them is set
+#: large enough to be read from a step back.
+STAGE_TOP, STAGE_H = 108, 660
+ACTIONS_CY = 952
 GALLERY_W, GALLERY_H, GALLERY_GAP = 192, 128, 12
 #: The galleries line up with the bar buttons above them: flush left with the
 #: status button, flush right with the plus button.
 GALLERY_LEFT_X = RAND
 GALLERY_RIGHT_X = 1920 - RAND - GALLERY_W
-ROUND = 136
+ROUND = 180
 ROW_GAP = 38
 THUMB_W, THUMB_H, THUMB_FRAME = 112, 75, 4
 
@@ -189,7 +195,9 @@ class GuestScreen(QWidget):
 
         self.thumbs: list[Picture] = []
 
-        self.kicker = Label(self, theme.font(15, mono=True, spacing=3), theme.AMBER_SOFT)
+        # The line above the buttons. It asks the question, so it is set in
+        # the same size as the answers rather than as a caption.
+        self.kicker = Label(self, theme.font(42, bold=True, spacing=1), theme.BONE)
         self.start_btn = Button(self, shape="pill", bg=theme.AMBER, fg=theme.START_TEXT, border=None,
                                 font=theme.font(57, bold=True), text="START",
                                 subfont=theme.font(24, weight=QFont.Weight.DemiBold),
@@ -224,9 +232,12 @@ class GuestScreen(QWidget):
         # drücken liess: vier Ausdrucke desselben Bildes, und das Fertig daneben
         # hat niemand gesehen.
         self.print_yes = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT,
-                                border=None, font=theme.font(30, bold=True), text="Ja",
+                                border=None, font=theme.font(38, bold=True), text="Ja",
                                 shadow=None, on_click=lambda: self._print_step("copies"))
-        self.print_no = self._ghost("Nein", lambda: self._act("cancel"))
+        self.print_no = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
+                               border=theme.LINE, border_w=2,
+                               font=theme.font(38, bold=True), text="Nein",
+                               shadow=None, on_click=lambda: self._act("cancel"))
         self.copy_btns: list[Button] = []
         self.print_cancel = self._ghost("Zurück", lambda: self._print_step("ask"))
         self.done_btn = self._ghost("Fertig", lambda: self._act("cancel"))
@@ -639,6 +650,7 @@ class GuestScreen(QWidget):
             if n_taken:
                 row.append((self.redo_btn, ROUND, ROUND))
         elif state == "review":
+            self.kicker.set_text("Behalten oder löschen?")
             row += [(self.keep_btn, ROUND, ROUND), (self.discard_btn, ROUND, ROUND)]
         elif state == "done":
             can = printer and self.settings.printing_enabled
@@ -649,24 +661,26 @@ class GuestScreen(QWidget):
                 size = self.done_btn.natural_size(44, 18)
                 row.append((self.done_btn, size.width(), size.height()))
             elif self.print_step == "ask":
-                self.kicker.set_text("AUSDRUCKEN?")
-                size = self.print_yes.natural_size(60, 22)
-                row.append((self.print_yes, size.width(), size.height()))
-                size = self.print_no.natural_size(60, 22)
-                row.append((self.print_no, size.width(), size.height()))
+                self.kicker.set_text("Ausdrucken?")
+                # Both answers the same size and both filled in: at the first
+                # party the quiet "done" beside the print button was simply
+                # not seen. Which one is which comes from the colour, not from
+                # one of them being louder.
+                breit, hoch = 360, 150
+                row.append((self.print_yes, breit, hoch))
+                row.append((self.print_no, breit, hoch))
             elif self.print_step == "copies":
-                self.kicker.set_text("WIE OFT?")
-                for btn, n in self._copy_buttons():
-                    size = btn.natural_size(40, 22)
-                    row.append((btn, size.width(), size.height()))
-                size = self.print_cancel.natural_size(40, 18)
-                row.append((self.print_cancel, size.width(), size.height()))
+                self.kicker.set_text("Wie oft?")
+                hoch = 150
+                for btn, _n in self._copy_buttons():
+                    row.append((btn, hoch, hoch))
+                row.append((self.print_cancel, 240, hoch))
             else:
                 self.done_btn.set_text("Fertig")
                 size = self.done_btn.natural_size(44, 18)
                 row.append((self.done_btn, size.width(), size.height()))
         elif state == "choose":
-            self.kicker.set_text("WAS SOLL ES WERDEN?")
+            self.kicker.set_text("Was soll es werden?")
             layouts = self.session.available_layouts()
             while len(self.layout_btns) < len(layouts):
                 btn = self._ghost("", None)
@@ -679,7 +693,7 @@ class GuestScreen(QWidget):
                 size = btn.natural_size(44, 18)
                 row.append((btn, size.width(), size.height()))
         elif state == "failed":
-            self.kicker.set_text((view.get("error") or "Da ging etwas schief").upper())
+            self.kicker.set_text(view.get("error") or "Da ging etwas schief")
             size = self.back_btn.natural_size(44, 18)
             row.append((self.back_btn, size.width(), size.height()))
 
@@ -698,7 +712,7 @@ class GuestScreen(QWidget):
         if self.kicker.text:
             tallest = max(h for _, _, h in row)
             cy = ACTIONS_CY + 14
-            place(self.kicker, 0, cy - tallest / 2 - 12 - 22, theme.STAGE_W, 22)
+            place(self.kicker, 0, cy - tallest / 2 - 18 - 54, theme.STAGE_W, 54)
             self.kicker.show()
         for widget, w, h in row:
             put_centered(widget, x + w / 2, cy, w, h)
@@ -773,7 +787,7 @@ class GuestScreen(QWidget):
         while len(self.copy_btns) < hoechstens:
             n = len(self.copy_btns) + 1
             btn = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
-                         font=theme.font(30, bold=True), text=str(n), shadow=None,
+                         font=theme.font(38, bold=True), text=f"{n}\u00d7", shadow=None,
                          on_click=lambda _n=n: self._print_copies(_n))
             btn.hide()
             self.copy_btns.append(btn)

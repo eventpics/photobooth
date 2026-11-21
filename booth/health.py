@@ -35,13 +35,21 @@ STALL_S = 6.0
 #: traceback two hundred times.
 REPEAT_S = 60.0
 
+#: The start is allowed to be slow. Camera, light and the live image come up
+#: inside Qt, and that took thirteen seconds on the booth without anything
+#: being wrong. Reporting it would teach everyone to ignore the warning.
+GRACE_S = 30.0
+
 
 class Health:
     """The interface's pulse, and what to do when it stops."""
 
-    def __init__(self, stall_s: float = STALL_S, repeat_s: float = REPEAT_S) -> None:
+    def __init__(self, stall_s: float = STALL_S, repeat_s: float = REPEAT_S,
+                 grace_s: float = GRACE_S) -> None:
         self.stall_s = stall_s
         self.repeat_s = repeat_s
+        self.grace_s = grace_s
+        self._started_at = 0.0
         self._beat = time.monotonic()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -59,6 +67,8 @@ class Health:
     def start(self) -> None:
         if self._thread is not None:
             return
+        self._started_at = time.monotonic()
+        self._beat = self._started_at
         self._thread = threading.Thread(target=self._watch, name="health", daemon=True)
         self._thread.start()
 
@@ -78,6 +88,8 @@ class Health:
         stuck_since: float | None = None
         last_dump = 0.0
         while not self._stop.wait(1.0):
+            if time.monotonic() - self._started_at < self.grace_s:
+                continue
             age = self.age()
             if age <= self.stall_s:
                 if stuck_since is not None:

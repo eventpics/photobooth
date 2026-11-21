@@ -239,6 +239,41 @@ def build_libcamera_controls(settings: dict[str, Any], include_af: bool = False)
     return controls
 
 
+def capture_mode(cam: dict[str, Any]) -> str:
+    """How the picture is taken. Three ways, and they trade different things.
+
+    "switch"  the sensor changes mode for every photograph. Full resolution,
+              but the switch runs on the interface's thread: measured 0.4 s
+              usually and 8.3 s at worst, and at the first party it froze the
+              box four times.
+    "fast"    the photograph is the preview frame. Nothing is switched, the
+              interface never waits - but the picture has the size of the
+              preview stream.
+    "full"    the camera runs at full resolution all the time and the screen
+              shows a small second stream. Nothing is switched either, and the
+              photograph keeps every pixel. It costs frames per second and
+              contiguous memory.
+    """
+    wert = str(cam.get("capture_mode", "") or "").strip().lower()
+    if wert in ("switch", "fast", "full"):
+        return wert
+    # The old switch, kept working: it was a plain yes-or-no before there were
+    # three ways to do this.
+    return "fast" if bool(cam.get("fast_capture", False)) else "switch"
+
+
+def _lores_size(voll: tuple[int, int], wunsch: tuple[int, int]) -> tuple[int, int]:
+    """A preview stream with the same shape as the photograph.
+
+    picamera2 wants the small stream no larger than the big one, and a shape
+    that differs would show guests something other than what is taken.
+    """
+    breit = min(int(wunsch[0]), int(voll[0]))
+    breit = max(640, breit - breit % 32)
+    hoch = int(round(breit * voll[1] / voll[0]))
+    return breit, hoch - hoch % 2
+
+
 class CameraStalled(RuntimeError):
     """The sensor stopped delivering frames."""
 
@@ -313,18 +348,42 @@ class PiCamera(CameraBase):
             # size to a full-sensor mode makes preview and capture agree.
             preview_size = tuple(cam.get("preview_size", [1440, 960]))
             sensor_size = tuple(cam.get("preview_sensor_size", [2304, 1296]))
+            modus = capture_mode(cam)
             base = {
-                "main": {"size": preview_size},
                 "controls": {"FrameRate": float(cam.get("preview_fps", 30)),
                              "ScalerCrop": crop},
                 "transform": transform,
             }
-            try:
+            if modus == "full":
+                # One configuration, two streams: the big one is the
+                # photograph, the small one is what the screen shows. Nothing
+                # is ever switched, so nothing can stall the interface - and
+                # the picture keeps the full sensor resolution.
+                #
+                # The cost is frames per second: the sensor runs its full mode
+                # instead of the binned one, and the ISP carries ten megapixels
+                # through every frame.
+                voll = tuple(cam.get("capture_size", [3888, 2592]))
+                klein = _lores_size(voll, preview_size)
+                base["controls"]["FrameRate"] = float(cam.get("full_fps", 12))
+                # No raw stream: picamera2 would allocate one at full sensor
+                # size, and two of those are thirty megabytes of contiguous
+                # memory that nothing here reads. The sensor mode still comes
+                # out of the size of the main stream.
                 self._video_config = self.picam2.create_video_configuration(
-                    raw={"size": sensor_size}, **base)
-            except Exception as exc:  # noqa: BLE001 - fall back to the default mode
-                log.warning("Sensor mode %s unavailable (%s), using default", sensor_size, exc)
-                self._video_config = self.picam2.create_video_configuration(**base)
+                    main={"size": voll}, lores={"size": klein}, display="lores",
+                    raw=None, queue=False,
+                    buffer_count=int(cam.get("full_buffers", 2)), **base)
+                log.info("Kamera läuft dauerhaft auf %s, Vorschau %s", voll, klein)
+            else:
+                base["main"] = {"size": preview_size}
+                try:
+                    self._video_config = self.picam2.create_video_configuration(
+                        raw={"size": sensor_size}, **base)
+                except Exception as exc:  # noqa: BLE001 - fall back to the default mode
+                    log.warning("Sensor mode %s unavailable (%s), using default",
+                                sensor_size, exc)
+                    self._video_config = self.picam2.create_video_configuration(**base)
             self._still_config = self.picam2.create_still_configuration(
                 main={"size": tuple(cam.get("capture_size", [1944, 1296]))},
                 controls={"ScalerCrop": crop},
@@ -870,7 +929,7 @@ class PiCamera(CameraBase):
         # new buffers, no freeze - and no second exposure either, so the
         # picture is exactly as bright as the live image. It costs resolution:
         # the preview stream is what gets saved.
-        schnell = bool(cam.get("fast_capture", False))
+        schnell = capture_mode(cam) in ("fast", "full")
         with self.lock:
             if self.picam2 is None:
                 raise RuntimeError("Kamera ist nicht gestartet")
