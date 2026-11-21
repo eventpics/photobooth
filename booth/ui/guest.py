@@ -70,6 +70,10 @@ ROUND = 180
 #: no, and the numbers beside them. One size for all of them, wide enough for
 #: a thumb and low enough to stay clear of the time bar at the bottom edge.
 PILL_W, PILL_H = 300, 148
+#: How long the result screen stays when it has nothing left to offer: no
+#: printer, no gallery, no code to scan. Long enough to see the picture, short
+#: enough that the next guests are not kept waiting.
+DONE_QUICK_S = 10.0
 ROW_GAP = 38
 THUMB_W, THUMB_H, THUMB_FRAME = 112, 75, 4
 
@@ -194,6 +198,12 @@ class GuestScreen(QWidget):
         self.qr_text = Label(self.qr_panel, theme.font(16), theme.DIM)
         self.qr_text.set_text("Scannen und\naufs Handy holen")
         place(self.qr_text, 0, 212, 218, 46)
+        # The same box before the code exists. Until now the space beside the
+        # picture stayed empty while the upload ran, and nothing said whether
+        # anything was happening at all.
+        self.qr_wait = Label(self.qr_panel, theme.font(19, bold=True), theme.BONE)
+        place(self.qr_wait, 10, 60, 198, 120)
+        self.qr_wait.hide()
         self.qr_panel.resize(218, 270)
         self.qr_panel.hide()
 
@@ -362,7 +372,7 @@ class GuestScreen(QWidget):
         if layout_id and self.session.choose_layout(layout_id):
             self.buttons_key = None
             self._sync_formats()
-            self._render()
+            self._redraw()
 
     def _layout_bar(self) -> None:
         BW, GAP, WERT = 76, 14, 120
@@ -508,6 +518,15 @@ class GuestScreen(QWidget):
             overlay.raise_()
         self.toast.raise_()
 
+    def _redraw(self) -> None:
+        """Draw again right away, with the view of the last tick.
+
+        A press should show its effect at once rather than at the next tick,
+        and the tick is only four times a second.
+        """
+        if self.view:
+            self._render(self.view)
+
     def _render(self, view: dict[str, Any]) -> None:
         state = view["state"]
         # The format is only switched before anything has started. During a
@@ -600,13 +619,19 @@ class GuestScreen(QWidget):
         if self.selected is None or (choices and self.selected not in choices):
             self.selected = result
         link = self._link_for(self.selected) if state == "done" else None
+        hochladen = (self.backend.upload_state(self.selected.name)
+                     if state == "done" and self.selected and not link else {"state": "aus"})
 
         stage_h = STAGE_H
         if choices:
             stage_h = STAGE_H - (12 + THUMB_H + 2 * THUMB_FRAME) - 26
         # The picture area with the QR box beside it, centred as a group.
-        qr_w = 218 if link else 0
-        gap = 31 if link else 0
+        # The box beside the picture stays the same size whether it shows the
+        # code or the sentence before it, so the picture does not jump sideways
+        # the moment the upload lands.
+        zeigt_feld = bool(link) or hochladen["state"] in ("laeuft", "wartet")
+        qr_w = 218 if zeigt_feld else 0
+        gap = 31 if zeigt_feld else 0
         max_w = theme.STAGE_W - 2 * 58 - qr_w - gap
         img_w, img_h = self._fit(self.selected, max_w, stage_h)
         group_w = img_w + gap + qr_w
@@ -616,9 +641,25 @@ class GuestScreen(QWidget):
         put(self.result, left, cy - img_h / 2, img_w, img_h)
         self.result.show()
 
-        if link:
-            self._show_qr(self.selected, link)
+        # Nothing to print, nothing to scan, nothing on its way: then this
+        # screen has done its job and should not hold the booth for a minute.
+        if (state == "done" and not zeigt_feld
+                and not (self.status.get("printer_ok") and self.settings.printing_enabled)):
+            self.session.shorten(DONE_QUICK_S)
+        if zeigt_feld:
             place(self.qr_panel, left + img_w + gap, cy - 135, 218, 270)
+            if link:
+                self._show_qr(self.selected, link)
+                self.qr.show()
+                self.qr_wait.hide()
+                self.qr_text.set_text("Scannen und\naufs Handy holen")
+            else:
+                self.qr.hide()
+                self.qr_wait.set_text("Bild wird\nhochgeladen …"
+                                      if hochladen["state"] == "laeuft"
+                                      else "Kommt in die Galerie,\nsobald wieder Netz da ist")
+                self.qr_wait.show()
+                self.qr_text.set_text("")
             self.qr_panel.show()
         else:
             self.qr_panel.hide()
@@ -873,7 +914,7 @@ class GuestScreen(QWidget):
         """Move the printing question on: ask, copies, sent."""
         self.print_step = step
         self.buttons_key = None
-        self._render()
+        self._redraw()
 
     def _print_copies(self, copies: int) -> None:
         """Print this picture, this many times, and only once.

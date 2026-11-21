@@ -160,6 +160,20 @@ class Journal:
             "last_error": err["last_error"] if err else None,
         }
 
+    def state_for(self, name: str, sink: str) -> str | None:
+        """What this one picture is doing at this one sink.
+
+        The result screen waits for the gallery link, and until now it waited
+        silently: guests saw an empty space where the QR code would appear,
+        with nothing saying that anything was happening at all.
+        """
+        with self._lock, self._connect() as db:
+            row = db.execute(
+                "SELECT s.state FROM sink_state s JOIN items i ON i.id = s.item_id "
+                "WHERE s.sink = ? AND i.path LIKE ? ORDER BY i.id DESC LIMIT 1",
+                (sink, f"%{name}")).fetchone()
+        return row["state"] if row else None
+
     def reset_working(self) -> None:
         """After a restart nothing is actually in flight - put those back."""
         with self._lock, self._connect() as db:

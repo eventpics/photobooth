@@ -184,6 +184,37 @@ class Backend:
             teile.append("Keine Auftr\u00e4ge in der Warteschlange.")
         return " ".join(teile).strip()
 
+    def upload_state(self, name: str) -> dict[str, Any]:
+        """Where this picture stands on its way into the gallery.
+
+        Four answers, and the screen says each of them in plain words: off,
+        on its way, in the gallery, or waiting for a network that is not
+        there. Anything else would be an empty space and a guest wondering
+        whether the box took the picture at all.
+        """
+        if not self.eventpics.enabled or not self.eventpics.api_key:
+            return {"state": "aus"}
+        link = self.link_for(name)
+        if link:
+            return {"state": "fertig", "link": link}
+        zustand = None
+        if self.journal is not None:
+            try:
+                zustand = self.journal.state_for(Path(name).name, "eventpics")
+            except Exception:  # noqa: BLE001 - a missing answer must not stop the screen
+                log.debug("Upload state for %s unreadable", name, exc_info=True)
+        if zustand in ("pending", "working"):
+            netz = self.eventpics_reachable()
+            return {"state": "laeuft" if netz else "wartet"}
+        if zustand == "failed":
+            return {"state": "wartet"}
+        return {"state": "aus" if zustand is None else "laeuft"}
+
+    def eventpics_reachable(self) -> bool:
+        """Whether the last connection check found the gallery."""
+        letzte = getattr(self, "_netz_ok", None)
+        return bool(letzte) if letzte is not None else True
+
     def link_for(self, name: str) -> str | None:
         """The direct link to an uploaded picture, and nothing else."""
         try:
@@ -391,6 +422,11 @@ class Backend:
         next day no one knows when it started. So every change is listed
         under "Meldungen", with a time.
         """
+        # The screen asks this when it has to tell "on its way" from "waiting
+        # for a network": one remembered flag, written where the status is
+        # fetched anyway.
+        netz = data.get("network") or {}
+        self._netz_ok = bool(netz.get("online", netz.get("reachable", True)))
         vorher = getattr(self, "_conn_seen", None)
         lampe = data["lamp"]
         drucker = data["printer"]

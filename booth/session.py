@@ -592,6 +592,20 @@ class BoothSession:
         self.deadline = None
         self.shutter_at = None
 
+    def shorten(self, seconds: float) -> None:
+        """Cut the remaining wait, never extend it.
+
+        The result screen stands for a minute because a QR code wants to be
+        scanned. With no printer and no upload there is nothing to wait for,
+        and a minute of looking at a picture nobody asked to keep looking at
+        only delays the next guests.
+        """
+        if self.deadline is None:
+            return
+        ziel = time.monotonic() + max(0.0, seconds)
+        if ziel < self.deadline:
+            self.deadline = ziel
+
     def _arm(self, seconds: float) -> None:
         self.deadline = time.monotonic() + seconds if seconds else None
 
