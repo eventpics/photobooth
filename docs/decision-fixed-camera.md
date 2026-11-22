@@ -87,6 +87,23 @@ sie wirklich kostet. Der Ratschlag zum Licht steht jetzt als Angebot da
 („Wenn du das willst: …“) und nennt den eingestellten Wert, statt eine hellere
 Leuchte zu verlangen.
 
+## Nachtrag 22.11.2026: Der Angleich ist weggefallen
+
+Der oben beschriebene Angleich gibt es nicht mehr, und mit ihm nicht mehr den
+`capture_gain_factor`. Der Grund ist nicht die Messung, die war richtig,
+sondern der Moduswechsel, auf dem sie aufbaute: Er läuft auf dem Faden der
+Oberfläche und hat die Box am ersten Abend viermal eingefroren, gemessen bis
+zu 8,3 Sekunden Stillstand.
+
+Die Kamera läuft jetzt dauerhaft auf 3888 x 2592 und liefert nebenher einen
+kleinen Datenstrom für den Schirm. Das Foto ist ein Bild aus dem großen Strom,
+also genau das, was die Gäste gesehen haben, in voller Auflösung und ohne
+zweite Belichtung. Damit ist die Helligkeit von Vorschau und Foto von sich aus
+dieselbe, und die drei Sekunden des Angleichs beim Einmessen sind frei
+geworden. Was es kostet: Bilder je Sekunde im Livebild (12 statt 30) und
+zusammenhängenden Speicher, weshalb in `/boot/firmware/config.txt`
+`cma-384` steht.
+
 ## Für die Anleitung
 
 Der Ablauf vor jeder Veranstaltung, in dieser Reihenfolge:

@@ -35,6 +35,56 @@ from booth.workers import SinkWorker
 
 log = logging.getLogger(__name__)
 
+#: How wide the sheet preview is drawn for the settings. The screen shows it
+#: about this big; a print sheet is 3600 pixels wide. Drawing the print size
+#: for the screen took 1.3 to 2.9 s on the booth, and switching the format
+#: felt broken because of it.
+PREVIEW_W = 900
+
+
+def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, title: str,
+                          subtitle: str, font: str, colour: str, size_mm: float,
+                          width: int = PREVIEW_W) -> Path | None:
+    """One sheet with the built-in sample pictures, at screen size.
+
+    The same code that prints, the same proportions, the same caption in
+    millimetres: only the number of pixels differs. Two things make it quick,
+    and they belong together - the sheet is drawn at the size it is shown,
+    and the sample pictures are drawn small, because composing grows the
+    sheet to the widest picture on it. Measured on the booth: 0.06 to 0.18 s
+    instead of 1.3 to 2.9 s.
+
+    Deliberately not a second, hand-drawn preview. A sketch would be quicker
+    still and would drift away from the printed sheet the first time anything
+    about the layout changes.
+    """
+    import dataclasses  # noqa: PLC0415
+
+    from booth.layouts import compose  # noqa: PLC0415
+    from booth.overlays import build_background  # noqa: PLC0415
+    from booth.samples import sample_paths  # noqa: PLC0415
+
+    gross = build_layouts(float(size_mm)).get(layout_id)
+    if gross is None:
+        return None
+    breit = max(300, int(width))
+    layout = dataclasses.replace(
+        gross, canvas=(breit, round(breit * gross.canvas[1] / gross.canvas[0])))
+    shots = sample_paths(capture_dir / "beispiele", width=round(breit * 0.9))
+    if len(shots) < layout.shots:
+        return None
+    out_dir = capture_dir / "layouts"
+    hintergrund = None
+    if not layout.full_bleed:
+        # The file name carries the size: the print sized background lives
+        # next to it, and one would otherwise keep overwriting the other.
+        hintergrund = build_background(layout.canvas, background,
+                                       out_dir / f"bg-{background}-{breit}.png")
+    return compose(layout, shots[:layout.shots], background_path=hintergrund, title=title,
+                   subtitle=subtitle, caption_font=font, caption_colour=colour,
+                   caption_size_mm=float(size_mm),
+                   output_path=out_dir / f"{layout_id}-vorschau.jpg")
+
 
 @dataclass
 class Backend:
@@ -57,6 +107,10 @@ class Backend:
     printer_state: Callable[[], dict[str, Any]]
     workers: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    #: Which settings each format's preview sheet on the card was drawn with.
+    #: The warm-up after the start fills it, so opening the settings waits for
+    #: nothing.
+    preview_keys: dict = field(default_factory=dict)
     #: Set while guests may operate the box - not while the settings are open.
     guests_allowed: threading.Event = field(default_factory=threading.Event)
 
@@ -348,25 +402,15 @@ class Backend:
         time.sleep(max(ramp_s, 0.3))
         camera = self.camera
         try:
-            # Order matters: the capture is matched against a preview whose
-            # exposure and white balance are already fixed, otherwise the
-            # comparison measures the auto modes rather than the two sensor
-            # modes.
+            # Three steps, and no fourth one: there used to be one that
+            # photographed a still and amplified it until it was as bright as
+            # the live image. The two came out of two different sensor modes
+            # then. Now the photograph is a frame of the stream the guests are
+            # looking at, so it is that brightness already.
             schritte = [("exposure", "Belichtung wird gemessen", camera.measure_exposure),
                         ("white_balance", "Weißabgleich wird gemessen",
                          camera.measure_white_balance),
                         ("focus", "Fokus wird gesucht", camera.autofocus)]
-            # The fourth step compares a still against the live image. With
-            # the fast capture there is nothing to compare: the picture is
-            # that live image, so it is as bright as the preview by
-            # construction and the step would only cost two seconds.
-            if not bool(self.config.section("camera").get("fast_capture", False)):
-                schritte.append(("capture", "Aufnahme wird angeglichen",
-                                 camera.match_capture_to_preview))
-            else:
-                result["capture"] = {"gain_factor": 1.0, "ratio": 1.0, "matched": True,
-                                     "note": "Schnelle Aufnahme: Foto und Vorschau sind "
-                                             "dasselbe Bild."}
             for name, sagen, func in schritte:
                 self._calibrate_step(sagen)
                 try:
@@ -377,7 +421,7 @@ class Backend:
         finally:
             self.session._set_light(self.idle_light())
         for name, label in (("exposure", "Belichtung"), ("white_balance", "Weißabgleich"),
-                            ("focus", "Fokus"), ("capture", "Aufnahme")):
+                            ("focus", "Fokus")):
             step = result.get(name) or {}
             if step.get("error"):
                 self.events.add(f"Einmessen: {label} fehlgeschlagen: {step['error']}", "error")
@@ -389,16 +433,6 @@ class Backend:
             self.events.add("Eingemessen: {} µs, Verstärkung {}, {} lx".format(
                 exposure.get("exposure_time_us"), exposure.get("analogue_gain"),
                 exposure.get("lux")), "good")
-        aufnahme = result.get("capture") or {}
-        if aufnahme.get("gain_factor"):
-            self.events.add(
-                "Aufnahme an die Vorschau angeglichen: Verstärkung {} statt {}, "
-                "Foto liegt bei {} % der Vorschau".format(
-                    aufnahme.get("capture_gain"), aufnahme.get("preview_gain"),
-                    round(float(aufnahme.get("ratio", 0)) * 100)),
-                "good" if aufnahme.get("matched") else "warn")
-        if aufnahme.get("note") and not aufnahme.get("error"):
-            self.events.add("Einmessen: " + str(aufnahme["note"]), "warn")
         licht = result.get("light")
         if licht and abs(licht["after"] - licht["before"]) > 0.005:
             gpio_cfg["light_capture_duty"] = licht["after"]
@@ -566,22 +600,20 @@ class Backend:
 
     def compose_preview(self, layout_id: str, background: str, title: str, subtitle: str,
                         font: str, colour: str, size_mm: float) -> Path | None:
-        """One sheet with the built-in sample pictures, exactly as it would print."""
-        from booth.layouts import build_layouts, compose  # noqa: PLC0415
-        from booth.overlays import build_background  # noqa: PLC0415
-        from booth.samples import sample_paths  # noqa: PLC0415
+        """The sheet for the settings, kept per format.
 
-        layout = build_layouts(float(size_mm)).get(layout_id)
-        shots = sample_paths(self.capture_dir / "beispiele")
-        if layout is None or len(shots) < layout.shots:
-            return None
-        out_dir = self.capture_dir / "layouts"
-        bg = None
-        if not layout.full_bleed:
-            bg = build_background(layout.canvas, background, out_dir / f"bg-{background}.png")
-        return compose(layout, shots[:layout.shots], background_path=bg, title=title,
-                       subtitle=subtitle, caption_font=font, caption_colour=colour,
-                       caption_size_mm=float(size_mm), output_path=out_dir / f"{layout.id}.jpg")
+        Switching back and forth between the four formats then costs nothing
+        at all; only a changed caption, title or background draws again.
+        """
+        schluessel = (background, title, subtitle, font, colour, round(float(size_mm), 2))
+        ziel = self.capture_dir / "layouts" / f"{layout_id}-vorschau.jpg"
+        if self.preview_keys.get(layout_id) == schluessel and ziel.exists():
+            return ziel
+        pfad = compose_sheet_preview(self.capture_dir, layout_id, background, title,
+                                     subtitle, font, colour, size_mm)
+        if pfad is not None:
+            self.preview_keys[layout_id] = schluessel
+        return pfad
 
     def background_swatch(self, style: str) -> Path:
         from booth.overlays import build_background  # noqa: PLC0415
@@ -775,40 +807,37 @@ def build_backend(config_path: Path | None = None) -> Backend:
         worker.start()
         workers.append(worker)
 
+    #: What each format's preview sheet was last drawn with. The warm-up below
+    #: fills it and the Backend gets the same object, so the settings find the
+    #: sheets already drawn.
+    vorschau_schluessel: dict[str, tuple] = {}
+
     def _warm_layout_preview() -> None:
-        """Draw one sheet in the background right after the start.
+        """Draw the sheets the host will want to see, right after the start.
 
         The first composition pays for everything that is only set up once:
-        importing Pillow, finding a font, the rounded corner mask, the decoded
-        background. Doing it here costs nobody any waiting - doing it on the
-        host's first click costs a second and a half.
+        importing Pillow, finding a font, the rounded corner mask, the sample
+        pictures, the decoded background. Doing it here costs nobody any
+        waiting; doing it on the host's first tap costs a second.
+
+        Every format the guests can choose gets drawn, not just the first.
+        They are what the host taps through while setting the caption.
         """
         try:
-            from booth.layouts import build_layouts, compose  # noqa: PLC0415
-            from booth.overlays import build_background  # noqa: PLC0415
-            from booth.samples import sample_paths  # noqa: PLC0415
-
             booth_cfg = config.section("booth")
-            style = str(booth_cfg.get("background_style", "creme"))
-            active = (booth_cfg.get("enabled_layouts") or ["grid4"])[0]
-            caption_mm = float(booth_cfg.get("caption_size_mm", 4.5))
-            layout = build_layouts(caption_mm).get(active)
-            shots = sample_paths(capture_dir / "beispiele")
-            if layout is None or len(shots) < layout.shots:
-                return
-            out_dir = capture_dir / "layouts"
-            background = None
-            if not layout.full_bleed:
-                background = build_background(layout.canvas, style,
-                                              out_dir / f"bg-{style}.png")
-            compose(layout, shots[:layout.shots], background_path=background,
-                    title=str(booth_cfg.get("event_title", "")),
-                    subtitle=str(booth_cfg.get("event_subtitle", "")),
-                    caption_font=str(booth_cfg.get("caption_font", "serif")),
-                    caption_colour=str(booth_cfg.get("caption_colour", "")),
-                    caption_size_mm=float(booth_cfg.get("caption_size_mm", 4.5)),
-                    output_path=out_dir / f"{layout.id}.jpg")
-            log.info("Layout preview warmed up (%s)", layout.id)
+            stil = str(booth_cfg.get("background_style", "creme"))
+            titel = str(booth_cfg.get("event_title", ""))
+            unter = str(booth_cfg.get("event_subtitle", ""))
+            schrift = str(booth_cfg.get("caption_font", "serif"))
+            farbe = str(booth_cfg.get("caption_colour", ""))
+            mm = float(booth_cfg.get("caption_size_mm", 4.5))
+            for layout_id in (booth_cfg.get("enabled_layouts") or ["grid4"]):
+                pfad = compose_sheet_preview(capture_dir, str(layout_id), stil, titel,
+                                             unter, schrift, farbe, mm)
+                if pfad is not None:
+                    vorschau_schluessel[str(layout_id)] = (stil, titel, unter, schrift,
+                                                           farbe, round(mm, 2))
+            log.info("Blattvorschau vorgerechnet: %s", list(vorschau_schluessel))
         except Exception:  # noqa: BLE001 - a cold cache must never stop the booth
             log.debug("Preview warm-up failed", exc_info=True)
 
@@ -893,7 +922,8 @@ def build_backend(config_path: Path | None = None) -> Backend:
                    base_dir=base_dir, mock=use_mock,
                    printer_ok=lambda: bool(printer_state()["ready"]),
                    printer_state=printer_state,
-                   workers=workers, notes=notes, guests_allowed=guests_allowed)
+                   workers=workers, notes=notes, guests_allowed=guests_allowed,
+                   preview_keys=vorschau_schluessel)
 
 
 def _start_camera(config, capture_dir: Path, use_mock: bool):

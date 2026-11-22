@@ -97,14 +97,6 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
         # In stops, the unit every camera uses for this: one step is twice or
         # half the light. Named for what it does to the picture, not for the
         # control it moves.
-        _choice("camera", "capture_mode", "Wie das Foto entsteht", [
-            ("switch", "Moduswechsel, volle Auflösung"),
-            ("full", "Dauerhaft volle Auflösung"),
-            ("fast", "Aus dem Livebild, kleineres Foto"),
-        ], "Der Moduswechsel war der Grund für die Abstürze am ersten Abend: Er läuft "
-           "auf dem Faden der Oberfläche und hat sie bis zu acht Sekunden angehalten. "
-           "Die beiden anderen Wege schalten nie um. „Dauerhaft“ behält jeden Bildpunkt "
-           "und kostet Bilder je Sekunde im Livebild."),
         _slider("camera", "exposure_bias_ev", "Bildhelligkeit",
                 "Wie hell die Box beim Einmessen zielt. Minus macht die Fotos "
                 "dunkler, plus heller; eine Stufe ist doppelt oder halb so viel "

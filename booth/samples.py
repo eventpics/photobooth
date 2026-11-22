@@ -28,11 +28,11 @@ _SAMPLES = [
 ]
 
 
-def _draw_one(spec: dict, target: Path) -> Path:
+def _draw_one(spec: dict, target: Path, size: tuple[int, int] = SIZE) -> Path:
     from PIL import Image, ImageDraw, ImageFilter  # noqa: PLC0415
 
-    width, height = SIZE
-    image = Image.new("RGB", SIZE, spec["sky"])
+    width, height = size
+    image = Image.new("RGB", size, spec["sky"])
     draw = ImageDraw.Draw(image)
 
     horizon = round(height * .62)
@@ -57,12 +57,20 @@ def _draw_one(spec: dict, target: Path) -> Path:
     return target
 
 
-def sample_paths(cache_dir: Path) -> list[Path]:
-    """The four sample pictures, drawn once and kept."""
+def sample_paths(cache_dir: Path, width: int | None = None) -> list[Path]:
+    """The four sample pictures, drawn once and kept.
+
+    `width` draws them smaller, for the preview in the settings. Composing a
+    sheet grows it to the widest picture on it, so full size samples turn a
+    preview that is only ever shown 900 pixels wide into a full print render.
+    Measured on the booth: 2.9 s with them, 0.18 s with small ones.
+    """
+    size = SIZE if not width else (int(width), round(int(width) * SIZE[1] / SIZE[0]))
     paths = []
     for index, spec in enumerate(_SAMPLES, 1):
-        path = Path(cache_dir) / f"beispiel-{index}.jpg"
+        name = f"beispiel-{index}.jpg" if size == SIZE else f"beispiel-{index}-{size[0]}.jpg"
+        path = Path(cache_dir) / name
         if not path.exists():
-            _draw_one(spec, path)
+            _draw_one(spec, path, size)
         paths.append(path)
     return paths

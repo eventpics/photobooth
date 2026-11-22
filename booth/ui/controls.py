@@ -589,15 +589,36 @@ class ConfirmOverlay(QWidget):
 
 
 # -- tiles ------------------------------------------------------------------------------
+#: How big the check in the corner of a format tile is. A fingertip needs
+#: about this much, and it has to be hit without catching the tile below it.
+CHECK_PX = 52
+
+
 class LayoutTile(QAbstractButton):
-    """The layout as a sketch, in the sheet's true proportions."""
+    """The layout as a sketch, in the sheet's true proportions.
+
+    It answers two questions, and keeping them apart is the whole point.
+    Tapping the tile means "this is the sheet I want to design": it shows up
+    big in the preview, and caption, background and size work on it. Tapping
+    the check in its corner means "the guests may choose this format" on the
+    start screen.
+
+    Both used to be the same tap, which made designing a format impossible
+    without also handing it to the guests - and the preview stayed on
+    whichever format happened to be first.
+    """
+
+    #: The check in the corner was tapped, not the tile.
+    check_clicked = Signal()
 
     def __init__(self, layout: dict[str, Any]) -> None:
         super().__init__()
         self.layout_data = layout
-        self.selected = False
+        self.selected = False      # is being designed: the ring
+        self.released = False      # the guests may choose it: the check
+        self._press_check = False
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.setFixedHeight(214)
+        self.setFixedHeight(304)
 
     def set_layout(self, layout: dict[str, Any]) -> None:
         self.layout_data = layout
@@ -606,6 +627,31 @@ class LayoutTile(QAbstractButton):
     def set_selected(self, on: bool) -> None:
         self.selected = on
         self.update()
+
+    def set_released(self, on: bool) -> None:
+        self.released = on
+        self.update()
+
+    def _check_rect(self) -> QRectF:
+        rect = QRectF(self.rect())
+        return QRectF(rect.right() - CHECK_PX - 10, rect.top() + 10, CHECK_PX, CHECK_PX)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        """Route the press: the corner belongs to the check, the rest to the tile."""
+        self._press_check = self._check_rect().adjusted(-8, -8, 8, 8).contains(event.position())
+        if self._press_check:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._press_check:
+            self._press_check = False
+            if self._check_rect().adjusted(-8, -8, 8, 8).contains(event.position()):
+                self.check_clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -616,8 +662,11 @@ class LayoutTile(QAbstractButton):
             p.setBrush(QColor(31, 41, 55, 20))
             p.drawRoundedRect(rect, 13, 13)
             rect = rect.adjusted(3, 3, -3, -3)
-        p.setPen(QPen(ACCENT if self.selected else LINE, 2))
-        p.setBrush(CARD if not self.isDown() else theme.PRESSED)
+        p.setPen(QPen(theme.AMBER, 3) if self.selected else QPen(LINE, 2))
+        if self.isDown():
+            p.setBrush(theme.PRESSED)
+        else:
+            p.setBrush(theme.INK_3 if self.selected else CARD)
         p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 11, 11)
         inner = rect.adjusted(12, 12, -12, -12)
         thumb = QRectF(inner.left(), inner.top(), inner.width(), inner.width() / 1.5)
@@ -659,6 +708,22 @@ class LayoutTile(QAbstractButton):
         p.setFont(theme.font(12))
         p.drawText(QRectF(inner.left(), y + name_rect.height() + 1, inner.width(), 18),
                    Qt.AlignmentFlag.AlignLeft, f"{shots} Bild" if shots == 1 else f"{shots} Bilder")
+
+        box = self._check_rect()
+        p.setPen(QPen(CARD, 4))
+        p.setBrush(theme.SAGE if self.released else CARD)
+        p.drawEllipse(box)
+        if self.released:
+            p.setPen(QPen(theme.SAGE_TEXT, 4.5, Qt.PenStyle.SolidLine,
+                          Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawLine(QPointF(box.left() + box.width() * .28, box.top() + box.height() * .52),
+                       QPointF(box.left() + box.width() * .44, box.top() + box.height() * .70))
+            p.drawLine(QPointF(box.left() + box.width() * .44, box.top() + box.height() * .70),
+                       QPointF(box.left() + box.width() * .74, box.top() + box.height() * .32))
+        else:
+            p.setPen(QPen(LINE_2, 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(box.adjusted(2, 2, -2, -2))
         p.end()
 
 

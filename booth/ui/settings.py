@@ -409,26 +409,61 @@ class SettingsScreen(QWidget):
             pass          # already gone with its page
 
     def _top_row(self) -> QHBoxLayout:
+        # Which format is being designed. Not a setting and not saved: the
+        # box does not care, only this screen does, and it starts on the
+        # first one the guests can choose.
+        self.design_id = (self._active_layouts() or ["grid4"])[0]
+
         row = QHBoxLayout()
         row.setSpacing(24)
-        left = Card("So sieht das Bild aus")
+        left = Card("So sieht das Blatt aus")
+        left.box.addWidget(self._sheet_head())
+        left.box.addSpacing(14)
         self.preview_image = PreviewImage()
-        self.preview_image.setMinimumHeight(640)
+        self.preview_image.setMinimumHeight(600)
         left.box.addWidget(self.preview_image, 1)
         row.addWidget(left, 135)
 
         right = QVBoxLayout()
         right.setSpacing(24)
-        right.addWidget(self._caption_card())
+        # The format comes first: it decides what caption and background do.
         right.addWidget(self._layout_card())
+        right.addWidget(self._caption_card())
         right.addWidget(self._background_card())
         right.addStretch(1)
         row.addLayout(right, 100)
         row.setAlignment(left, Qt.AlignmentFlag.AlignTop)
+        self._show_design()
         return row
+
+    def _sheet_head(self) -> QWidget:
+        """Over the sheet: which format this is, and whether the guests see it.
+
+        The second part earns its place. A format can be designed without
+        being released, and without this line the host would be looking at a
+        sheet the guests never get to choose, with nothing saying so.
+        """
+        wrap = QWidget()
+        row = QHBoxLayout(wrap)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self.sheet_name = label("", "label")
+        self.sheet_shots = label("", "sub")
+        self.sheet_state = label("", "help")
+        self.sheet_release = button("Freigeben", "quiet", self._release_designed)
+        row.addWidget(self.sheet_name)
+        row.addWidget(self.sheet_shots)
+        row.addStretch(1)
+        row.addWidget(self.sheet_state)
+        row.addWidget(self.sheet_release)
+        return wrap
 
     def _caption_card(self) -> Card:
         card = Card("Beschriftung")
+        self.caption_note = label("", "help", wrap=True)
+        self.caption_note.setContentsMargins(0, 0, 0, 14)
+        self.caption_note.setVisible(False)
+        card.box.addWidget(self.caption_note)
         event = self.data["event"]
         caption = self.data["caption"]
         self.title_ctl = TextControl(self.keyboard, "Titel", event.get("title", ""), "Anna & Michael")
@@ -492,19 +527,32 @@ class SettingsScreen(QWidget):
         # layout tiles have to show that.
         fresh = read_settings(self.backend.config)["layouts"]
         by_id = {lay["id"]: lay for lay in fresh}
+        self.data["layouts"] = fresh
         for tile in self.layout_tiles:
             if tile.layout_data["id"] in by_id:
                 tile.set_layout(by_id[tile.layout_data["id"]])
+        self._show_design()
 
     def _layout_card(self) -> Card:
         card = Card("Aufteilung")
+        card.box.addWidget(label("Antippen zeigt das Format links und macht es gestaltbar. "
+                                 "Der Haken gibt es den Gästen zur Auswahl.", "help", wrap=True))
+        card.box.addSpacing(16)
         self.layout_tiles: list[LayoutTile] = []
+        frei = self._active_layouts()
         for lay in self.data["layouts"]:
             tile = LayoutTile(lay)
-            tile.set_selected(lay["id"] in self._active_layouts())
-            tile.clicked.connect(lambda _=False, lid=lay["id"]: self._pick_layout(lid))
+            tile.set_selected(lay["id"] == self.design_id)
+            tile.set_released(lay["id"] in frei)
+            tile.clicked.connect(lambda _=False, lid=lay["id"]: self._design_layout(lid))
+            tile.check_clicked.connect(lambda lid=lay["id"]: self._toggle_layout(lid))
             self.layout_tiles.append(tile)
-        card.box.addWidget(grid(self.layout_tiles, 4, 12, 12))
+        # Two columns, not four: at four the sheet in the tile was too small
+        # to tell the aufteilungen apart.
+        card.box.addWidget(grid(self.layout_tiles, 2, 16, 16))
+        card.box.addSpacing(16)
+        self.layout_count = label("", "sub")
+        card.box.addWidget(self.layout_count)
         return card
 
     def _active_layouts(self) -> list[str]:
@@ -513,8 +561,21 @@ class SettingsScreen(QWidget):
             gewaehlt = [self.data["active_layout"]]
         return gewaehlt
 
-    def _pick_layout(self, layout_id: str) -> None:
-        """Switch one format on or off.
+    def _design_layout(self, layout_id: str) -> None:
+        """Design this format: it goes into the preview, nothing is saved.
+
+        Deliberately without saving anything. Looking at a sheet is not a
+        decision about the evening, and the host switches between the four
+        while setting the caption.
+        """
+        if layout_id == self.design_id:
+            return
+        self.design_id = layout_id
+        self._show_design()
+        self._compose_soon(0)
+
+    def _toggle_layout(self, layout_id: str) -> None:
+        """Switch one format on or off for the guests.
 
         Several at once is the point: the guests pick between them on the
         start screen. The last one cannot be switched off - a booth with no
@@ -523,7 +584,7 @@ class SettingsScreen(QWidget):
         gewaehlt = self._active_layouts()
         if layout_id in gewaehlt:
             if len(gewaehlt) == 1:
-                self.header.flash("Ein Format muss bleiben", bad=True)
+                self.header.flash("Ein Format muss den Gästen bleiben", bad=True)
                 return
             gewaehlt = [x for x in gewaehlt if x != layout_id]
         else:
@@ -534,9 +595,47 @@ class SettingsScreen(QWidget):
         gewaehlt.sort(key=lambda x: reihenfolge.index(x) if x in reihenfolge else 99)
         self.data["active_layouts"] = gewaehlt
         self.data["active_layout"] = gewaehlt[0]
+        self._show_design()
+        # The sheet itself does not change when a format is released, so no
+        # new preview: that would be a second of work for the same picture.
+        self._save({"active_layouts": gewaehlt})
+
+    def _release_designed(self) -> None:
+        """The button over the sheet: release exactly the format on display."""
+        if self.design_id not in self._active_layouts():
+            self._toggle_layout(self.design_id)
+
+    def _designed(self) -> dict[str, Any]:
+        for lay in self.data["layouts"]:
+            if lay["id"] == self.design_id:
+                return lay
+        return (self.data["layouts"] or [{}])[0]
+
+    def _show_design(self) -> None:
+        """Bring tiles, headline and the caption note in line with the choice."""
+        frei = self._active_layouts()
+        if self.design_id not in {lay["id"] for lay in self.data["layouts"]}:
+            self.design_id = (frei or ["grid4"])[0]
         for tile in self.layout_tiles:
-            tile.set_selected(tile.layout_data["id"] in gewaehlt)
-        self._save({"active_layouts": gewaehlt}, preview=True)
+            tile.set_selected(tile.layout_data["id"] == self.design_id)
+            tile.set_released(tile.layout_data["id"] in frei)
+        lay = self._designed()
+        shots = int(lay.get("shots", 1))
+        self.sheet_name.setText(str(lay.get("name", "")))
+        self.sheet_shots.setText(f"{shots} Bild" if shots == 1 else f"{shots} Bilder")
+        offen = self.design_id in frei
+        self.sheet_state.setText("Die Gäste können es wählen" if offen
+                                 else "Für die Gäste nicht freigegeben")
+        self.sheet_release.setVisible(not offen)
+        self.layout_count.setText("{} von {} Formaten stehen den Gästen zur Wahl".format(
+            len(frei), len(self.data["layouts"])))
+        # The borderless single picture carries no text at all. The caption
+        # applies to the other three, so it stays usable - it just says so.
+        ohne_text = not lay.get("has_text")
+        self.caption_note.setText("Auf dem randlosen Einzelbild steht kein Text. "
+                                  "Die Felder hier gelten für die anderen drei Formate."
+                                  if ohne_text else "")
+        self.caption_note.setVisible(ohne_text)
 
     def _background_card(self) -> Card:
         card = Card("Hintergrund")
@@ -1334,7 +1433,10 @@ class SettingsScreen(QWidget):
             return
         self.preview_busy = True
         booth = self.backend.config.section("booth")
-        layout_id = (booth.get("enabled_layouts") or ["grid4"])[0]
+        # The format the host is designing, not the first released one: those
+        # two were the same thing until the formats became several.
+        layout_id = getattr(self, "design_id", None) \
+            or (booth.get("enabled_layouts") or ["grid4"])[0]
         args = (layout_id, str(booth.get("background_style", "creme")),
                 str(booth.get("event_title", "")), str(booth.get("event_subtitle", "")),
                 str(booth.get("caption_font", "serif")), str(booth.get("caption_colour", "")),

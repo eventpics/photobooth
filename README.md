@@ -206,22 +206,17 @@ The 15-pin cable fits a Pi 3 and Pi 4, the 15-to-22-pin cable a Pi 5. Cameras
 usually ship with both.
 
 **Calibrating.** Put somebody at the real standing distance, darken the room and
-tap **Automatisch einmessen** in the settings. It runs in four steps and takes
-about twelve seconds. The box first finds the **capture light** by itself: not
+tap **Automatisch einmessen** in the settings. It runs in three steps and takes
+about ten seconds. The box first finds the **capture light** by itself: not
 the brightest, but the dimmest that still freezes movement (target 1/125 s).
 Exposure, white balance and focus are then measured under it and pinned down.
-Last it matches the **capture to the preview**: the live image reads the sensor
-binned, four photodiodes per pixel, while the photograph reads the whole sensor.
-The photograph therefore collects only about half the light and would be
-visibly darker than the preview without a correction. So the box takes real
-captures, compares them with the live image and stores the factor it finds in
-`capture_gain_factor`.
+There is nothing to match afterwards: the photograph is a frame of the stream
+the guests are looking at, so it has the brightness of the preview by
+construction.
 
 Because an exposure only fits the brightness it was measured under, light and
 exposure are taken together — the result screen shows what it found and offers
 to keep the old light, which puts the previous value back and measures again.
-"Foto wie Vorschau" on the same line is that match: close to 100 % is right,
-well below it means even full amplification was not enough.
 
 Two fields decide where the measurement aims. **Bildhelligkeit**
 (`exposure_bias_ev`) shifts the target in quarter stops: minus makes the

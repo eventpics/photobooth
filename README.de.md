@@ -215,23 +215,18 @@ Ausrichtung nicht. Am Pi 3 und Pi 4 passt das 15-Pin-Kabel, am Pi 5 das Kabel vo
 15 auf 22 Pin. Der Kamera liegen meist beide bei.
 
 **Einmessen.** Stell jemanden auf den echten Standabstand, dunkle den Raum ab
-und tippe in den Einstellungen auf „Automatisch einmessen“. Es läuft in vier
-Schritten und dauert zusammen etwa zwölf Sekunden. Die Box sucht sich zuerst
+und tippe in den Einstellungen auf „Automatisch einmessen“. Es läuft in drei
+Schritten und dauert zusammen etwa zehn Sekunden. Die Box sucht sich zuerst
 das **Aufnahmelicht** selbst: nicht das hellste, sondern das dunkelste, das
 Bewegung noch einfriert (Ziel 1/125 s). Darunter werden Belichtung,
-Weißabgleich und Fokus gemessen und bleiben fest. Zuletzt gleicht sie die
-**Aufnahme an die Vorschau** an: Das Livebild liest den Sensor gebündelt aus,
-vier Fotodioden je Bildpunkt, das Foto liest den ganzen Sensor. Das Foto
-sammelt damit nur etwa halb so viel Licht und wäre ohne Korrektur sichtbar
-dunkler als die Vorschau. Die Box macht dafür echte Aufnahmen, vergleicht sie
-mit dem Livebild und speichert den gefundenen Faktor in `capture_gain_factor`.
+Weißabgleich und Fokus gemessen und bleiben fest. Danach gibt es nichts
+anzugleichen: Das Foto ist ein Bild aus demselben Datenstrom, den die Gäste
+auf dem Schirm sehen, und hat damit von sich aus die Helligkeit der Vorschau.
 
 Weil eine Belichtung nur zu der Helligkeit passt, unter der sie gemessen wurde,
 werden Licht und Belichtung zusammen übernommen. Der Ergebnisbildschirm zeigt
 die gefundenen Werte und bietet „Altes Licht behalten“ an, was den alten Wert
-zurücksetzt und neu misst. „Foto wie Vorschau“ in derselben Zeile ist der
-Angleich von oben: nahe 100 % ist richtig, deutlich darunter heißt, dass selbst
-die volle Verstärkung nicht reichte.
+zurücksetzt und neu misst.
 
 Wohin das Einmessen zielt, bestimmen zwei Felder. **Bildhelligkeit**
 (`exposure_bias_ev`) verschiebt das Ziel in Viertelstufen: minus macht die
