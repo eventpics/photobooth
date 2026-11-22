@@ -12,6 +12,14 @@ ORDNER="$(cd "$(dirname "$0")/.." && pwd)"
 BENUTZER="$(id -un)"
 UNITS=/etc/systemd/system
 
+# A fresh clone has no config.json: the file carries the PIN and the API key
+# and is therefore not in the repository. Everything below reads from it, and
+# so does the booth itself, so it is made here, once, from the example.
+if [ ! -f "$ORDNER/config.json" ] && [ -f "$ORDNER/config.example.json" ]; then
+    cp "$ORDNER/config.example.json" "$ORDNER/config.json"
+    echo "Konfiguration angelegt: config.json aus config.example.json"
+fi
+
 #: Services and files from earlier versions, when the interface was still a
 #: web page in a browser. They are cleared away during setup, so that two
 #: programs do not fight over the screen.
@@ -62,7 +70,8 @@ echo "== Hardware-PWM fuer das Licht =="
 # no sound at all, so that does not matter here.
 FW=/boot/firmware
 [ -f "$FW/config.txt" ] || FW=/boot
-LICHT_PIN=$(sed -n 's/.*"light_pin"[^0-9]*\([0-9]*\).*/\1/p' "$ORDNER/config.json" | head -1)
+LICHT_PIN=$(sed -n 's/.*"light_pin"[^0-9]*\([0-9]*\).*/\1/p' \
+    "$ORDNER/config.json" 2>/dev/null | head -1 || true)
 LICHT_PIN=${LICHT_PIN:-18}
 if grep -q "^dtoverlay=pwm,pin=$LICHT_PIN," "$FW/config.txt"; then
     echo "   war schon eingetragen (GPIO $LICHT_PIN)"

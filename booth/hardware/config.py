@@ -29,10 +29,29 @@ class Config:
         self.load()
 
     def load(self) -> None:
+        """Read the configuration, and write one first if this box has none.
+
+        config.json carries the PIN and, once the gallery is set up, the API
+        key of a real box, so it is deliberately not in the repository. A
+        fresh clone therefore has none, and without this the booth stopped
+        before it had drawn anything. The example beside it is a complete
+        configuration: it is copied once, and from then on this is an
+        ordinary file that the settings write back to.
+        """
+        frisch = not self.path.exists()
+        quelle = self.path.with_name("config.example.json") if frisch else self.path
+        if frisch and not quelle.exists():
+            raise FileNotFoundError(
+                f"Weder {self.path} noch {quelle} ist da. Ohne Konfiguration "
+                f"kann die Box nicht starten.")
         with _lock:
-            with self.path.open(encoding="utf-8") as fh:
+            with quelle.open(encoding="utf-8") as fh:
                 self.data = json.load(fh)
-        log.info("Configuration loaded from %s", self.path)
+        if frisch:
+            self.save()
+            log.warning("Keine %s gefunden, aus %s angelegt", self.path.name, quelle.name)
+        else:
+            log.info("Configuration loaded from %s", self.path)
 
     def save(self) -> None:
         """Write the current configuration back to disk atomically."""
