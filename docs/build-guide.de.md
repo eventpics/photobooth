@@ -296,7 +296,8 @@ Pi Imager. Im Imager vor dem Schreiben auf das Zahnrad gehen und gleich setzen:
 
 - Rechnername, zum Beispiel `fotobox`
 - Benutzername und Passwort
-- SSH einschalten
+- SSH einschalten, und wer vom eigenen Rechner aus arbeitet, gleich den
+  öffentlichen SSH-Schlüssel hinterlegen
 - WLAN deines Arbeitsplatzes eintragen, damit die Box beim ersten Start erreichbar ist
 
 Der Desktop wird nicht gebraucht. Die Oberfläche der Box ist ein eigenes
@@ -344,12 +345,28 @@ Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.
 
 1. **WLAN.** Netz auswählen, Passwort auf der Tastatur eingeben. Die Box merkt
    sich das Netz.
-2. **Drucker.** Den Selphy anstecken und einschalten, dann in den Einstellungen
-   suchen lassen. Der Selphy meldet sich als USB-Drucker, nicht im Netz.
+2. **Drucker.** Den Selphy anstecken und einschalten. Die Einstellungen der Box
+   zeigen die Drucker, die das System kennt, legen aber keinen an: das ist
+   einmalig eine Sache für die Kommandozeile. Der Selphy meldet sich als
+   USB-Drucker, nicht im Netz.
+
+   ```bash
+   sudo lpinfo -v | grep -i canon
+   sudo lpadmin -p Selphy -E \
+        -v "usb://Canon/SELPHY%20CP1500?serial=XXXX" \
+        -m "gutenprint.5.3://canon-cp1300/expert"
+   sudo lpadmin -p Selphy -o PageSize=Postcard -o StpBorderless=True -o StpImageType=Photo
+   sudo lpadmin -d Selphy
+   ```
+
+   Die Adresse hinter `-v` kommt aus der ersten Zeile, mitsamt Seriennummer.
+   Für den CP1500 gibt es in Gutenprint 5.3 noch keinen eigenen Treiber, der
+   des CP1300 passt und druckt richtig. Danach steht der Drucker in den
+   Einstellungen zur Auswahl.
 3. **Einmessen.** Stell jemanden dorthin, wo später die Gäste stehen, mach das
    Licht wie am Abend und tippe auf „Automatisch einmessen". Die Box sucht sich
-   das Aufnahmelicht, misst Belichtung, Weißabgleich und Fokus und gleicht zum
-   Schluss die Aufnahme an die Vorschau an. Das dauert etwa zwölf Sekunden.
+   das Aufnahmelicht und misst darunter Belichtung, Weißabgleich und Fokus.
+   Das dauert etwa zehn Sekunden.
 4. **EventPics.** Den API-Schlüssel des Events per QR-Code vor die Kamera
    halten oder als Datei auf dem USB-Stick einlesen. Danach Event und Album
    auswählen.

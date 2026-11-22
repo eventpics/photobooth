@@ -75,6 +75,26 @@ else
 fi
 
 echo
+echo "== Speicher fuer die Kamera =="
+# The camera streams at full resolution the whole time, and those frames live
+# in contiguous memory (CMA). Pi OS hands out 256 MB of it by default, and on
+# a 1 GB Pi 4 that was down to 0 to 23 MB free while the booth ran: the next
+# allocation fails, the sensor stops delivering and the picture stands still.
+# Measured with 384 MB: 13 to 107 MB free, and captures no longer allocate at
+# all. A fresh installation without this line has a camera that will not come
+# up at full resolution.
+if grep -q "^dtoverlay=vc4-kms-v3d.*cma-" "$FW/config.txt"; then
+    echo "   war schon eingetragen ($(sed -n 's/^dtoverlay=vc4-kms-v3d,\(cma-[0-9]*\).*/\1/p' \
+        "$FW/config.txt" | head -1))"
+elif grep -q "^dtoverlay=vc4-kms-v3d" "$FW/config.txt"; then
+    sudo sed -i "s/^dtoverlay=vc4-kms-v3d\(.*\)/dtoverlay=vc4-kms-v3d,cma-384\1/" "$FW/config.txt"
+    echo "   auf 384 MB gestellt - wirksam nach dem naechsten Neustart"
+else
+    echo "dtoverlay=vc4-kms-v3d,cma-384" | sudo tee -a "$FW/config.txt" >/dev/null
+    echo "   eingetragen mit 384 MB - wirksam nach dem naechsten Neustart"
+fi
+
+echo
 echo "== Herunterfahren vom Bildschirm aus =="
 # The box does not run as root, and logind otherwise asks a confirmation for
 # powering off that nobody can answer on a touchscreen. So: one narrowly

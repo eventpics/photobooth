@@ -184,7 +184,9 @@ footer{border-top:1px solid var(--line);padding-block:32px 60px;color:var(--mute
 <h2>Die Software auf den Pi</h2>
 <h3>Image schreiben</h3>
 <p>Empfohlen ist <strong>Raspberry Pi OS Lite (64-bit)</strong>, geschrieben mit dem Raspberry Pi Imager. Im Imager vor dem Schreiben auf das Zahnrad gehen und gleich setzen:</p>
-<ul><li>Rechnername, zum Beispiel <code>fotobox</code></li><li>Benutzername und Passwort</li><li>SSH einschalten</li><li>WLAN deines Arbeitsplatzes eintragen, damit die Box beim ersten Start erreichbar ist</li></ul>
+<ul><li>Rechnername, zum Beispiel <code>fotobox</code></li><li>Benutzername und Passwort</li><li>SSH einschalten, und wer vom eigenen Rechner aus arbeitet, gleich den</li></ul>
+<p>öffentlichen SSH-Schlüssel hinterlegen</p>
+<ul><li>WLAN deines Arbeitsplatzes eintragen, damit die Box beim ersten Start erreichbar ist</li></ul>
 <p>Der Desktop wird nicht gebraucht. Die Oberfläche der Box ist ein eigenes Qt-Programm und startet ohne Desktop.</p>
 <h3>Software holen und einrichten</h3>
 <p>Am Pi, über SSH oder mit Tastatur:</p>
@@ -205,7 +207,10 @@ journalctl -t photobooth -f
 sudo systemctl restart photobooth</code></pre>
 <h2>Die Box einrichten</h2>
 <p>Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.</p>
-<ol><li><strong>WLAN.</strong> Netz auswählen, Passwort auf der Tastatur eingeben. Die Box merkt sich das Netz.</li><li><strong>Drucker.</strong> Den Selphy anstecken und einschalten, dann in den Einstellungen suchen lassen. Der Selphy meldet sich als USB-Drucker, nicht im Netz.</li><li><strong>Einmessen.</strong> Stell jemanden dorthin, wo später die Gäste stehen, mach das Licht wie am Abend und tippe auf „Automatisch einmessen". Die Box sucht sich das Aufnahmelicht, misst Belichtung, Weißabgleich und Fokus und gleicht zum Schluss die Aufnahme an die Vorschau an. Das dauert etwa zwölf Sekunden.</li><li><strong>EventPics.</strong> Den API-Schlüssel des Events per QR-Code vor die Kamera halten oder als Datei auf dem USB-Stick einlesen. Danach Event und Album auswählen.</li><li><strong>USB-Stick.</strong> Einen Stick anstecken, die Box legt dort jede Aufnahme ab. Das ist die Sicherung, die auch ohne Netz funktioniert.</li></ol>
+<ol><li><strong>WLAN.</strong> Netz auswählen, Passwort auf der Tastatur eingeben. Die Box merkt sich das Netz.</li><li><strong>Drucker.</strong> Den Selphy anstecken und einschalten. Die Einstellungen der Box zeigen die Drucker, die das System kennt, legen aber keinen an: das ist einmalig eine Sache für die Kommandozeile. Der Selphy meldet sich als USB-Drucker, nicht im Netz.</li></ol>
+<p>``<code>bash sudo lpinfo -v | grep -i canon sudo lpadmin -p Selphy -E \ -v "usb://Canon/SELPHY%20CP1500?serial=XXXX" \ -m "gutenprint.5.3://canon-cp1300/expert" sudo lpadmin -p Selphy -o PageSize=Postcard -o StpBorderless=True -o StpImageType=Photo sudo lpadmin -d Selphy </code>``</p>
+<p>Die Adresse hinter <code>-v</code> kommt aus der ersten Zeile, mitsamt Seriennummer. Für den CP1500 gibt es in Gutenprint 5.3 noch keinen eigenen Treiber, der des CP1300 passt und druckt richtig. Danach steht der Drucker in den Einstellungen zur Auswahl.</p>
+<ol><li><strong>Einmessen.</strong> Stell jemanden dorthin, wo später die Gäste stehen, mach das Licht wie am Abend und tippe auf „Automatisch einmessen". Die Box sucht sich das Aufnahmelicht und misst darunter Belichtung, Weißabgleich und Fokus. Das dauert etwa zehn Sekunden.</li><li><strong>EventPics.</strong> Den API-Schlüssel des Events per QR-Code vor die Kamera halten oder als Datei auf dem USB-Stick einlesen. Danach Event und Album auswählen.</li><li><strong>USB-Stick.</strong> Einen Stick anstecken, die Box legt dort jede Aufnahme ab. Das ist die Sicherung, die auch ohne Netz funktioniert.</li></ol>
 <p>Die Einzelheiten zu jedem Punkt stehen in der <a href="https://github.com/eventpics/photobooth/blob/main/README.de.md" target="_blank" rel="noopener">README</a>.</p>
 <h2>WLAN unterwegs</h2>
 <p>Zum Hochladen braucht die Box Internet, und das WLAN des Veranstaltungsorts ist selten brauchbar: ein Gästenetz mit Anmeldeseite, ein Passwort, das niemand weiß, oder gar nichts. Darum gehört ein kleiner <strong>travel router</strong> ins Gepäck.</p>
