@@ -532,9 +532,20 @@ class LightCard(Card):
 
 # -- picture full size ----------------------------------------------------------------
 class PictureCard(Card):
-    """One gallery picture full size, with QR code and printing."""
+    """One gallery picture, as large as the screen allows.
 
-    MAX_W, MAX_H = 1200, 780
+    It used to be a card of 1200 by 780 on a dimmed page, so the start screen
+    kept showing around the edges: gallery strips, buttons, the live image.
+    Now the card covers the stage but for a narrow frame, and the frame is
+    dark enough to read as a border rather than as the page underneath.
+    """
+
+    #: The card covers the stage: a picture looked at closely should have the
+    #: screen to itself. What is left over around the photograph is the page's
+    #: own ground, not the start screen showing through.
+    RAND_X, OBEN, UNTEN = 60, 48, 150
+    MAX_W = theme.STAGE_W - 2 * RAND_X
+    MAX_H = theme.STAGE_H - OBEN - UNTEN
 
     def __init__(self, parent: QWidget, on_print: Callable[[Path], None]) -> None:
         super().__init__(parent, radius=14)
@@ -546,8 +557,11 @@ class PictureCard(Card):
         self.qr_text = Label(self.qr_panel, theme.font(16), theme.DIM)
         self.qr_text.set_text("Scannen und\naufs Handy holen")
         place(self.qr_text, 0, 212, 218, 46)
-        self.print_btn = Button(self, shape="pill", bg=theme.SAGE, fg=theme.SAGE_TEXT, border=None,
-                                font=theme.font(30, bold=True), text="Drucken",
+        # The same button as every answer on the guest screen: light ground,
+        # fine border, the word carries the meaning.
+        self.print_btn = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
+                                border=theme.LINE, border_w=2,
+                                font=theme.font(34, bold=True), text="Drucken",
                                 subfont=theme.font(15, weight=QFont.Weight.DemiBold),
                                 shadow=None, on_click=lambda: self.path and on_print(self.path))
 
@@ -563,23 +577,23 @@ class PictureCard(Card):
 
         self.print_btn.set_text("Drucken", "" if can_print else reason)
         self.print_btn.setEnabled(can_print)
-        self.print_btn.bg = theme.SAGE if can_print else theme.INK_3
-        self.print_btn.fg = theme.SAGE_TEXT if can_print else theme.FAINT
+        self.print_btn.fg = theme.BONE if can_print else theme.FAINT
         pb = self.print_btn.natural_size(60, 22 if can_print else 14)
         row_w, row_h = pb.width(), pb.height()
 
-        w = max(img_w + qr_w, row_w) + 32
-        h = 16 + img_h + 12 + row_h + 16
+        # The card is always the whole stage; only what is inside it moves.
+        w, h = theme.STAGE_W, theme.STAGE_H
         self.resize(round(w), round(h))
+        oben = self.OBEN + max(0.0, (self.MAX_H - img_h) / 2)
         left = (w - img_w - qr_w) / 2
         self.picture.set_path(path)
-        place(self.picture, left, 16, img_w, img_h)
+        place(self.picture, left, oben, img_w, img_h)
         if svg:
             self.qr.set_svg(svg)
-            place(self.qr_panel, left + img_w + 16, 16 + img_h / 2 - 135, 218, 270)
+            place(self.qr_panel, left + img_w + 16, oben + img_h / 2 - 135, 218, 270)
             self.qr_panel.show()
         else:
             self.qr_panel.hide()
         x = (w - row_w) / 2
-        cy = 16 + img_h + 12 + row_h / 2
-        put(self.print_btn, x, cy - pb.height() / 2, pb.width(), pb.height())
+        cy = self.OBEN + self.MAX_H + (self.UNTEN - row_h) / 2
+        put(self.print_btn, x, cy, pb.width(), pb.height())

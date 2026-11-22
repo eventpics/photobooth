@@ -383,7 +383,9 @@ class GuestScreen(QWidget):
         self.light_overlay = Overlay(self, dim=0.25)
         self.light_card = LightCard(self.light_overlay, self._light_dragged)
         self.light_card.move(theme.STAGE_W - RAND - self.light_card.width(), 78)
-        self.picture_overlay = Overlay(self, dim=0.55)
+        # Nearly solid: in the enlarged view the picture is the whole point,
+        # and the start screen behind it only distracts.
+        self.picture_overlay = Overlay(self, dim=0.92)
         self.picture_card = PictureCard(self.picture_overlay, on_print=self._print)
         # Close as a round red button in the top right corner - that is where
         # people look for it, and at 88 pixels (about 15 mm) any finger hits it.
@@ -626,7 +628,13 @@ class GuestScreen(QWidget):
         # The format is only switched before anything has started. During a
         # run the chips would change what is being shot halfway through.
         if state == "idle":
-            self._sync_formats()
+            # Not while an enlarged picture is open: the tiles would float on
+            # top of it, and nothing can be chosen there anyway.
+            if any(o.isVisible() for o in self.overlays):
+                for kachel in self.format_btns:
+                    kachel.hide()
+            else:
+                self._sync_formats()
             self._render_gallery()
         else:
             for btn in self.format_btns:
@@ -1070,10 +1078,11 @@ class GuestScreen(QWidget):
         self.picture_card.show_picture(path, self._aspect(path) or 1.5,
                                        self.backend.link_for(path.name), can, reason)
         card = self.picture_card
-        card.move((theme.STAGE_W - card.width()) // 2, (theme.STAGE_H - card.height()) // 2)
+        card.move(0, 0)
         size = 88
-        put(self.picture_close, card.x() + card.width() - size / 2 - 12,
-            card.y() - size / 2 + 12, size, size)
+        # Inside the card now, not hanging off its corner: there is no corner
+        # left over once the card is the whole screen.
+        put(self.picture_close, theme.STAGE_W - RAND - size, RAND, size, size)
         self.picture_close.raise_()
         self.picture_overlay.open()
         self.toast.raise_()
