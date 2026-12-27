@@ -53,8 +53,8 @@ SCENES = [
 ]
 
 
-def openings(image: Image.Image, wanted: int) -> list[np.ndarray]:
-    """The flat rose areas the artwork reserved, biggest first.
+def colour_mask(image: Image.Image, bright: int = 125) -> np.ndarray:
+    """Every point of the signal colour, large area or stray speck.
 
     Not a strict magenta test. The model paints the signal colour as a dusty
     rose rather than pure magenta, so what is tested is the relation between
@@ -63,7 +63,12 @@ def openings(image: Image.Image, wanted: int) -> list[np.ndarray]:
     """
     a = np.asarray(image.convert("RGB")).astype(int)
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    mask = (r > 125) & (g < r - 38) & (b > g + 2) & (b < r - 5)
+    return (r > bright) & (g < r - 38) & (b > g + 2) & (b < r - 5)
+
+
+def openings(image: Image.Image, wanted: int) -> list[np.ndarray]:
+    """The flat rose areas the artwork reserved, biggest first."""
+    mask = colour_mask(image)
     least = int(0.006 * mask.size)
     seen = np.zeros(mask.shape, bool)
     out, h, w = [], *mask.shape
@@ -186,6 +191,27 @@ def build(scene: dict) -> dict:
     alle = np.zeros(felder[0].shape, bool)
     for f in felder:
         alle |= f
+    # The corners of a tilted opening break off into splinters, too small
+    # to count as an opening of their own and sometimes cut off from it by
+    # a branch lying across. They stayed in the artwork as flecks of the
+    # signal colour, visible wherever the photograph does not quite reach
+    # into the corner. Anything of the colour inside an opening's own
+    # rectangle belongs to that opening, however small and however far from
+    # its main area: the signal colour is in the artwork for no other
+    # reason.
+    #
+    # Without a brightness floor here. A corner lying in the shadow of a
+    # branch is the signal colour darkened, down to a quarter of its
+    # brightness, and the floor that keeps wood and skin out of the mask
+    # threw those corners out with them. Inside the rectangle the relation
+    # between the channels carries the test on its own.
+    innen = np.zeros(alle.shape, bool)
+    rand = max(4, round(0.01 * alle.shape[1]))
+    for f in felder:
+        ys, xs = np.where(f)
+        innen[max(0, ys.min() - rand):ys.max() + rand + 1,
+              max(0, xs.min() - rand):xs.max() + rand + 1] = True
+    alle |= colour_mask(art, bright=0) & innen
     alle = fill_holes(alle)
     loch = Image.fromarray((alle * 255).astype(np.uint8))
     loch = loch.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1.2))

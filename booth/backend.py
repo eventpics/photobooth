@@ -91,9 +91,25 @@ def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, ti
                    output_path=out_dir / f"{layout_id}-vorschau.jpg")
 
 
+def _save_atomic(image, target: Path) -> None:
+    """Write the picture beside its place, then move it there.
+
+    Saved straight to its name, a sheet is readable while it is still being
+    written, and the guest screen looking for it a tenth of a second later
+    got half a file: Qt logged a read error and cached an empty picture for
+    the rest of the evening. A move within one directory cannot be seen
+    half done.
+    """
+    import os  # noqa: PLC0415
+
+    neben = target.with_name(f".{target.stem}.part{target.suffix}")
+    image.save(neben)
+    os.replace(neben, target)
+
+
 def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
                subtitle: str, font: str, colour: str, size_mm: float,
-               width: int = PREVIEW_W) -> Path | None:
+               width: int = PREVIEW_W, draw: bool = True) -> Path | None:
     """The printed sheet without the pictures: background and caption.
 
     Between two shots of a series the guest screen shows the sheet as it
@@ -116,18 +132,58 @@ def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
     from booth.layouts import PAPER_MM  # noqa: PLC0415
     from booth.overlays import build_background, draw_caption  # noqa: PLC0415
 
+    from booth.scenes import build_scenes, overlay_path  # noqa: PLC0415
+
+    breit = max(300, int(width))
+    out_dir = capture_dir / "layouts"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # A scene is a whole template already: the artwork is the sheet, with
+    # the openings cut out of it. Over white it is exactly what comes out
+    # of the printer before the photographs go in.
+    szene = build_scenes().get(layout_id)
+    if szene is not None:
+        canvas = (breit, round(breit * szene.canvas[1] / szene.canvas[0]))
+        ziel = out_dir / f"base-scene-{layout_id}-{breit}.png"
+        # The artwork on its own, holes and all. The screen needs it to put
+        # the pictures underneath, the way the printer does: a place drawn
+        # on top of the flattened sheet would stand over the edge of its
+        # frame wherever that frame is tilted.
+        durchsicht = out_dir / f"art-scene-{layout_id}-{breit}.png"
+        if ziel.exists() and durchsicht.exists():
+            return ziel
+        if not draw:
+            return None
+        kunst = overlay_path(layout_id)
+        if kunst is None or not Path(kunst).exists():
+            return None
+        with Image.open(kunst) as roh:
+            # Shrunk in RGBa, where the colour is already weighted by the
+            # alpha. Plain RGBA averages the colour of transparent points in
+            # with the rest, and the signal colour the openings were cut out
+            # of came back as pink fringes around every one of them.
+            art = (roh.convert("RGBA").convert("RGBa")
+                   .resize(canvas, Image.LANCZOS).convert("RGBA"))
+        _save_atomic(art, durchsicht)
+        blatt = Image.new("RGB", canvas, "#FFFFFF")
+        blatt.paste(art, (0, 0), art)
+        _save_atomic(blatt, ziel)
+        log.info("Sheet base scene %s %s -> %s", layout_id, canvas, ziel.name)
+        return ziel
+
     gross = build_layouts(float(size_mm)).get(layout_id)
     if gross is None or gross.full_bleed or gross.text_area is None:
         return None
-    breit = max(300, int(width))
     canvas = (breit, round(breit * gross.canvas[1] / gross.canvas[0]))
-    out_dir = capture_dir / "layouts"
-    out_dir.mkdir(parents=True, exist_ok=True)
     roh = "|".join(str(x) for x in (layout_id, background, title, subtitle,
                                     font, colour, size_mm, breit))
     ziel = out_dir / f"base-{hashlib.sha1(roh.encode()).hexdigest()[:12]}.png"
     if ziel.exists():
         return ziel
+    # Asked from a paint, where half a second of drawing would stutter the
+    # whole screen: say there is nothing yet and let a worker make it.
+    if not draw:
+        return None
     # The file name carries the size: see compose_sheet_preview, which warms
     # exactly this background at exactly this width.
     quelle = build_background(canvas, background, out_dir / f"bg-{background}-{breit}.png")
@@ -136,7 +192,7 @@ def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
     draw_caption(blatt, gross.text_area.px(canvas), title, subtitle,
                  font_style=font, colour=colour, size_mm=float(size_mm),
                  dpi=canvas[0] / (PAPER_MM[0] / 25.4))
-    blatt.save(ziel)
+    _save_atomic(blatt, ziel)
     log.info("Sheet base %s %s -> %s", layout_id, canvas, ziel.name)
     return ziel
 
@@ -774,7 +830,7 @@ class Backend:
             self.preview_keys[layout_id] = schluessel
         return pfad
 
-    def sheet_base(self, choice_id: str) -> Path | None:
+    def sheet_base(self, choice_id: str, draw: bool = True) -> Path | None:
         """The sheet the guest screen shows between two shots of a series.
 
         Takes the entry and not the arrangement, because the design and the
@@ -786,10 +842,26 @@ class Backend:
         if choice is None:
             return sheet_base(self.capture_dir, choice_id, s.background_style,
                               s.event_title, s.event_subtitle, s.caption_font,
-                              s.caption_colour, s.caption_size_mm)
+                              s.caption_colour, s.caption_size_mm, draw=draw)
         font, colour, size_mm = choice.style(s)
-        return sheet_base(self.capture_dir, choice.layout, choice.design,
-                          s.event_title, s.event_subtitle, font, colour, size_mm)
+        return sheet_base(self.capture_dir, choice.scene or choice.layout,
+                          choice.design, s.event_title, s.event_subtitle,
+                          font, colour, size_mm, draw=draw)
+
+    def scene_art(self, choice_id: str,
+                  width: int = PREVIEW_W) -> Path | None:
+        """A scene's artwork with its openings still open, or nothing.
+
+        Only ever looked up. sheet_base writes it beside the flattened
+        sheet, so whoever has one has the other.
+        """
+        choice = self.session.choice_for(choice_id)
+        kennung = (choice.scene if choice is not None else "") or ""
+        if not kennung:
+            return None
+        pfad = (self.capture_dir / "layouts"
+                / f"art-scene-{kennung}-{max(300, int(width))}.png")
+        return pfad if pfad.exists() else None
 
     def background_swatch(self, style: str) -> Path:
         from booth.overlays import build_background  # noqa: PLC0415
