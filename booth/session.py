@@ -198,6 +198,10 @@ class BoothSession:
                 "shutter_at": self.shutter_at,
             }
 
+    #: "stale" on a refusal: the press was not wrong, it was late. A finger
+    #: that taps twice because the box took a moment, or a guest who presses
+    #: KEEP while the screen is already moving on, gets nothing to read. Only
+    #: refusals that a person can do something about are worth a message.
     #: States a new session may begin from. CHOOSE belongs here: picking a tile
     #: on the selection screen is the second half of one start, not a new one.
     STARTABLE = (IDLE, CHOOSE, DONE, FAILED)
@@ -207,7 +211,8 @@ class BoothSession:
             return {"ok": False, "error": "Ohne USB-Stick keine Aufnahme"}
         with self._lock:
             if self.state not in self.STARTABLE:
-                return {"ok": False, "error": f"Läuft bereits ({self.state})"}
+                return {"ok": False, "error": f"Läuft bereits ({self.state})",
+                        "stale": True}
             layouts = self.available_layouts()
             if not layouts:
                 return {"ok": False, "error": "Kein Layout freigegeben"}
@@ -240,7 +245,7 @@ class BoothSession:
         """Guests trigger every picture of a series themselves."""
         with self._lock:
             if self.state != AWAIT:
-                return {"ok": False, "error": "Gerade wird kein Bild erwartet"}
+                return {"ok": False, "error": "Gerade wird kein Bild erwartet", "stale": True}
         self._advance.set()
         return {"ok": True, "state": COUNTDOWN}
 
@@ -255,9 +260,9 @@ class BoothSession:
         """
         with self._lock:
             if self.state != AWAIT:
-                return {"ok": False, "error": "Gerade wird nicht gewartet"}
+                return {"ok": False, "error": "Gerade wird nicht gewartet", "stale": True}
             if not self.shot_paths:
-                return {"ok": False, "error": "Es gibt noch keine Aufnahme"}
+                return {"ok": False, "error": "Es gibt noch keine Aufnahme", "stale": True}
             weg = self.shot_paths.pop()
             self.shot = len(self.shot_paths) + 1
             # The waiting period starts over: somebody who retakes should not
@@ -286,7 +291,7 @@ class BoothSession:
     def keep(self) -> dict[str, Any]:
         with self._lock:
             if self.state != REVIEW:
-                return {"ok": False, "error": "Gerade gibt es nichts zu behalten"}
+                return {"ok": False, "error": "Gerade gibt es nichts zu behalten", "stale": True}
             self.state = DONE
             self._arm(self.settings.done_s)
             result, shots = self.result_path, list(self.shot_paths)
@@ -303,7 +308,7 @@ class BoothSession:
     def discard(self) -> dict[str, Any]:
         with self._lock:
             if self.state != REVIEW:
-                return {"ok": False, "error": "Gerade gibt es nichts zu verwerfen"}
+                return {"ok": False, "error": "Gerade gibt es nichts zu verwerfen", "stale": True}
             for path in [*self.shot_paths, self.result_path]:
                 if path:
                     try:
@@ -417,7 +422,8 @@ class BoothSession:
         """
         with self._lock:
             if self.state not in self.STARTABLE:
-                return {"ok": False, "error": f"Läuft bereits ({self.state})"}
+                return {"ok": False, "error": f"Läuft bereits ({self.state})",
+                        "stale": True}
             self.state = COUNTDOWN
             self.shot, self.shots = 1, 1
             self._arm(None)

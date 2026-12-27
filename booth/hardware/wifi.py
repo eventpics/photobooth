@@ -44,6 +44,62 @@ _FEHLER_TEXTE = [
 ]
 
 
+def from_code(text: str) -> dict[str, Any] | None:
+    """Network name and password out of a Wi-Fi code, None if it is not one.
+
+    The format is the one both phones put on screen under "share this
+    network" and the one printed on the card that comes with a router:
+
+        WIFI:T:WPA;S:Netzname;P:geheim;H:false;;
+
+    The fields come in any order. A semicolon, comma, colon or backslash
+    inside a value is written with a backslash in front of it, so a value
+    cannot simply be cut off at the next semicolon - that is what the little
+    state machine below is for. A name in quotes is a hexadecimal one; the
+    quotes are not part of it.
+    """
+    if not text or text.strip()[:5].upper() != "WIFI:":
+        return None
+    fields: dict[str, str] = {}
+    key, value, in_value, escaped = "", [], False, False
+    for char in text.strip()[5:]:
+        if escaped:
+            value.append(char) if in_value else None
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ":" and not in_value:
+            in_value = True
+        elif char == ";":
+            if key:
+                fields[key.strip().upper()] = "".join(value)
+            key, value, in_value = "", [], False
+        elif in_value:
+            value.append(char)
+        else:
+            key += char
+
+    def clean(name: str) -> str:
+        raw = fields.get(name, "")
+        if len(raw) > 1 and raw[0] == raw[-1] == '"':
+            raw = raw[1:-1]
+        return raw
+
+    ssid = clean("S")
+    if not ssid:
+        return None
+    kind = clean("T").upper()
+    password = clean("P")
+    return {
+        "ssid": ssid,
+        "password": password or None,
+        # WPA, WPA2, WPA3 and SAE all take the same key; "nopass" or an empty
+        # field means an open network.
+        "secure": kind not in ("", "NOPASS"),
+        "hidden": clean("H").lower() == "true",
+    }
+
+
 def _lauf(args: list[str], eingabe: str | None = None,
           timeout: float = SHORT_TIMEOUT) -> tuple[int, str]:
     """One nmcli call. Returns the exit code and output, never raises."""

@@ -103,6 +103,28 @@ def _rounded(rect: QRectF, radius: float) -> QPainterPath:
     return path
 
 
+def _tab(rect: QRectF, radius: float) -> QPainterPath:
+    """A rectangle with only its top two corners rounded.
+
+    For a control that stands on the bottom edge of the screen: round where it
+    meets the picture, square where it meets the bezel. A pill floating in the
+    image reads as a sticker on the photograph; this reads as part of the
+    frame, and it covers the picture only at the very bottom.
+    """
+    r = max(0.0, min(radius, rect.width() / 2, rect.height()))
+    path = QPainterPath()
+    path.moveTo(rect.left(), rect.bottom())
+    path.lineTo(rect.left(), rect.top() + r)
+    if r:
+        path.arcTo(QRectF(rect.left(), rect.top(), 2 * r, 2 * r), 180, -90)
+    path.lineTo(rect.right() - r, rect.top())
+    if r:
+        path.arcTo(QRectF(rect.right() - 2 * r, rect.top(), 2 * r, 2 * r), 90, -90)
+    path.lineTo(rect.right(), rect.bottom())
+    path.closeSubpath()
+    return path
+
+
 _shadows: dict[tuple, QPixmap] = {}
 
 
@@ -149,8 +171,8 @@ def _build_shadow(w: int, h: int, radius: float, blur: float, colour: QColor,
 class Button(QAbstractButton):
     """A drawn button: shape, colours, text or icon.
 
-    shape: "rect" (rounded rectangle), "pill" (fully round at the ends) or
-    "circle".
+    shape: "rect" (rounded rectangle), "pill" (fully round at the ends),
+    "circle", or "tab" (rounded on top, square at the bottom).
     """
 
     def __init__(self, parent: QWidget, *, shape: str = "rect", radius: float = 11,
@@ -159,6 +181,7 @@ class Button(QAbstractButton):
                  font: QFont | None = None, text: str = "", subtext: str = "",
                  subfont: QFont | None = None, icon: str | None = None, icon_ratio: float = 0.46,
                  shadow: tuple[QColor, float, float, float] | None = (QColor(60, 50, 35), 0.08, 2, 8),
+                 foot: float = 0.0,
                  on_click: Callable[[], None] | None = None) -> None:
         super().__init__(parent)
         self.shape = shape
@@ -174,6 +197,11 @@ class Button(QAbstractButton):
         self.icon = icon
         self.icon_ratio = icon_ratio
         self.shadow = shadow
+        #: A strip at the bottom that carries no text. A button standing on
+        #: the edge of the screen reaches below the picture; centring the
+        #: label in the whole shape would push it out of the picture with it.
+        #: The label is centred in everything above this strip instead.
+        self.foot = foot
         self.dot: QColor | None = None
         #: Unsichtbarer Rand fuer den Schatten; siehe put().
         self.pad = (shadow[2] + shadow[3]) if shadow else 0
@@ -226,26 +254,29 @@ class Button(QAbstractButton):
         if self.shadow and self.isEnabled():
             colour, alpha, offset, spread = self.shadow
             paint_shadow(p, body, radius, offset, spread, colour, alpha)
-        path = _rounded(body, radius)
+        path = self._shape_path(body, radius)
         if self.bg is not None:
             p.fillPath(path, self.bg)
         if self.border is not None and self.border_w > 0:
             half = self.border_w / 2
             p.setPen(QPen(self.border, self.border_w))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(body.adjusted(half, half, -half, -half), radius - half, radius - half)
+            p.drawPath(self._shape_path(body.adjusted(half, half, -half, -half),
+                                        max(radius - half, 0.0)))
 
+        # Everything written or drawn sits above the foot, see self.foot.
+        inner = body.adjusted(0, 0, 0, -self.foot) if self.foot else body
         if self.dot is not None:
             d = 22
-            c = body.center()
+            c = inner.center()
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(0, 0, 0, 13))
             p.drawEllipse(c, d / 2 + 4, d / 2 + 4)
             p.setBrush(self.dot)
             p.drawEllipse(c, d / 2, d / 2)
         elif self.icon:
-            side = min(body.width(), body.height()) * self.icon_ratio
-            c = body.center()
+            side = min(inner.width(), inner.height()) * self.icon_ratio
+            c = inner.center()
             theme.draw_svg(p, self.icon, QRectF(c.x() - side / 2, c.y() - side / 2, side, side),
                            self.fg)
         else:
@@ -254,19 +285,24 @@ class Button(QAbstractButton):
                 fm = QFontMetricsF(self.label_font)
                 sm = QFontMetricsF(self.subfont)
                 total = fm.height() * 1.05 + 3 + sm.height()
-                top = body.center().y() - total / 2
+                top = inner.center().y() - total / 2
                 p.setFont(self.label_font)
-                p.drawText(QRectF(body.left(), top, body.width(), fm.height() * 1.05),
+                p.drawText(QRectF(inner.left(), top, inner.width(), fm.height() * 1.05),
                            Qt.AlignmentFlag.AlignCenter, self.label)
                 sub = theme.with_alpha(self.fg, 0.85)
                 p.setPen(sub)
                 p.setFont(self.subfont)
-                p.drawText(QRectF(body.left(), top + fm.height() * 1.05 + 3, body.width(), sm.height()),
+                p.drawText(QRectF(inner.left(), top + fm.height() * 1.05 + 3, inner.width(), sm.height()),
                            Qt.AlignmentFlag.AlignCenter, self.sublabel)
             else:
                 p.setFont(self.label_font)
-                p.drawText(body, Qt.AlignmentFlag.AlignCenter, self.label)
+                p.drawText(inner, Qt.AlignmentFlag.AlignCenter, self.label)
         p.end()
+
+    def _shape_path(self, body: QRectF, radius: float) -> QPainterPath:
+        if self.shape == "tab":
+            return _tab(body, radius)
+        return _rounded(body, radius)
 
     def _radius(self, body: QRectF) -> float:
         if self.shape in ("pill", "circle"):
@@ -460,26 +496,38 @@ class TimeBar(QWidget):
         p.end()
 
 
+#: How far above the bottom edge the message sits. The buttons float down
+#: there, START right into the edge, and a message used to land on top of
+#: it: cream on cream, seventeen pixels tall, in the one place somebody was
+#: about to put their thumb. This clears them.
+TOAST_LIFT = 230
+
+
 class Toast(QWidget):
-    """A short message at the bottom centre that disappears by itself."""
+    """A short message that disappears by itself.
+
+    Dark on light, not light on light. This says something went wrong, and
+    the guest is standing two metres away looking at a bright screen, so it
+    is the size of something meant to be read from there.
+    """
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.text = ""
-        self.font_ = theme.font(17)
+        self.font_ = theme.font(26, weight=QFont.Weight.DemiBold)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.hide)
         self.hide()
 
-    def show_text(self, text: str, ms: int = 3200) -> None:
+    def show_text(self, text: str, ms: int = 4000) -> None:
         self.text = text
         fm = QFontMetricsF(self.font_)
-        w = min(1536, fm.horizontalAdvance(text) + 40)
-        h = fm.height() + 22
+        w = min(1536, fm.horizontalAdvance(text) + 76)
+        h = fm.height() + 38
         parent = self.parentWidget()
-        place(self, (parent.width() - w) / 2, parent.height() - 36 - h, w, h)
+        place(self, (parent.width() - w) / 2, parent.height() - TOAST_LIFT - h, w, h)
         self.raise_()
         self.show()
         self.update()
@@ -489,10 +537,10 @@ class Toast(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(QColor("#E3C98F"), 1))
-        p.setBrush(QColor("#FDF6E7"))
-        p.drawRoundedRect(rect, 8, 8)
-        p.setPen(QColor("#6B4A10"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.BONE)
+        p.drawRoundedRect(rect, 16, 16)
+        p.setPen(theme.INK)
         p.setFont(self.font_)
         p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.text)
         p.end()

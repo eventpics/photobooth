@@ -45,25 +45,20 @@ class SplashScreen(QWidget):
 
     @staticmethod
     def _symbol() -> QPixmap:
-        """Cut the icon out of its background and tint it black.
+        """The mark, at the size the stage wants it.
 
-        The file is black line art on white. With no alpha channel it would
-        sit on the page as a white box. Brightness is therefore turned into
-        opacity: white becomes transparent, black stays solid. Qt does that in
-        C++ rather than pixel by pixel here - every tenth of a second counts
-        during startup.
+        The file brings its own transparency and its own colours, the star
+        among them. It used to be black line art on white, and this method
+        turned brightness into opacity and painted the result black. That
+        worked for as long as the mark had no colour in it, and quietly threw
+        the star away once it had.
         """
         if not ICON.exists():
             return QPixmap()
         bild = QImage(str(ICON))
         if bild.isNull():
             return QPixmap()
-        maske = bild.convertToFormat(QImage.Format.Format_Grayscale8)
-        maske.invertPixels()
-        flaeche = QImage(bild.size(), QImage.Format.Format_ARGB32)
-        flaeche.fill(MARK)
-        flaeche.setAlphaChannel(maske)
-        return QPixmap.fromImage(flaeche).scaled(
+        return QPixmap.fromImage(bild).scaled(
             ICON_PX, ICON_PX, Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation)
 

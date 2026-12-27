@@ -1,4 +1,11 @@
-"""Full screen for reading the EventPics key off a code.
+"""Full screen for reading a code off something held up to the camera.
+
+Two things arrive this way: the EventPics key, and the credentials of a
+Wi-Fi network. Both are long strings of characters that nobody wants to type
+on a touchscreen, and in both cases the code is on a phone or on a printed
+card. The screen is the same, only the words and what happens with the
+result differ - see TEXTS below.
+
 
 The key is thirty-odd random characters. Nobody types that on a touchscreen,
 so the box reads it off a code held up to its camera - and that only works if
@@ -34,6 +41,10 @@ LIMIT_S = 90.0
 #: image.
 INTERVAL_MS = 350
 
+#: How long the confirmation stays up before the screen closes itself. Long
+#: enough to read "taken", short enough that nobody reaches for the button.
+CLOSE_MS = 1400
+
 STYLE = """
 QLabel { color: #F2F4F7; background: transparent; font-family: "DejaVu Sans"; }
 QLabel#title { font-size: 40px; font-weight: 600; }
@@ -51,6 +62,27 @@ SLOT = (960, 640)
 #: Width of the wrapped text on the stage. Fixed, because a wrapping label
 #: left to itself picks the narrowest width it can get away with.
 WRAP_W = 1100
+
+#: What the screen says, per purpose. "tick" is the method on the backend
+#: that looks at one frame.
+TEXTS = {
+    "eventpics": {
+        "tick": "eventpics_scan_tick",
+        "title": "QR-Code scannen",
+        "hint": "Halte den Code mit dem Schlüssel etwa eine Handbreit bis "
+                "einen Arm weit vor die Kamera. Die Box stellt dabei selbst "
+                "scharf. Ein Code auf dem Telefon geht genauso gut wie einer "
+                "auf Papier.",
+    },
+    "wifi": {
+        "tick": "wifi_scan_tick",
+        "title": "WLAN-Code scannen",
+        "hint": "Halte den Code deines Netzes etwa eine Handbreit bis einen Arm "
+                "weit vor die Kamera. Am Telefon steht er in den WLAN-Einstellungen "
+                "unter Teilen, sonst auf der Karte, die beim Router lag. Die Box "
+                "liest Name und Passwort und verbindet sich dann selbst.",
+    },
+}
 
 
 class _Bridge(QObject):
@@ -77,13 +109,9 @@ class ScanScreen(QWidget):
         column.setSpacing(18)
         column.addStretch(1)
 
-        self.title = self._label("title", "QR-Code scannen")
+        self.purpose = "eventpics"
+        self.title = self._label("title", TEXTS["eventpics"]["title"])
         self.hint = self._label("hint", "", wrap=True)
-        self._say(self.hint,
-                  "Halte den Code mit dem Schlüssel etwa eine Handbreit bis "
-                  "einen Arm weit vor die Kamera. Die Box stellt dabei selbst "
-                  "scharf. Ein Code auf dem Telefon geht genauso gut wie einer "
-                  "auf Papier.")
         self.slot = QWidget(self)
         self.slot.setFixedSize(*SLOT)
         self.status = self._label("status", "", wrap=True)
@@ -138,7 +166,11 @@ class ScanScreen(QWidget):
             lab.setMinimumHeight(hoehe + 8)
 
     # -- lifecycle ---------------------------------------------------------
-    def open(self) -> None:
+    def open(self, purpose: str = "eventpics") -> None:
+        self.purpose = purpose if purpose in TEXTS else "eventpics"
+        texts = TEXTS[self.purpose]
+        self.title.setText(texts["title"])
+        self._say(self.hint, texts["hint"])
         self.versuche = 0
         self._say(self.status, "Die Kamera stellt scharf …")
         self.status.setStyleSheet("")
@@ -151,11 +183,16 @@ class ScanScreen(QWidget):
         if hasattr(fenster, "lend_preview"):
             fenster.lend_preview(self.slot)
         self.running = True
-        self.backend.eventpics_scan_begin()
+        self.backend.scan_begin()
         # A moment for the autofocus before the first look, otherwise the
         # first attempts are spent on a blurred picture.
         self.tick.start(INTERVAL_MS)
         self.clock.start(int(LIMIT_S * 1000))
+
+    def _close_when_done(self) -> None:
+        """Close, unless somebody got there first or started a new scan."""
+        if self.isVisible() and not self.running:
+            self.close_screen()
 
     def close_screen(self) -> None:
         self._stop()
@@ -171,7 +208,7 @@ class ScanScreen(QWidget):
         if self.running:
             self.running = False
             try:
-                self.backend.eventpics_scan_end()
+                self.backend.scan_end()
             except Exception:  # noqa: BLE001 - closing must not raise
                 log.exception("Ending the close-up mode failed")
 
@@ -190,7 +227,7 @@ class ScanScreen(QWidget):
 
         def work() -> None:
             try:
-                result = self.backend.eventpics_scan_tick()
+                result = getattr(self.backend, TEXTS[self.purpose]["tick"])()
             except Exception as exc:  # noqa: BLE001
                 result = {"ok": False, "gefunden": False, "error": str(exc)}
             self.bridge.done.emit(result)
@@ -203,10 +240,19 @@ class ScanScreen(QWidget):
             return
         if result.get("ok"):
             self._stop()
-            self._say(self.status, "Schlüssel übernommen.")
+            if self.purpose == "wifi":
+                gelesen = f"{result.get('ssid')} erkannt, wird verbunden …"
+            else:
+                gelesen = "Schlüssel übernommen."
+            self._say(self.status, gelesen)
             self.status.setStyleSheet("color:#86EFAC;")
             self.close_btn.setText("Fertig")
-            self.on_found(result)
+            self.on_found({**result, "purpose": self.purpose})
+            # And out again on its own. The job is done the moment the code is
+            # read; standing in front of a camera picture that says "taken"
+            # and waiting to be dismissed is a step that tells nobody
+            # anything. The button stays for anyone faster than the timer.
+            QTimer.singleShot(CLOSE_MS, self._close_when_done)
             return
         fehler = result.get("error")
         if fehler and result.get("gefunden"):

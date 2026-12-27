@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from booth.hardware import printer as printer_mod
+from booth.hardware import printer_setup
 from booth.hardware.camera import create_camera
 from booth.hardware.config import Config
 from booth.hardware.gpio import create_gpio
@@ -84,6 +85,40 @@ def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, ti
                    subtitle=subtitle, caption_font=font, caption_colour=colour,
                    caption_size_mm=float(size_mm),
                    output_path=out_dir / f"{layout_id}-vorschau.jpg")
+
+
+def warm_backgrounds(capture_dir: Path, layout_ids: list[str], size_mm: float,
+                     width: int = PREVIEW_W) -> int:
+    """Draw every background into the cache, at the sizes the settings use.
+
+    Without this the host pays about half a second the first time they tap
+    any background they have not tried before, and again for its thumbnail.
+    Drawn here, in the quiet minutes after the start, all of them are ready.
+    The paths and sizes must match what compose_sheet_preview and
+    Backend.background_swatch ask for, or this warms a cache nobody reads.
+    """
+    import dataclasses  # noqa: PLC0415
+
+    from booth.overlays import BACKGROUNDS, build_background  # noqa: PLC0415
+
+    out_dir = capture_dir / "layouts"
+    breit = max(300, int(width))
+    canvases = set()
+    for layout_id in layout_ids:
+        gross = build_layouts(float(size_mm)).get(str(layout_id))
+        if gross is None or gross.full_bleed:
+            continue
+        klein = dataclasses.replace(
+            gross, canvas=(breit, round(breit * gross.canvas[1] / gross.canvas[0])))
+        canvases.add(klein.canvas)
+    gezeichnet = 0
+    for style in BACKGROUNDS:
+        for canvas in canvases:
+            build_background(canvas, style, out_dir / f"bg-{style}-{canvas[0]}.png")
+            gezeichnet += 1
+        build_background((360, 240), style, out_dir / f"swatch-{style}.png")
+        gezeichnet += 1
+    return gezeichnet
 
 
 @dataclass
@@ -227,7 +262,13 @@ class Backend:
             teile.append("Kein Drucker eingerichtet.")
             return " ".join(teile).strip()
         teile.append(f"Drucker „{zustand['queue']}“")
-        teile.append("ist angesteckt." if zustand.get("attached") else "ist nicht angesteckt.")
+        if zustand.get("message"):
+            teile.append(f"meldet: {zustand['message']}.")
+        elif zustand.get("stopped"):
+            teile.append("ist angehalten.")
+        else:
+            teile.append("ist angesteckt." if zustand.get("attached")
+                         else "ist nicht angesteckt.")
         try:
             wartet = len(printer_mod.queue())
         except Exception:  # noqa: BLE001
@@ -524,14 +565,19 @@ class Backend:
         import threading as _threading  # noqa: PLC0415
 
         self.events.add("Box wird heruntergefahren")
-        try:
-            self.light.stop()
-        except Exception:  # noqa: BLE001 - das Herunterfahren hat Vorrang
-            log.debug("Could not switch the light off before shutdown", exc_info=True)
 
         def spaeter() -> None:
             # A short wait, so the farewell notice still gets painted.
             time.sleep(0.8)
+            # The lamp belongs in here, not on the caller's thread. Switching
+            # it off waits for the radio thread, and that wait used to block
+            # the interface: under Wayland a painted screen is not on the
+            # glass until the event loop turns once more, so the farewell
+            # notice appeared seconds after the tap, or not at all.
+            try:
+                self.light.stop()
+            except Exception:  # noqa: BLE001 - das Herunterfahren hat Vorrang
+                log.debug("Could not switch the light off before shutdown", exc_info=True)
             for befehl in (["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"],
                            ["systemctl", "poweroff"]):
                 try:
@@ -576,12 +622,41 @@ class Backend:
             raise ValueError(f"Unbekannte Quelle: {source}")
         return self.eventpics.vom_stick(self.usb)
 
-    def eventpics_scan_begin(self) -> None:
+    def scan_begin(self) -> None:
         """Camera ready for something held up close. Always paired with the end."""
         self.camera.begin_close_up()
 
-    def eventpics_scan_end(self) -> None:
+    def scan_end(self) -> None:
         self.camera.end_close_up()
+
+    def _scan_text(self) -> tuple[str, dict[str, Any] | None]:
+        """The code in front of the lens, or a result saying why there is none."""
+        try:
+            pixels = self.camera.preview_array()
+        except Exception as exc:  # noqa: BLE001 - reported on the screen
+            return "", {"ok": False, "gefunden": False, "error": f"Kein Kamerabild: {exc}"}
+        return self.eventpics.dekodieren(pixels), None
+
+    def wifi_scan_tick(self) -> dict[str, Any]:
+        """One look at the live image for a Wi-Fi code.
+
+        The decoder belongs to the EventPics part because that is what it was
+        written for; what the characters mean is decided here.
+        """
+        from booth.hardware import wifi  # noqa: PLC0415
+
+        text, fehler = self._scan_text()
+        if fehler is not None:
+            return fehler
+        if not text:
+            return {"ok": False, "gefunden": False}
+        daten = wifi.from_code(text)
+        if daten is None:
+            return {"ok": False, "gefunden": True,
+                    "error": "Das ist kein WLAN-Code. Am Telefon steht er in den "
+                             "WLAN-Einstellungen unter Teilen, sonst auf der Karte "
+                             "vom Router."}
+        return {"ok": True, "gefunden": True, **daten}
 
     def eventpics_scan_tick(self) -> dict[str, Any]:
         """One look at the live image. Scanning is trying, not photographing."""
@@ -618,7 +693,7 @@ class Backend:
     def background_swatch(self, style: str) -> Path:
         from booth.overlays import build_background  # noqa: PLC0415
 
-        target = self.capture_dir / "layouts" / f"swatch-{style}.png"
+        target = self.capture_dir / "layouts" / f"swatch-{style}.png"  # see warm_backgrounds
         build_background((360, 240), style, target)
         return target
 
@@ -729,10 +804,13 @@ def build_backend(config_path: Path | None = None) -> Backend:
         # draws the wrong conclusion.
         config.save()
     light = create_light(config, gpio)
-    printer_state = _printer_probe(printer_mod)
+    drucker_notiz = _find_printer(config)
+    printer_state = _printer_probe(
+        printer_mod, name=lambda: str(config.section("printer").get("name", "")))
     sysmon = SystemMonitor(capture_dir)
     sysmon.start()
-    notes = [note for note in (camera_note, gpio_note, leds_note, light.note) if note]
+    notes = [note for note in (camera_note, gpio_note, leds_note, light.note,
+                               drucker_notiz) if note]
 
     # One journal, several destinations. USB is the first; the gallery upload
     # plugs into exactly the same machinery.
@@ -838,6 +916,26 @@ def build_backend(config_path: Path | None = None) -> Backend:
                     vorschau_schluessel[str(layout_id)] = (stil, titel, unter, schrift,
                                                            farbe, round(mm, 2))
             log.info("Blattvorschau vorgerechnet: %s", list(vorschau_schluessel))
+            # The sheet the guests will actually print, at its full size.
+            # That one costs the booth two and a half seconds the first time,
+            # and without this the first group of the evening waits for it
+            # while standing in front of the camera. The path and the canvas
+            # are the ones Session._compose asks for, or this warms nothing.
+            from booth.overlays import build_background  # noqa: PLC0415
+
+            for layout_id in (booth_cfg.get("enabled_layouts") or ["grid4"]):
+                voll = build_layouts(mm).get(str(layout_id))
+                if voll is not None and not voll.full_bleed:
+                    build_background(voll.canvas, stil,
+                                     capture_dir / "sessions" / f"bg-{stil}.png")
+                    break
+            # Only now, with the sheets that get used already drawn: the rest
+            # is for taps that may never come.
+            # Every format, not only the released ones: the host designs
+            # the others on the same page, and they cost nothing extra here
+            # because the formats share their proportions.
+            anzahl = warm_backgrounds(capture_dir, list(build_layouts(mm)), mm)
+            log.info("Hintergründe vorgezeichnet: %d", anzahl)
         except Exception:  # noqa: BLE001 - a cold cache must never stop the booth
             log.debug("Preview warm-up failed", exc_info=True)
 
@@ -966,7 +1064,35 @@ def _start_camera(config, capture_dir: Path, use_mock: bool):
     return camera, None
 
 
-def _printer_probe(printer_mod, ttl_s: float = 10.0):
+def _find_printer(config) -> str:
+    """Print on whatever photo printer is on the cable, without being told.
+
+    Swapping the cable should be the whole job. The booth looks at what is
+    attached when it starts: the printer in the settings stays if it is
+    there, and otherwise the attached one is taken and a queue made for it
+    if it has none.
+
+    Only the name is written back. Paper size, finish and anything else a
+    host set by hand belong to them and are left alone - and when the
+    printer really did change, the old sizes no longer fit anyway, which the
+    status tile says out loud rather than silently printing something wrong.
+    """
+    cfg = config.section("printer")
+    jetzt = str(cfg.get("name", ""))
+    try:
+        wahl = printer_setup.autoselect(jetzt)
+    except Exception:  # noqa: BLE001 - the booth starts with or without a printer
+        log.exception("Looking for a printer failed")
+        return ""
+    log.info("Printer: %s", wahl["note"])
+    if not wahl["changed"]:
+        return ""
+    cfg["name"] = wahl["printer"]
+    config.save()
+    return f"Drucker gewechselt: {wahl['note']}"
+
+
+def _printer_probe(printer_mod, ttl_s: float = 10.0, name=None):
     """What the printer is doing, asked at most every `ttl_s` seconds.
 
     presence() runs lpstat as a separate process. With no printer configured
@@ -984,7 +1110,7 @@ def _printer_probe(printer_mod, ttl_s: float = 10.0):
         now = _time.monotonic()
         if now - state["at"] >= ttl_s:
             try:
-                state["value"] = printer_mod.presence()
+                state["value"] = printer_mod.presence(name() if name else "")
             except Exception as fehler:  # noqa: BLE001 - no printer is a perfectly normal state
                 state["value"] = {"ready": False, "queue": None, "attached": None,
                                   "reason": str(fehler)}

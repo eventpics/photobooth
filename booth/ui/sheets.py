@@ -56,6 +56,51 @@ class Overlay(QWidget):
         p.end()
 
 
+class NoteOverlay(Overlay):
+    """One notice at full length, with nothing to decide.
+
+    The status tiles cut their text off at the edge, which is right for a
+    glance across six tiles and wrong the moment something is broken. A tap
+    opens the whole sentence here.
+    """
+
+    PAD = 34
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent, dim=0.55)
+        self.panel = Panel(self, radius=18)
+        self.head = Label(self.panel, theme.font(23, bold=True), theme.BONE,
+                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.body = Label(self.panel, theme.font(19), theme.BONE,
+                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.close_btn = Button(self.panel, shape="rect", radius=14,
+                                bg=theme.INK, fg=theme.BONE, border=theme.LINE,
+                                font=theme.font(17, bold=True), text="Schließen",
+                                on_click=self.close_overlay)
+
+    def show_note(self, title: str, text: str) -> None:
+        breite = 720
+        self.head.set_text(title)
+        self.body.set_text(text)
+        # The body is measured before the panel is sized, so a long message
+        # is never cut off a second time by the very box meant to show it.
+        metrik = QFontMetricsF(self.body.font_)
+        innen = breite - 2 * self.PAD
+        hoehe_text = metrik.boundingRect(QRectF(0, 0, innen, 2000),
+                                         int(Qt.AlignmentFlag.AlignLeft
+                                             | Qt.AlignmentFlag.AlignTop
+                                             | Qt.TextFlag.TextWordWrap),
+                                         text).height()
+        hoehe_text = max(30.0, hoehe_text)
+        hoehe = round(self.PAD + 32 + 16 + hoehe_text + 26 + 58 + self.PAD)
+        place(self.panel, (theme.STAGE_W - breite) // 2,
+              (theme.STAGE_H - hoehe) // 2, breite, hoehe)
+        place(self.head, self.PAD, self.PAD, innen, 32)
+        place(self.body, self.PAD, self.PAD + 32 + 16, innen, round(hoehe_text))
+        place(self.close_btn, breite - self.PAD - 180, hoehe - self.PAD - 58, 180, 58)
+        self.open()
+
+
 class Card(QWidget):
     """Weisser Kasten mit weichem Schatten, faengt Beruehrungen ab."""
 
@@ -163,14 +208,59 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
     # The printer. CUPS keeps a queue forever, so "configured" says nothing
     # about whether a device is on the end of the cable. Both are shown apart.
     drucker = status.get("printer") or {}
+    meldung = str(drucker.get("message") or "")
     if not drucker.get("queue"):
         cards.append(("Drucker", "warn", "keiner", "nicht eingerichtet"))
+    elif meldung:
+        # What the device itself reports, word for word. A tile that said
+        # "ready" while the error lamp on the printer was blinking sent the
+        # host hunting through menus for something the printer had already
+        # said out loud.
+        cards.append(("Drucker", "bad", "Fehler", meldung))
+    elif drucker.get("stopped"):
+        cards.append(("Drucker", "bad", "angehalten", "Warteschlange starten"))
     elif drucker.get("attached") is False:
         cards.append(("Drucker", "warn", "kein Gerät", "Kabel prüfen"))
+    elif drucker.get("busy"):
+        # The printer holding its hand up, not the printer in trouble: it
+        # takes a couple of pictures at a time and says so when they come in
+        # faster. Green, because nothing has gone wrong and nothing is lost.
+        cards.append(("Drucker", "ok", "druckt", "nimmt gerade keine weiteren an"))
     elif drucker.get("attached") is None:
         cards.append(("Drucker", "ok", "bereit", "über Netzwerk"))
     else:
         cards.append(("Drucker", "ok", "bereit", "angesteckt"))
+
+    # What is left on the roll. The printer counts this itself, so it is
+    # right after a restart, after a roll change and on a different machine.
+    # A host who sees "105 Blatt" at setup knows whether the evening fits.
+    papier = drucker.get("media") or {}
+    if papier.get("sheets") is not None:
+        blatt = int(papier["sheets"])
+        stufe = "bad" if blatt <= 10 else "warn" if blatt <= 30 else "ok"
+        art = str(papier.get("media") or "").strip()
+        anteil = papier.get("percent")
+        klein = " · ".join(x for x in (art, f"{anteil} % voll" if anteil is not None else "") if x)
+        cards.append(("Papier", stufe, f"{blatt} Blatt", klein or "laut Drucker"))
+    elif papier.get("percent") is not None:
+        anteil = int(papier["percent"])
+        stufe = "bad" if anteil <= 10 else "warn" if anteil <= 25 else "ok"
+        cards.append(("Papier", stufe, f"{anteil} %",
+                      str(papier.get("media") or "laut Drucker")))
+
+    # The queue next to the printer, not inside it. A printer can be perfectly
+    # fine and still have a pile in front of it, and during an evening that is
+    # the number that says whether the box is keeping up.
+    if drucker.get("queue"):
+        auftraege = list(drucker.get("jobs") or [])
+        anzahl = len(auftraege)
+        if not anzahl:
+            cards.append(("Warteschlange", "ok", "leer", "nichts zu drucken"))
+        else:
+            stufe = "bad" if anzahl >= 10 else "warn" if anzahl >= 4 else "ok"
+            wort = "Auftrag" if anzahl == 1 else "Aufträge"
+            cards.append(("Warteschlange", stufe, f"{anzahl} {wort}",
+                          "\n".join(auftraege)))
 
     # The lamp, but only when it hangs off a link that can actually drop. A
     # wire on a MOSFET reports nothing back, and a tile that always says "ok"
@@ -215,10 +305,11 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
     rings = []
     t = system.get("temperature_c")
     rings.append(("Temperatur", None if t is None else (t - 30) / 55,
-                  "-" if t is None else f"{round(t)}°", level(t, 70, 80), "Warnung ab 70 °C"))
+                  "-" if t is None else f"{round(t)}°", level(t, 78, 84),
+                  "Drosselt ab 80 °C"))
     ram = system.get("memory_used_percent")
     rings.append(("Arbeitsspeicher", None if ram is None else ram / 100,
-                  "-" if ram is None else f"{round(ram)}%", level(ram, 80, 90),
+                  "-" if ram is None else f"{round(ram)}%", level(ram, 90, 96),
                   f"{system.get('memory_used_mb')} von {system.get('memory_total_mb')} MB"
                   if system.get("memory_used_mb") is not None else ""))
     cpu = system.get("cpu_percent")
@@ -275,10 +366,28 @@ class StatusCard(Card):
     KARTEN_PRO_REIHE = 3
     KARTE_H = 82
 
+    #: Title, headline and full text of the tile that was tapped. A tile is
+    #: under 200 pixels wide, so anything longer than two words is cut off
+    #: there - and a printer's complaint is exactly the sort of long sentence
+    #: the host has to read in full.
+    tile_tapped = Signal(str, str, str)
+
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.rows: dict[str, Any] = status_rows({})
+        #: Filled while painting: where each tile ended up, and what belongs
+        #: to it. Painting is the only place that knows the geometry, and it
+        #: runs before any tap can arrive.
+        self._tile_hits: list[tuple[QRectF, tuple[str, str, str, str]]] = []
         self.resize(self.W, self._height())
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        punkt = event.position()
+        for box, (title, _lvl, value, small) in self._tile_hits:
+            if box.contains(punkt):
+                self.tile_tapped.emit(title, value, small)
+                break
+        event.accept()
 
     def set_status(self, status: dict[str, Any]) -> None:
         self.rows = status_rows(status)
@@ -333,10 +442,12 @@ class StatusCard(Card):
         # that "nicht eingerichtet" no longer fitted.
         karten = rows["cards"]
         karten_w = col_w
+        self._tile_hits = []
         for i, (title, lvl, value, small) in enumerate(karten):
             spalte, reihe = i % self.KARTEN_PRO_REIHE, i // self.KARTEN_PRO_REIHE
             box = QRectF(x0 + spalte * (karten_w + self.GAP),
                          y + reihe * (self.KARTE_H + self.GAP), karten_w, self.KARTE_H)
+            self._tile_hits.append((box, (title, lvl, value, small)))
             self._tile(p, box)
             self._h4(p, box, title)
             p.setPen(Qt.PenStyle.NoPen)
@@ -348,8 +459,12 @@ class StatusCard(Card):
                        Qt.AlignmentFlag.AlignVCenter, value)
             p.setPen(theme.FAINT)
             p.setFont(theme.font(11.5, mono=True))
+            # A tile has one line. Anything with line breaks in it - the list
+            # of print jobs - is strung together here and shown in full only
+            # in the notice behind the tile.
             p.drawText(QRectF(box.left() + 13, box.top() + 11 + 23 + 22, karten_w - 20, 16),
-                       Qt.AlignmentFlag.AlignVCenter, self._elide(small, karten_w - 26))
+                       Qt.AlignmentFlag.AlignVCenter,
+                       self._elide(small.replace("\n", " · "), karten_w - 26))
         y += self._karten_h(len(karten)) + self.GAP
 
         # Ringe

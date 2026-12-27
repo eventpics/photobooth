@@ -13,7 +13,8 @@ from typing import Any, Callable
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QScroller, QScrollerProperties,
+                               QSizePolicy, QVBoxLayout, QWidget)
 
 from . import theme
 
@@ -66,7 +67,7 @@ QPushButton#quiet:pressed {{ background: {t.PRESSED.name()}; }}
 QPushButton#quiet[on="true"] {{ background: {ACCENT.name()}; color: {t.INK_2.name()};
                                 border-color: {ACCENT.name()}; }}
 QPushButton#input {{ background: {CARD.name()}; border: 1px solid {LINE_2.name()};
-                     border-radius: 8px; text-align: left; padding: 12px 14px;
+                     border-radius: 8px; text-align: left; padding: 14px 14px;
                      font-size: 16px; }}
 QPushButton#input:pressed {{ border-color: {t.AMBER.name()}; }}
 QPushButton#step {{ background: {CARD.name()}; border: 1px solid {LINE_2.name()};
@@ -86,7 +87,7 @@ QPushButton#header {{ background: transparent; color: {MUTED.name()};
 QPushButton#header:pressed {{ background: {CARD.name()}; border-color: {LINE.name()}; }}
 QPushButton#row {{ background: {CARD.name()}; border: 0;
                    border-bottom: 1px solid {LINE.name()}; border-radius: 0;
-                   text-align: left; padding: 22px 28px; font-size: 20px; }}
+                   text-align: left; padding: 24px 28px; font-size: 20px; }}
 QPushButton#row:pressed {{ background: {t.INK.name()}; }}
 QPushButton#row[on="true"] {{ font-weight: 700; background: {tint.name()}; }}
 QFrame#header {{ background: {t.INK.name()}; border: 0;
@@ -439,7 +440,11 @@ class ChoiceControl(QPushButton):
         self.title = title
         self.options = options
         self.current = current
-        self.setMinimumHeight(48)
+        # Two pixels more than the letters need. DejaVu puts umlauts and the
+        # tail of a g right at the edge of the line box, and the box was
+        # exactly as tall as that: the top and bottom row of pixels of every
+        # event name were shaved off.
+        self.setMinimumHeight(52)
         self.clicked.connect(lambda: self.chooser.ask(self.title, self.options, self.current,
                                                       self._chosen))
         self._show()
@@ -459,17 +464,77 @@ class ChoiceControl(QPushButton):
             self.changed.emit(value)
 
 
+def touch_scrolling(area: QScrollArea) -> None:
+    """Swiping scrolls like a tablet, with no overshoot past the edge.
+
+    Qt's defaults are made for a mouse and feel sluggish under a finger: a
+    firm swipe barely moves, because velocity is capped at 0.635 m/s, and
+    whatever is moving comes to a stop again quickly. The values below are
+    the adjustments for that - each explained on its own, so it is clear
+    which way to turn it when it still does not feel right.
+    """
+    M = QScrollerProperties.ScrollMetric
+    viewport = area.viewport()
+    QScroller.grabGesture(viewport, QScroller.ScrollerGestureType.TouchGesture)
+    scroller = QScroller.scroller(viewport)
+    props = scroller.scrollerProperties()
+    off = QScrollerProperties.OvershootPolicy.OvershootAlwaysOff
+    props.setScrollMetric(M.VerticalOvershootPolicy, off)
+    props.setScrollMetric(M.HorizontalOvershootPolicy, off)
+    # Where a tap turns into a drag. Small, so the page follows the very
+    # first millimetre. Smaller still and a tap starts to slide.
+    props.setScrollMetric(M.DragStartDistance, 0.002)
+    # How fast a swipe is allowed to get. Qt caps it at 0.635, which is
+    # the main reason it feels weak. Larger = flies further.
+    props.setScrollMetric(M.MaximumVelocity, 1.4)
+    # How hard the momentum is braked. Smaller = longer glide.
+    props.setScrollMetric(M.DecelerationFactor, 0.08)
+    # How sluggishly velocity is measured. Smaller = the page picks up
+    # momentum faster, but reacts more jitterily.
+    props.setScrollMetric(M.DragVelocitySmoothingFactor, 0.6)
+    # Below this a swipe counts as a tap and nothing flies at all.
+    props.setScrollMetric(M.MinimumVelocity, 0.05)
+    # Snap a diagonal swipe onto the stronger axis. Without it a long
+    # list drifts sideways while being dragged.
+    props.setScrollMetric(M.AxisLockThreshold, 0.7)
+    props.setScrollMetric(M.FrameRate, QScrollerProperties.FrameRates.Fps60)
+    scroller.setScrollerProperties(props)
+
+
 class ChooserOverlay(QWidget):
-    """A list to pick from, big enough for a fingertip."""
+    """A list to pick from, big enough for a fingertip.
+
+    The list scrolls. It used to squeeze every row into the height of the
+    window instead, and with a dozen events in the account that left each
+    row a few pixels short of its own letters: the tops and the tails were
+    shaved off every name. A row now keeps its height and the list moves.
+    """
+
+    #: One row, tall enough for a fingertip and for the letters inside it.
+    ROW_H = 74
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setGeometry(0, 0, theme.STAGE_W, theme.STAGE_H)
         self.panel = QFrame(self)
         self.panel.setObjectName("card")
-        self.box = QVBoxLayout(self.panel)
+        aussen = QVBoxLayout(self.panel)
+        aussen.setContentsMargins(0, 0, 0, 0)
+        aussen.setSpacing(0)
+        self.head = label("", "label")
+        self.head.setStyleSheet("font-size: 22px; font-weight: 600; padding: 24px 28px 18px;")
+        aussen.addWidget(self.head)
+        self.scroll = QScrollArea(self.panel)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        innen = QWidget()
+        self.box = QVBoxLayout(innen)
         self.box.setContentsMargins(0, 0, 0, 0)
         self.box.setSpacing(0)
+        self.scroll.setWidget(innen)
+        aussen.addWidget(self.scroll, 1)
+        touch_scrolling(self.scroll)
         self.on_done: Callable[[str], None] | None = None
         self.hide()
 
@@ -479,23 +544,34 @@ class ChooserOverlay(QWidget):
             item = self.box.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        head = label(title, "label")
-        head.setStyleSheet("font-size: 22px; font-weight: 600; padding: 24px 28px 18px;")
-        self.box.addWidget(head)
+        self.head.setText(title)
+        gewaehlt = None
         for value, name in options:
             row = button(name, "row")
+            row.setFixedHeight(self.ROW_H)
             set_on(row, value == current)
+            if value == current:
+                gewaehlt = row
             row.clicked.connect(lambda _=False, v=value: self._pick(v))
             self.box.addWidget(row)
         cancel = button("Abbrechen", "row")
+        cancel.setFixedHeight(self.ROW_H)
         cancel.setStyleSheet(f"color: {MUTED.name()};")
         cancel.clicked.connect(lambda: self._pick(None))
         self.box.addWidget(cancel)
+        self.box.addStretch(1)
         self.on_done = on_done
-        height = min(theme.STAGE_H - 100, 76 + 72 * (len(options) + 1))
+        kopf = self.head.sizeHint().height()
+        height = min(theme.STAGE_H - 100, kopf + self.ROW_H * (len(options) + 1))
         self.panel.setGeometry((theme.STAGE_W - 720) // 2, (theme.STAGE_H - height) // 2, 720, height)
         self.raise_()
         self.show()
+        # The one already chosen, in view. With a dozen events the stored one
+        # is as likely to be at the bottom as at the top, and a list that
+        # opens on a stranger says nothing about where you are.
+        self.scroll.verticalScrollBar().setValue(0)
+        if gewaehlt is not None:
+            QTimer.singleShot(0, lambda: self.scroll.ensureWidgetVisible(gewaehlt, 0, 40))
 
     def _pick(self, value: str | None) -> None:
         self.hide()

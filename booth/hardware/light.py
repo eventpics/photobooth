@@ -372,10 +372,24 @@ class GodoxLight(LightBase):
                 log.debug("Godox loop is gone", exc_info=True)
 
     def stop(self) -> None:
+        """Lamp off, thread ended.
+
+        Both events have to be set, and that is not belt and braces. The
+        thread sits in `wait_for(self._changed.wait(), HEARTBEAT_S)` with a
+        twenty second timeout; setting _stop alone does not end that wait, so
+        the thread would learn about the stop up to twenty seconds later,
+        long after the join below has given up and the process is gone. The
+        lamp then kept burning with nobody left to switch it off. Whether it
+        went dark depended on where in the heartbeat the shutdown happened to
+        fall, which is exactly the "sometimes yes, sometimes no" that was
+        reported.
+        """
         self._wanted = 0.0
         if self._loop is not None and self._stop is not None:
             try:
                 self._loop.call_soon_threadsafe(self._stop.set)
+                if self._changed is not None:
+                    self._loop.call_soon_threadsafe(self._changed.set)
             except RuntimeError:
                 pass
         if self._thread is not None:

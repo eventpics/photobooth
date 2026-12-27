@@ -241,10 +241,9 @@ class ShotScreen(QWidget):
             self.tick.stop()
             self.running = False
             steckt = (self.backend.calibrate_progress().get("step") or "").lower()
-            woran = f" Die Box steht bei: {steckt}." if steckt else ""
-            self._failed(f"Keine Antwort nach {round(waited)} Sekunden.{woran} "
-                         "Meist antwortet die Kamera nicht mehr, dann hilft nur "
-                         "ein Neustart der Box.")
+            woran = f" Letzter Schritt: {steckt}." if steckt else ""
+            self._failed(f"Einmessen nach {round(waited)} Sekunden abgebrochen.{woran} "
+                         "Die Box bitte neu starten und erneut einmessen.")
 
     def _run(self, work: Callable[[], dict[str, Any]]) -> None:
         # Never on the UI thread: the camera events run there too.
@@ -314,26 +313,6 @@ class ShotScreen(QWidget):
         self.verdict.setStyleSheet("color:#FCA5A5;")
         self._show_only(self.verdict, self.again, self.close_btn)
 
-    def _lichtrat(self) -> str:
-        """What the host should do when the exposure comes out too long.
-
-        "Only a brighter lamp helps here" used to stand in this spot always,
-        even when the capture light was set to 30 per cent. The booth measures
-        under exactly that value, so that is the first thing to turn, not the
-        lamp.
-        """
-        try:
-            duty = float(self.backend.config.section("gpio")
-                         .get("light_capture_duty", 1.0))
-        except (TypeError, ValueError):
-            duty = 1.0
-        if duty < 0.9:
-            return (f"Wenn du das willst: das Aufnahmelicht steht auf "
-                    f"{round(duty * 100)} %, höher und neu einmessen hilft.")
-        return "Wenn du das willst: das Aufnahmelicht ist schon fast voll " \
-               "aufgedreht, dann hilft nur eine hellere Leuchte oder ein " \
-               "kürzerer Abstand."
-
     def judge(self, result: dict[str, Any]) -> tuple[str, str, str, str]:
         e = result.get("exposure") or {}
         w = result.get("white_balance") or {}
@@ -345,24 +324,25 @@ class ShotScreen(QWidget):
             elif part.get("note"):
                 problems.append(str(part["note"]))
         us = e.get("exposure_time_us")
+        # One verdict for every successful measurement, and the number below
+        # it. The booth reports what it measured and what that means for the
+        # pictures; which lamp hangs above it is the operator's decision, and
+        # a rented box that comments on the equipment looks like a fault.
         if problems:
             verdict, level, detail = "Einmessen unvollständig", "bad", " ".join(problems)
         elif us is None:
             verdict, level, detail = "Eingemessen", "", ""
         elif us > 25000:
-            # Not "too dark": how bright the pictures should be is the host's
-            # taste, and the box has a setting for it. What a long exposure
-            # really costs is movement, so that is what is said here.
-            verdict, level = "Eingemessen, Bewegung wird verwischen", ""
-            detail = (f"Bei {fraction(us)} wird unscharf, wer sich bewegt. Für "
-                      "ruhige Posen genügt es. " + self._lichtrat())
+            verdict, level = "Eingemessen", ""
+            detail = (f"Verschlusszeit {fraction(us)}. Posen werden sauber, "
+                      "schnelle Bewegung kann verwischen.")
         elif us > 12000:
-            verdict, level = "Eingemessen, für ruhige Posen", ""
-            detail = (f"Bei {fraction(us)} bleibt stehen, wer stehen bleibt. "
-                      + self._lichtrat())
+            verdict, level = "Eingemessen", ""
+            detail = (f"Verschlusszeit {fraction(us)}. Für Porträts und ruhige "
+                      "Posen ausreichend.")
         else:
-            verdict, level = "Passt, die Box ist eingemessen", "good"
-            detail = f"Bei {fraction(us)} wird Bewegung eingefroren."
+            verdict, level = "Eingemessen", "good"
+            detail = f"Verschlusszeit {fraction(us)}. Bewegung wird eingefroren."
         values = []
         if e.get("lux") is not None:
             values.append(f"Helligkeit {e['lux']} lx")

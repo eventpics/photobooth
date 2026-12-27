@@ -15,14 +15,15 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPen
+from PySide6.QtGui import (QColor, QFont, QImageReader, QPainter, QPainterPath, QPen,
+                           QPixmap)
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
 from booth.session import BoothSession, BoothSettings
 
 from . import theme
 from .preview import create_preview
-from .sheets import LightCard, Overlay, PictureCard, StatusCard, overall
+from .sheets import LightCard, NoteOverlay, Overlay, PictureCard, StatusCard, overall
 from .widgets import (Banner, Button, CountdownText, Flash, Label, Panel, Picture,
                       RoundedCorners, SvgView, TimeBar, Toast, place, put, put_centered,
                       qr_svg)
@@ -115,6 +116,10 @@ def answer(parent, *, text: str = "", icon=None, icon_colour=None, on_click=None
                   font=theme.font(38, bold=True), text=text, icon=icon,
                   icon_ratio=icon_ratio, shadow=shadow, on_click=on_click)
 ROW_GAP = 38
+
+#: How far a round button beside START stays clear of the bottom edge. START
+#: itself runs into the edge; a circle doing the same would look sawn off.
+FLOAT_LIFT = 30
 THUMB_W, THUMB_H, THUMB_FRAME = 112, 75, 4
 
 #: States in which only the picture matters: no buttons, no gallery.
@@ -139,12 +144,23 @@ class FormatTile(QAbstractButton):
         self.layout_data: dict[str, Any] = {}
         self.layout_id = ""
         self.selected = False
+        #: The chosen background, as the thumbnail the warm-up drew. Without
+        #: it the tile showed a blank cream sheet, so a guest picking a format
+        #: at Christmas saw no trace of the Christmas design they would get.
+        self.sheet: QPixmap | None = None
+        self.sheet_dark = False
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.BlankCursor)
 
     def set_layout(self, layout: dict[str, Any]) -> None:
         self.layout_data = layout
         self.layout_id = layout.get("id", "")
+        self.update()
+
+    def set_sheet(self, bild: QPixmap | None, dunkel: bool) -> None:
+        if bild is self.sheet and dunkel == self.sheet_dark:
+            return
+        self.sheet, self.sheet_dark = bild, dunkel
         self.update()
 
     def set_selected(self, on: bool) -> None:
@@ -180,8 +196,22 @@ class FormatTile(QAbstractButton):
         p.setPen(QPen(theme.with_alpha(theme.BONE, 0.25), 1))
         p.setBrush(QColor("#EFEBE1"))
         p.drawRoundedRect(blatt, 5, 5)
+        if self.sheet is not None and not self.sheet.isNull():
+            weg = QPainterPath()
+            weg.addRoundedRect(blatt, 5, 5)
+            p.save()
+            p.setClipPath(weg)
+            p.drawPixmap(blatt.toRect(), self.sheet)
+            p.restore()
         p.setPen(Qt.PenStyle.NoPen)
-        farbe = theme.BONE if self.selected else theme.with_alpha(theme.BONE, 0.55)
+        # Dark ink on a pale sheet, pale on a dark one. The picture boxes are
+        # the whole point of the sketch and must not disappear into a night
+        # blue or near black design.
+        grund = QColor("#F4EFE6") if self.sheet_dark else theme.BONE
+        # Never fully opaque: a little of the design shows through the boxes,
+        # so the sketch reads as a sheet with pictures on it rather than as
+        # holes punched into one.
+        farbe = theme.with_alpha(grund, 0.85 if self.selected else 0.6)
         for f in self.layout_data.get("frames") or []:
             p.setBrush(farbe)
             p.drawRoundedRect(QRectF(blatt.left() + f[0] * blatt.width(),
@@ -227,6 +257,8 @@ class GuestScreen(QWidget):
         #: Where the printing question stands: ask, copies, sent, or nothing
         #: to ask because no printer is attached.
         self.print_step = "ask"
+        #: The answer to that question, written where it was asked.
+        self.print_note = ""
         self.thumb_key: tuple = ()
         self.qr_for: tuple[str, str] | None = None
         self.links_checked = 0.0
@@ -326,10 +358,15 @@ class GuestScreen(QWidget):
         # The line above the buttons. It asks the question, so it is set in
         # the same size as the answers rather than as a caption.
         self.kicker = Label(self, theme.font(42, bold=True, spacing=1), theme.BONE)
-        self.start_btn = Button(self, shape="pill", bg=theme.AMBER, fg=theme.START_TEXT, border=None,
+        # A tab on the bottom edge, not a pill in the middle of the picture:
+        # see how the row is placed below.
+        self.start_btn = Button(self, shape="tab", radius=58,
+                                bg=theme.AMBER, fg=theme.START_TEXT, border=None,
                                 font=theme.font(57, bold=True), text="START",
                                 subfont=theme.font(24, weight=QFont.Weight.DemiBold),
-                                shadow=(theme.AMBER, 0.28, 6, 18), on_click=self._on_start)
+                                shadow=(theme.AMBER, 0.28, 6, 18),
+                                foot=theme.STAGE_H - (PREVIEW[1] + PREVIEW[3]),
+                                on_click=self._on_start)
         round_shadow = (SHADOW, 0.16, 6, 18)
         self.redo_btn = answer(self, shape="circle", icon=theme.ICON_REDO, icon_ratio=0.48,
                                shadow=round_shadow, on_click=lambda: self._act("redo_last"))
@@ -380,6 +417,10 @@ class GuestScreen(QWidget):
         self.status_overlay = Overlay(self, dim=0.25)
         self.status_card = StatusCard(self.status_overlay)
         self.status_card.move(RAND, 78)
+        # Over the status panel, not inside it: the notice has to cover the
+        # tile it came from, and the panel is only as wide as six tiles.
+        self.note_overlay = NoteOverlay(self)
+        self.status_card.tile_tapped.connect(self._show_tile_note)
         self.light_overlay = Overlay(self, dim=0.25)
         self.light_card = LightCard(self.light_overlay, self._light_dragged)
         self.light_card.move(theme.STAGE_W - RAND - self.light_card.width(), 78)
@@ -422,6 +463,36 @@ class GuestScreen(QWidget):
                 self.bar.remove(knopf)
                 knopf.hide()
 
+    def _show_tile_note(self, title: str, value: str, small: str) -> None:
+        """The whole text of a status tile, which is cut off on the tile."""
+        kopf = f"{title}: {value}" if value else title
+        self.note_overlay.show_note(kopf, small or "Nichts weiter zu melden.")
+        self.note_overlay.raise_()
+
+    def _sheet_thumb(self) -> tuple[QPixmap | None, bool]:
+        """The thumbnail of the chosen background, and whether it is dark.
+
+        Only ever read, never drawn here: the thumbnails are the ones the
+        warm-up puts next to the sheet previews after the start. If one is
+        not there yet the tile keeps its plain sheet and the next refresh
+        picks the picture up, which is better than the guest screen stopping
+        to render a background.
+        """
+        stil = str(getattr(self.session.settings, "background_style", "") or "")
+        if stil == getattr(self, "_blatt_stil", None):
+            return self._blatt_pix, self._blatt_dunkel
+        pfad = self.backend.capture_dir / "layouts" / f"swatch-{stil}.png"
+        if not pfad.exists():
+            return getattr(self, "_blatt_pix", None), getattr(self, "_blatt_dunkel", False)
+        bild = QPixmap(str(pfad))
+        dunkel = False
+        if not bild.isNull():
+            punkt = bild.toImage().scaled(1, 1).pixelColor(0, 0)
+            dunkel = (punkt.red() * 299 + punkt.green() * 587
+                      + punkt.blue() * 114) / 1000 < 140
+        self._blatt_stil, self._blatt_pix, self._blatt_dunkel = stil, bild, dunkel
+        return bild, dunkel
+
     def _sync_formats(self) -> None:
         """One chip per enabled format, centred in the top bar.
 
@@ -431,6 +502,7 @@ class GuestScreen(QWidget):
         gone the moment only one format is enabled.
         """
         layouts = self.session.available_layouts()
+        blatt_bild, blatt_dunkel = self._sheet_thumb()
         gewaehlt = self.session.chosen_layout
         if gewaehlt not in {lay["id"] for lay in layouts}:
             gewaehlt = layouts[0]["id"] if layouts else None
@@ -456,6 +528,7 @@ class GuestScreen(QWidget):
             aktiv = lay["id"] == gewaehlt
             h = FORMAT_H + (FORMAT_GROW if aktiv else 0)
             kachel.set_layout(lay)
+            kachel.set_sheet(blatt_bild, blatt_dunkel)
             kachel.set_selected(aktiv)
             # All of them stand on the same line, so the chosen one grows
             # upwards instead of hanging below the others.
@@ -598,6 +671,7 @@ class GuestScreen(QWidget):
             # A new picture asks anew. Without this the question would stay on
             # "already printed" for the next guests.
             self.print_step = "ask"
+            self.print_note = ""
             self.thumb_key = ()
             self.qr_for = None
             self.qr_panel.hide()
@@ -641,6 +715,13 @@ class GuestScreen(QWidget):
                 btn.hide()
         if state in ("review", "done"):
             self._render_result(view)
+        elif state == "await":
+            # The shot just taken instead of the live image, so the choice
+            # between repeating and carrying on is made with eyes open. The
+            # buttons keep standing on the bottom edge: the picture ends well
+            # above them, so nothing covers a face.
+            if not self._render_shot(view):
+                self.result.hide()
         else:
             self.result.hide()
         self._render_actions(view)
@@ -706,6 +787,43 @@ class GuestScreen(QWidget):
                 pic.show()
         for pic in self.gallery[index:]:
             pic.hide()
+
+    # -- between two shots of a series ----------------------------------------------
+    def _show_live(self, on: bool) -> None:
+        """The live image and its rounded corners together, never one alone."""
+        on = on and not self.camera_lost()
+        # Only while it is actually here: during a test photo from the
+        # settings page the live image is lent to that page.
+        if self.preview.parent() is self:
+            self.preview.setVisible(on)
+        self.preview_corners.setVisible(on)
+        self.preview_corners.raise_()
+
+    def _render_shot(self, view: dict[str, Any]) -> bool:
+        """The shot just taken, while the series waits for the next one.
+
+        The live image used to stay up here, and the question on screen is
+        whether to repeat that shot. The live image is the one thing that
+        cannot answer it: it shows the pose of this moment, not the picture
+        that was taken, so the choice was made blind.
+
+        A shot is written under another name and only moved to its own once
+        it is whole, so a file that is there is a file that can be shown.
+        Until it arrives the live image stays and the swap happens by itself
+        a tick later.
+        """
+        shots = view.get("shot_paths") or []
+        last = Path(shots[-1]) if shots else None
+        if last is None or not last.exists():
+            self._show_live(True)
+            return False
+        width, height = self._fit(last, theme.STAGE_W - 2 * 58, STAGE_H)
+        self.result.set_path(last)
+        put(self.result, (theme.STAGE_W - width) / 2,
+            STAGE_TOP + (STAGE_H - height) / 2, width, height)
+        self.result.show()
+        self._show_live(False)
+        return True
 
     # -- result ---------------------------------------------------------------------
     def _render_result(self, view: dict[str, Any]) -> None:
@@ -892,6 +1010,12 @@ class GuestScreen(QWidget):
                     row.append((btn, PILL_H, PILL_H))
                 row.append((self.print_cancel, 240, PILL_H))
             else:
+                # Where "Ausdrucken?" and "Wie oft?" stood, the answer now
+                # stands too. This used to be a small note at the bottom
+                # edge, and after forty prints in one evening it was forty
+                # notes nobody could read.
+                if self.print_note:
+                    self.kicker.set_text(self.print_note)
                 self.done_btn.set_text("Fertig")
                 row.append((self.done_btn, PILL_W, PILL_H))
         elif state == "choose":
@@ -922,15 +1046,22 @@ class GuestScreen(QWidget):
         # and a button on top of it covers exactly the face.
         schwebt = state in ("idle", "await")
         cy = ACTIONS_CY
-        if schwebt:
-            cy = PREVIEW[1] + PREVIEW[3] - 28 - max(h for _, _, h in row) / 2
         if self.kicker.text:
             tallest = max(h for _, _, h in row)
             cy = ACTIONS_CY + 14
             place(self.kicker, 0, cy - tallest / 2 - 18 - 54, theme.STAGE_W, 54)
             self.kicker.show()
         for widget, w, h in row:
-            put_centered(widget, x + w / 2, cy, w, h)
+            mitte = cy
+            if schwebt:
+                # Standing on the bottom edge of the screen, not floating in
+                # the middle of the live image. START runs all the way into
+                # the edge; everything round beside it keeps its margin, or it
+                # would look cut off. Children stand low in the frame, and the
+                # button used to sit exactly where their face was.
+                unten = theme.STAGE_H if widget is self.start_btn else theme.STAGE_H - FLOAT_LIFT
+                mitte = unten - h / 2
+            put_centered(widget, x + w / 2, mitte, w, h)
             widget.show()
             x += w + ROW_GAP
 
@@ -961,7 +1092,8 @@ class GuestScreen(QWidget):
         except Exception as exc:  # noqa: BLE001 - one failure must not take the screen down
             log.exception("Action %s failed", name)
             result = {"ok": False, "error": str(exc)}
-        if isinstance(result, dict) and result.get("ok") is False and result.get("error"):
+        if (isinstance(result, dict) and result.get("ok") is False
+                and result.get("error") and not result.get("stale")):
             self._toast(result["error"])
         self._tick()
         return result if isinstance(result, dict) else {}
@@ -1020,6 +1152,8 @@ class GuestScreen(QWidget):
         """
         if self.selected is None or self.printing:
             return
+        self.print_note = ("Wird gedruckt …" if copies == 1
+                           else f"{copies} Bilder werden gedruckt …")
         self._print_step("sent")
         self._print(self.selected, copies)
 
@@ -1032,9 +1166,10 @@ class GuestScreen(QWidget):
         def run() -> None:
             try:
                 res = self.backend.print_picture(name, copies=copies)
-                wieviel = "Wird gedruckt …" if copies == 1 else f"{copies} Bilder werden gedruckt …"
-                self.bridge.toast.emit(wieviel if res.get("ok")
-                                       else res.get("error") or "Druck fehlgeschlagen")
+                # Only when it did not work. That it did is already on the
+                # screen, in the line that asked the question.
+                if not res.get("ok"):
+                    self.bridge.toast.emit(res.get("error") or "Druck fehlgeschlagen")
             finally:
                 self.printing = False
 

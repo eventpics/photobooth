@@ -61,7 +61,8 @@ ICON = HIER / "booth" / "assets" / "icon.png"
 CACHE = Path("/var/cache/photobooth")
 
 NOTE_START = "wird gestartet"
-NOTE_ENDE = "wird heruntergefahren\nGleich kannst du den Strom trennen"
+NOTE_ENDE = ("wird heruntergefahren\n"
+             "Noch etwa 30 Sekunden, erst wenn der Bildschirm dunkel ist, den Strom trennen")
 
 #: Give up after this long. A splash that outlived the boot would sit on top
 #: of a working booth if the unit were ever started by hand.
@@ -100,6 +101,25 @@ def name(rolle: str, geo: tuple[int, int, int, int]) -> Path:
     return CACHE / ("%s-%dx%d-%d" % (rolle, geo[0], geo[1], geo[2]))
 
 
+def stempel() -> int:
+    """Changes whenever the picture would: this script, or the mark.
+
+    The cache file is named after the screen alone, because boot-splash.sh
+    has to find it with shell arithmetic. A new logo would therefore keep
+    being served from a picture rendered before it existed, and the cache
+    lives in /var/cache, which nobody clears without a password. Two stat
+    calls, written into the measurements file, settle it. The shell never
+    reads that file, so there is nothing on the fast path to keep in step.
+    """
+    jung = 0
+    for datei in (Path(__file__).resolve(), ICON):
+        try:
+            jung = max(jung, int(datei.stat().st_mtime))
+        except OSError:
+            pass
+    return jung
+
+
 # -- the slow path: Pillow, numpy, fonts ---------------------------------------
 
 def rendern(geo: tuple[int, int, int, int], note: str,
@@ -110,7 +130,7 @@ def rendern(geo: tuple[int, int, int, int], note: str,
     so that a boot which finds a cached file never pays for them.
     """
     import numpy as np                                     # noqa: PLC0415
-    from PIL import Image, ImageDraw, ImageFont, ImageOps  # noqa: PLC0415
+    from PIL import Image, ImageDraw, ImageFont  # noqa: PLC0415
 
     breite, hoehe, tiefe, schritt = geo
     skala = min(breite / STAGE_W, hoehe / STAGE_H)
@@ -138,12 +158,12 @@ def rendern(geo: tuple[int, int, int, int], note: str,
         # inverted become the mask, so dark ink is opaque and the white
         # around it disappears. Then the stencil is filled with the mark
         # colour. Doing it any other way would paste a white square.
-        marke = Image.open(ICON).convert("L")
+        # With its own colours: the mark carries a coloured star and used to
+        # be flattened to black here, see SplashScreen._symbol.
+        marke = Image.open(ICON).convert("RGBA")
         kante = round(ICON_PX * skala)
         marke.thumbnail((kante, kante), Image.LANCZOS)
-        flaeche = Image.new("RGB", marke.size, MARK)
-        bild.paste(flaeche, (round(breite / 2 - marke.width / 2), round(oben)),
-                   ImageOps.invert(marke))
+        bild.paste(marke, (round(breite / 2 - marke.width / 2), round(oben)), marke)
         oben += marke.height + 54 * skala
 
     mittig("EventPics Fotobox", schrift(round(64 * skala), fett=True),
@@ -194,11 +214,12 @@ def holen(geo: tuple[int, int, int, int], rolle: str, note: str,
     """The cached picture, rendered and saved first if it is not there yet."""
     basis = name(rolle, geo)
     roh_datei, masse_datei = basis.with_suffix(".raw"), basis.with_suffix(".txt")
+    jetzt = stempel()
     try:
         roh = roh_datei.read_bytes()
-        masse = tuple(int(n) for n in masse_datei.read_text().split())
-        if len(roh) == geo[3] * geo[1] and len(masse) == 4:
-            return roh, masse                        # type: ignore[return-value]
+        werte = [int(n) for n in masse_datei.read_text().split()]
+        if len(roh) == geo[3] * geo[1] and len(werte) == 5 and werte[4] == jetzt:
+            return roh, tuple(werte[:4])             # type: ignore[return-value]
     except (OSError, ValueError):
         pass
 
@@ -206,7 +227,7 @@ def holen(geo: tuple[int, int, int, int], rolle: str, note: str,
     try:
         CACHE.mkdir(parents=True, exist_ok=True)
         roh_datei.write_bytes(roh)
-        masse_datei.write_text(" ".join(str(n) for n in masse))
+        masse_datei.write_text(" ".join(str(n) for n in (*masse, jetzt)))
     except OSError as fehler:
         print("Startbild nicht zwischengespeichert: %s" % fehler, file=sys.stderr)
     return roh, masse

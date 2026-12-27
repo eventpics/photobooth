@@ -17,7 +17,7 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
-                               QScroller, QScrollerProperties, QVBoxLayout, QWidget)
+                               QVBoxLayout, QWidget)
 
 from booth import palette
 from booth.admin import apply_settings, read_settings
@@ -28,7 +28,7 @@ from .controls import (Card, ChoiceControl, ChooserOverlay, ColourDot,
                        LayoutTile, MenuRow, NumberControl, SchemeTile, SliderControl,
                        SwatchTile,
                        TextControl, Toggle,
-                       button, field, grid, label, set_on, style)
+                       button, field, grid, label, set_on, style, touch_scrolling)
 from .keyboard import KeyboardOverlay
 from .scan import ScanScreen
 from .shot import ShotScreen
@@ -229,40 +229,7 @@ class SettingsScreen(QWidget):
         self.hide()
 
     def _touch_scrolling(self) -> None:
-        """Swiping scrolls like a tablet, with no overshoot past the edge.
-
-        Qt's defaults are made for a mouse and feel sluggish under a finger: a
-        firm swipe barely moves, because velocity is capped at 0.635 m/s, and
-        whatever is moving comes to a stop again quickly. The values below are
-        the adjustments for that - each explained on its own, so it is clear
-        which way to turn it when it still does not feel right.
-        """
-        M = QScrollerProperties.ScrollMetric
-        viewport = self.scroll.viewport()
-        QScroller.grabGesture(viewport, QScroller.ScrollerGestureType.TouchGesture)
-        scroller = QScroller.scroller(viewport)
-        props = scroller.scrollerProperties()
-        off = QScrollerProperties.OvershootPolicy.OvershootAlwaysOff
-        props.setScrollMetric(M.VerticalOvershootPolicy, off)
-        props.setScrollMetric(M.HorizontalOvershootPolicy, off)
-        # Where a tap turns into a drag. Small, so the page follows the very
-        # first millimetre. Smaller still and a tap starts to slide.
-        props.setScrollMetric(M.DragStartDistance, 0.002)
-        # How fast a swipe is allowed to get. Qt caps it at 0.635, which is
-        # the main reason it feels weak. Larger = flies further.
-        props.setScrollMetric(M.MaximumVelocity, 1.4)
-        # How hard the momentum is braked. Smaller = longer glide.
-        props.setScrollMetric(M.DecelerationFactor, 0.08)
-        # How sluggishly velocity is measured. Smaller = the page picks up
-        # momentum faster, but reacts more jitterily.
-        props.setScrollMetric(M.DragVelocitySmoothingFactor, 0.6)
-        # Below this a swipe counts as a tap and nothing flies at all.
-        props.setScrollMetric(M.MinimumVelocity, 0.05)
-        # Snap a diagonal swipe onto the stronger axis. Without it a long
-        # list drifts sideways while being dragged.
-        props.setScrollMetric(M.AxisLockThreshold, 0.7)
-        props.setScrollMetric(M.FrameRate, QScrollerProperties.FrameRates.Fps60)
-        scroller.setScrollerProperties(props)
+        touch_scrolling(self.scroll)
 
     # -- opening ---------------------------------------------------------------------
     def open(self) -> None:
@@ -641,21 +608,35 @@ class SettingsScreen(QWidget):
         card = Card("Hintergrund")
         card.box.addWidget(label("Zu sehen zwischen den Bildern und als Rahmen. Beim randlosen "
                                  "Einzelbild ohne Wirkung.", "sub", wrap=True))
-        card.box.addSpacing(12)
         self.swatches: list[SwatchTile] = []
+        # In groups, because one grid of two dozen tiles cannot be scanned:
+        # whoever is looking for Christmas should not have to read their way
+        # past seven shades of beige first.
+        gruppen: dict[str, list[SwatchTile]] = {}
         for bg in self.data["backgrounds"]:
             tile = SwatchTile(bg)
             tile.set_selected(bg["id"] == self.data["active_background"])
             tile.clicked.connect(lambda _=False, bid=bg["id"]: self._pick_background(bid))
             self.swatches.append(tile)
-        card.box.addWidget(grid(self.swatches, 5, 10, 10))
+            gruppen.setdefault(str(bg.get("group") or "Schlicht"), []).append(tile)
+        for name in (self.data.get("background_groups") or list(gruppen)):
+            kacheln = gruppen.get(name)
+            if not kacheln:
+                continue
+            card.box.addSpacing(16)
+            card.box.addWidget(label(name.upper(), "h3"))
+            card.box.addSpacing(8)
+            card.box.addWidget(grid(kacheln, 5, 10, 10))
         return card
 
     def _pick_background(self, bg_id: str) -> None:
         self.data["active_background"] = bg_id
         for tile in self.swatches:
             tile.set_selected(tile.bg["id"] == bg_id)
-        self._save({"active_background": bg_id}, preview=True)
+        self._save({"active_background": bg_id})
+        # No delay: the 300 ms wait exists to swallow keystrokes while a
+        # title is being typed, and a tap on a tile is not a keystroke.
+        self._compose_soon(0)
 
     def _load_swatches(self) -> None:
         art = [bg["id"] for bg in self.data["backgrounds"] if bg.get("art")]
@@ -843,20 +824,32 @@ class SettingsScreen(QWidget):
         text = text.strip()
         if text:
             self._save({"values": {"eventpics.api_key": text}})
+            self._ep_autoload = True
             self._eventpics_task("status")
 
     def _open_scan(self) -> None:
         self._scan_hit = False
         self.scan.open()
 
-    def _scan_found(self, _result: dict) -> None:
+    def _scan_found(self, result: dict) -> None:
+        if result.get("purpose") == "wifi":
+            # Join straight away rather than on the way out: the screen still
+            # says "connecting", and that is where it should be true.
+            self._wlan_verbinden(result["ssid"], result.get("password"))
+            return
         self._scan_hit = True
 
     def _scan_closed(self) -> None:
+        if self.page == "wlan":
+            return
         if self._scan_hit:
             self._scan_hit = False
             # Rebuilt rather than patched: the key is shown masked, the
             # connection notice and the event list all hang off it.
+            # And straight on to the events: a key is never the goal, the
+            # event is, and whoever has just held up a code does not want to
+            # hunt for a second button afterwards.
+            self._ep_autoload = True
             self.go("eventpics")
         else:
             self._eventpics_task("status")
@@ -914,6 +907,10 @@ class SettingsScreen(QWidget):
                 status(f"Das gespeicherte Event ({active}) ist im Konto nicht mehr da. "
                        "Bitte neu wählen.", True)
             return
+        if getattr(self, "_ep_autoload", False):
+            self._ep_autoload = False
+            if result.get("configured"):
+                QTimer.singleShot(0, lambda: self._eventpics_task("events"))
         self.qr_btn.setVisible(bool(result.get("qr_possible")))
         self.qr_hint.setText(
             "" if result.get("qr_possible") else
@@ -1084,6 +1081,9 @@ class SettingsScreen(QWidget):
         reihe.setSpacing(12)
         self.wlan_scan_btn = button("Netze suchen", "action", self._wlan_scan)
         reihe.addWidget(self.wlan_scan_btn)
+        # Beats typing a password of twenty random characters on a
+        # touchscreen keyboard, which is what the alternative is.
+        reihe.addWidget(button("Mit QR-Code", "quiet", lambda: self.scan.open("wifi")))
         self.wlan_trennen_btn = button("Trennen", "quiet", self._wlan_trennen)
         reihe.addWidget(self.wlan_trennen_btn)
         reihe.addStretch(1)
@@ -1310,9 +1310,10 @@ class SettingsScreen(QWidget):
         """
         self.confirm.ask(
             "Box ausschalten",
-            "Fährt das System sauber herunter. Warte, bis der Bildschirm dunkel ist, dann "
-            "kannst du den Strom trennen. Zum Einschalten steckst du die Box einfach wieder "
-            "an, einen Einschaltknopf hat sie nicht.",
+            "Fährt das System sauber herunter. Das dauert etwa 30 Sekunden. Erst wenn der "
+            "Bildschirm dunkel ist, darfst du den Strom trennen, vorher nicht. Zum "
+            "Einschalten steckst du die Box einfach wieder an, einen Einschaltknopf hat "
+            "sie nicht.",
             "Herunterfahren", self._power_now)
 
     def _power_now(self) -> None:
@@ -1333,7 +1334,8 @@ class SettingsScreen(QWidget):
         gross = label("Die Box fährt herunter", "h1")
         gross.setStyleSheet(f"font-size: 64px; font-weight: 700; color: {theme.BONE.name()};")
         gross.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        klein = label("Warte, bis der Bildschirm dunkel ist, dann Strom trennen.\n"
+        klein = label("Das dauert etwa 30 Sekunden. Erst wenn der Bildschirm dunkel ist, "
+                      "den Strom trennen, vorher nicht.\n"
                       "Zum Einschalten einfach wieder anstecken.", "sub", wrap=True)
         klein.setStyleSheet(f"font-size: 30px; color: {theme.DIM.name()};")
         klein.setAlignment(Qt.AlignmentFlag.AlignCenter)
