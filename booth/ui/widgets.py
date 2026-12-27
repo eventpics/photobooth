@@ -462,18 +462,23 @@ class CountdownText(QWidget):
         kasten = weg.boundingRect()
         mitte = QRectF(self.rect()).center()
         weg.translate(mitte.x() - kasten.center().x(), mitte.y() - kasten.center().y())
-        # Outside in: the dark edge carries it over a bright window, the
-        # bright line inside carries it over dark hair, and one needs the
-        # other - a white outline alone disappears against a white wall.
+        # Light outside, dark inside, and that way round on purpose. The
+        # wide ring is the one that meets the picture, because the digit is
+        # hollow and the thin line inside meets only the ring; so the wide
+        # one has to do the separating, and what it separates from is mostly
+        # a face, which is bright. The dark line within then holds the shape
+        # together over a window or a white wall.
         rund = Qt.PenJoinStyle.RoundJoin
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(0, 0, 0, 205), groesse * self.EDGE,
+        p.setPen(QPen(QColor(255, 255, 255, 245), groesse * self.EDGE,
                       Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, rund))
         p.drawPath(weg)
-        p.setPen(QPen(QColor(255, 255, 255, 240), groesse * self.INNER,
+        p.setPen(QPen(QColor(0, 0, 0, 215), groesse * self.INNER,
                       Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, rund))
         p.drawPath(weg)
         if self.use_medium:
+            # Filled right out to the dark line, so the small type reads as
+            # white letters with a fine dark seam and not as an outline.
             p.fillPath(weg, QColor(255, 255, 255, self.FILL_MEDIUM))
         p.end()
 
