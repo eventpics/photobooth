@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QRectF, QSize, Qt, QTimer, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, QTimer, QVariantAnimation, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
@@ -181,7 +181,6 @@ class Button(QAbstractButton):
                  font: QFont | None = None, text: str = "", subtext: str = "",
                  subfont: QFont | None = None, icon: str | None = None, icon_ratio: float = 0.46,
                  shadow: tuple[QColor, float, float, float] | None = (QColor(60, 50, 35), 0.08, 2, 8),
-                 foot: float = 0.0,
                  on_click: Callable[[], None] | None = None) -> None:
         super().__init__(parent)
         self.shape = shape
@@ -201,7 +200,6 @@ class Button(QAbstractButton):
         #: the edge of the screen reaches below the picture; centring the
         #: label in the whole shape would push it out of the picture with it.
         #: The label is centred in everything above this strip instead.
-        self.foot = foot
         self.dot: QColor | None = None
         #: Unsichtbarer Rand fuer den Schatten; siehe put().
         self.pad = (shadow[2] + shadow[3]) if shadow else 0
@@ -264,8 +262,7 @@ class Button(QAbstractButton):
             p.drawPath(self._shape_path(body.adjusted(half, half, -half, -half),
                                         max(radius - half, 0.0)))
 
-        # Everything written or drawn sits above the foot, see self.foot.
-        inner = body.adjusted(0, 0, 0, -self.foot) if self.foot else body
+        inner = body
         if self.dot is not None:
             d = 22
             c = inner.center()
@@ -282,18 +279,25 @@ class Button(QAbstractButton):
         else:
             p.setPen(self.fg)
             if self.sublabel:
+                # Measured in capitals, not in line boxes. A line box carries
+                # the room a letter needs for its descender, and START has
+                # none: stacking two line boxes and centring those put the
+                # ink of both lines visibly above the middle of the button.
+                # Capital height is what the eye actually sees, and it does
+                # not change with the words, so the text does not jump when
+                # the counter below it does.
                 fm = QFontMetricsF(self.label_font)
                 sm = QFontMetricsF(self.subfont)
-                total = fm.height() * 1.05 + 3 + sm.height()
-                top = inner.center().y() - total / 2
+                oben, unten = fm.capHeight(), sm.capHeight()
+                luft = unten * 0.62
+                top = inner.center().y() - (oben + luft + unten) / 2
                 p.setFont(self.label_font)
-                p.drawText(QRectF(inner.left(), top, inner.width(), fm.height() * 1.05),
-                           Qt.AlignmentFlag.AlignCenter, self.label)
-                sub = theme.with_alpha(self.fg, 0.85)
-                p.setPen(sub)
+                p.drawText(QPointF(inner.center().x() - fm.horizontalAdvance(self.label) / 2,
+                                   top + oben), self.label)
+                p.setPen(theme.with_alpha(self.fg, 0.85))
                 p.setFont(self.subfont)
-                p.drawText(QRectF(inner.left(), top + fm.height() * 1.05 + 3, inner.width(), sm.height()),
-                           Qt.AlignmentFlag.AlignCenter, self.sublabel)
+                p.drawText(QPointF(inner.center().x() - sm.horizontalAdvance(self.sublabel) / 2,
+                                   top + oben + luft + unten), self.sublabel)
             else:
                 p.setFont(self.label_font)
                 p.drawText(inner, Qt.AlignmentFlag.AlignCenter, self.label)

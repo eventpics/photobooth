@@ -87,6 +87,56 @@ def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, ti
                    output_path=out_dir / f"{layout_id}-vorschau.jpg")
 
 
+def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
+               subtitle: str, font: str, colour: str, size_mm: float,
+               width: int = PREVIEW_W) -> Path | None:
+    """The printed sheet without the pictures: background and caption.
+
+    Between two shots of a series the guest screen shows the sheet as it
+    stands. It draws the photographs itself, because half the places are
+    still empty and carry the number of the shot that will fill them, but
+    the caption is not something it can draw: the size is given in
+    millimetres of the finished print, the host picks the font and the
+    colour, and the text shrinks when it will not fit its band. That
+    arithmetic belongs to the printing code, so this calls it instead of a
+    second version on the screen side that drifts away from the first.
+
+    Drawn at the width the backgrounds are already warmed at, and kept: it
+    only changes when the event, the design or the caption changes.
+    """
+    import dataclasses  # noqa: PLC0415
+    import hashlib  # noqa: PLC0415
+
+    from PIL import Image  # noqa: PLC0415
+
+    from booth.layouts import PAPER_MM  # noqa: PLC0415
+    from booth.overlays import build_background, draw_caption  # noqa: PLC0415
+
+    gross = build_layouts(float(size_mm)).get(layout_id)
+    if gross is None or gross.full_bleed or gross.text_area is None:
+        return None
+    breit = max(300, int(width))
+    canvas = (breit, round(breit * gross.canvas[1] / gross.canvas[0]))
+    out_dir = capture_dir / "layouts"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    roh = "|".join(str(x) for x in (layout_id, background, title, subtitle,
+                                    font, colour, size_mm, breit))
+    ziel = out_dir / f"base-{hashlib.sha1(roh.encode()).hexdigest()[:12]}.png"
+    if ziel.exists():
+        return ziel
+    # The file name carries the size: see compose_sheet_preview, which warms
+    # exactly this background at exactly this width.
+    quelle = build_background(canvas, background, out_dir / f"bg-{background}-{breit}.png")
+    with Image.open(quelle) as offen:
+        blatt = offen.convert("RGB")
+    draw_caption(blatt, gross.text_area.px(canvas), title, subtitle,
+                 font_style=font, colour=colour, size_mm=float(size_mm),
+                 dpi=canvas[0] / (PAPER_MM[0] / 25.4))
+    blatt.save(ziel)
+    log.info("Sheet base %s %s -> %s", layout_id, canvas, ziel.name)
+    return ziel
+
+
 def warm_backgrounds(capture_dir: Path, layout_ids: list[str], size_mm: float,
                      width: int = PREVIEW_W) -> int:
     """Draw every background into the cache, at the sizes the settings use.
@@ -690,6 +740,13 @@ class Backend:
             self.preview_keys[layout_id] = schluessel
         return pfad
 
+    def sheet_base(self, layout_id: str) -> Path | None:
+        """The sheet the guest screen shows between two shots of a series."""
+        s = self.session.settings
+        return sheet_base(self.capture_dir, layout_id, s.background_style,
+                          s.event_title, s.event_subtitle, s.caption_font,
+                          s.caption_colour, s.caption_size_mm)
+
     def background_swatch(self, style: str) -> Path:
         from booth.overlays import build_background  # noqa: PLC0415
 
@@ -916,6 +973,12 @@ def build_backend(config_path: Path | None = None) -> Backend:
                     vorschau_schluessel[str(layout_id)] = (stil, titel, unter, schrift,
                                                            farbe, round(mm, 2))
             log.info("Blattvorschau vorgerechnet: %s", list(vorschau_schluessel))
+            # The same sheet without the pictures, for the screen between two
+            # shots of a series. A fifth of a second, and without this the
+            # first group of the evening waits it out after their first shot.
+            for layout_id in (booth_cfg.get("enabled_layouts") or ["grid4"]):
+                sheet_base(capture_dir, str(layout_id), stil, titel, unter,
+                           schrift, farbe, mm)
             # The sheet the guests will actually print, at its full size.
             # That one costs the booth two and a half seconds the first time,
             # and without this the first group of the evening waits for it

@@ -66,7 +66,6 @@ GALLERY_W, GALLERY_H, GALLERY_GAP = 192, 128, 12
 #: status button, flush right with the plus button.
 GALLERY_LEFT_X = RAND
 GALLERY_RIGHT_X = 1920 - RAND - GALLERY_W
-ROUND = 180
 #: The two answers to every question on this screen: keep or delete, yes or
 #: no, and the numbers beside them. One size for all of them, wide enough for
 #: a thumb and low enough to stay clear of the time bar at the bottom edge.
@@ -194,8 +193,6 @@ class SheetProgress(QWidget):
                 self._picture(p, kasten, radius, self.shots[i])
             else:
                 self._empty(p, kasten, radius, grund, i + 1)
-        if self.text_area:
-            self._caption(p, blatt, grund)
         p.end()
 
     @staticmethod
@@ -221,18 +218,6 @@ class SheetProgress(QWidget):
         p.setPen(theme.with_alpha(grund, 0.55))
         p.setFont(theme.font(kasten.height() * 0.52, bold=True))
         p.drawText(kasten, Qt.AlignmentFlag.AlignCenter, str(nummer))
-
-    def _caption(self, p: QPainter, blatt: QRectF, grund: QColor) -> None:
-        b = self.text_area or []
-        feld = QRectF(blatt.left() + b[0] * blatt.width(), blatt.top() + b[1] * blatt.height(),
-                      b[2] * blatt.width(), b[3] * blatt.height())
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.with_alpha(grund, 0.30))
-        for anteil, hoehe, versatz in ((0.46, 9, -9), (0.28, 6, 7)):
-            breit = feld.width() * anteil
-            p.drawRoundedRect(QRectF(feld.center().x() - breit / 2,
-                                     feld.center().y() + versatz, breit, hoehe),
-                              hoehe / 2, hoehe / 2)
 
 
 class FormatTile(QAbstractButton):
@@ -312,12 +297,12 @@ class FormatTile(QAbstractButton):
         # the whole point of the sketch and must not disappear into a night
         # blue or near black design.
         grund = QColor("#F4EFE6") if self.sheet_dark else theme.BONE
-        # Never fully opaque: a little of the design shows through the boxes,
-        # so the sketch reads as a sheet with pictures on it rather than as
-        # holes punched into one.
-        farbe = theme.with_alpha(grund, 0.85 if self.selected else 0.6)
+        # Opaque, because a photograph is opaque. Letting the design show
+        # through made the tile promise a sheet where the motif runs behind
+        # the pictures, and it does not: there will be a face there.
+        farbe = theme.with_alpha(grund, 0.5 if self.selected else 0.38)
         for f in self.layout_data.get("frames") or []:
-            p.setBrush(farbe)
+            p.setBrush(grund)
             p.drawRoundedRect(QRectF(blatt.left() + f[0] * blatt.width(),
                                      blatt.top() + f[1] * blatt.height(),
                                      f[2] * blatt.width(), f[3] * blatt.height()), 2, 2)
@@ -476,7 +461,6 @@ class GuestScreen(QWidget):
                                 font=theme.font(57, bold=True), text="START",
                                 subfont=theme.font(24, weight=QFont.Weight.DemiBold),
                                 shadow=(theme.AMBER, 0.28, 6, 18),
-                                foot=theme.STAGE_H - (PREVIEW[1] + PREVIEW[3]),
                                 on_click=self._on_start)
         round_shadow = (SHADOW, 0.16, 6, 18)
         self.redo_btn = answer(self, shape="circle", icon=theme.ICON_REDO, icon_ratio=0.48,
@@ -602,6 +586,38 @@ class GuestScreen(QWidget):
             dunkel = (punkt.red() * 299 + punkt.green() * 587
                       + punkt.blue() * 114) / 1000 < 140
         self._blatt_stil, self._blatt_pix, self._blatt_dunkel = stil, bild, dunkel
+        return bild, dunkel
+
+    def _sheet_base(self, layout_id: str) -> tuple[QPixmap | None, bool]:
+        """The printed sheet without the pictures, and whether it is dark.
+
+        Kept until something about it changes. The backend draws it with the
+        code that prints, so the names and the date stand where they will
+        stand on the paper, in the host's font and at the millimetres they
+        set. Drawing it again here would be a second caption that slowly
+        stops matching the first.
+        """
+        s = self.session.settings
+        schluessel = (layout_id, s.background_style, s.event_title, s.event_subtitle,
+                      s.caption_font, s.caption_colour, s.caption_size_mm)
+        if schluessel == getattr(self, "_basis_key", None):
+            return self._basis_pix, self._basis_dunkel
+        try:
+            pfad = self.backend.sheet_base(layout_id)
+        except Exception:  # noqa: BLE001 - a missing sheet must not stop the screen
+            log.exception("Drawing the sheet failed")
+            pfad = None
+        if pfad is None or not Path(pfad).exists():
+            # Better the background on its own than a blank screen: the next
+            # refresh picks the sheet up once it is there.
+            return self._sheet_thumb()
+        bild = QPixmap(str(pfad))
+        dunkel = False
+        if not bild.isNull():
+            punkt = bild.toImage().scaled(1, 1).pixelColor(0, 0)
+            dunkel = (punkt.red() * 299 + punkt.green() * 587
+                      + punkt.blue() * 114) / 1000 < 140
+        self._basis_key, self._basis_pix, self._basis_dunkel = schluessel, bild, dunkel
         return bild, dunkel
 
     def _sync_formats(self) -> None:
@@ -955,7 +971,7 @@ class GuestScreen(QWidget):
             self._show_sheet(False)
             return self._render_shot(view)
         leinwand = plan.get("canvas") or [3, 2]
-        bild, dunkel = self._sheet_thumb()
+        bild, dunkel = self._sheet_base(plan.get("id", ""))
         self.sheet_view.set_plan(plan, shots, bild, dunkel)
         hoehe = STAGE_H - 24
         breite = hoehe * (leinwand[0] / leinwand[1])
@@ -1148,9 +1164,13 @@ class GuestScreen(QWidget):
             count = self._chosen_layout().get("shots", 0)
             row.append(self._start_sized(self._counter(1, count)))
         elif state == "await":
-            row.append(self._start_sized(self._counter(shot, shots), "WEITER"))
+            gross = self._start_sized(self._counter(shot, shots), "WEITER")
+            row.append(gross)
             if n_taken:
-                row.append((self.redo_btn, ROUND, ROUND))
+                # Exactly as tall as the big button beside it, and round, so
+                # the pair reads as one row and not as two sizes.
+                hoch = gross[2]
+                row.append((self.redo_btn, hoch, hoch))
         elif state == "review":
             self.kicker.set_text("Behalten oder löschen?")
             row += [(self.keep_btn, PILL_W, PILL_H), (self.discard_btn, PILL_W, PILL_H)]
