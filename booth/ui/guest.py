@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QPainter,
                            QPainterPath, QPen,
                            QPixmap)
@@ -84,6 +84,16 @@ DONE_QUICK_S = 10.0
 FORMAT_W, FORMAT_H, FORMAT_GAP, FORMAT_Y = 220, 170, 18, 20
 #: The strip under the sheet that carries the name.
 FORMAT_NAME_H = 30
+#: Where the row of templates may stand. Left of it sit the power and
+#: settings buttons, right of it the light controls, and a tile that runs
+#: under either one cannot be tapped. Measured, not guessed: with eleven
+#: templates released the row centred itself and put the first tile at
+#: x = -348 and the last at 2048, four of them off the screen entirely.
+FORMAT_BAND = (238, 1682)
+#: How large a tile is in the full grid, and how many stand in a row there.
+SHEET_W, SHEET_H, SHEET_COLS, SHEET_GAP = 280, 214, 6, 16
+#: Hold this long and the grid opens instead of the template being chosen.
+HOLD_MS = 520
 #: How much larger the chosen sheet is drawn. Size says "this one" from across
 #: the room, where a border colour does not.
 FORMAT_GROW = 16
@@ -261,6 +271,54 @@ class FormatTile(QAbstractButton):
         self.sheet_dark = False
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.BlankCursor)
+        #: Held down rather than tapped. A guest who wants to know what a
+        #: template really looks like should not have to start a session to
+        #: find out, and a sketch at this size cannot answer the question.
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.setInterval(HOLD_MS)
+        self._hold.timeout.connect(self._held)
+        self._was_held = False
+        self._from = 0.0
+        self._moved = 0.0
+        self.pressed.connect(self._hold.start)
+        self.released.connect(self._hold.stop)
+
+    held = Signal(str)
+    dragged = Signal(float)
+
+    def _held(self) -> None:
+        self._was_held = True
+        self.held.emit(self.layout_id)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        self._from = event.position().x()
+        self._moved = 0.0
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        # Sideways means the row is being pushed along, not that this tile
+        # is being chosen. Ten pixels, because a finger on glass never
+        # stands still and three would fire on every tap.
+        dx = event.position().x() - getattr(self, "_from", event.position().x())
+        if abs(dx) > 10 or self._moved:
+            self._moved += dx
+            self._hold.stop()
+            self._was_held = True
+            self.dragged.emit(dx)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        # A hold or a drag has already done its work; letting go must not
+        # also count as choosing, or looking would start a session.
+        if self._was_held:
+            self._was_held = False
+            self._moved = 0.0
+            self._hold.stop()
+            self.setDown(False)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def set_layout(self, layout: dict[str, Any], name: str = "") -> None:
         self.layout_data = layout
@@ -381,6 +439,153 @@ class FormatTile(QAbstractButton):
             p.drawText(schild, int(Qt.AlignmentFlag.AlignCenter),
                        masse.elidedText(self.tile_name, Qt.TextElideMode.ElideRight,
                                         int(schild.width()) - 8))
+        p.end()
+
+
+class RowArrow(QAbstractButton):
+    """A chevron at the end of the row, shown only when more is that way.
+
+    The row can be dragged, but a guest at a party does not try dragging a
+    thing that looks like it already shows everything. The chevron is the
+    only sign that there is more, so it appears exactly when there is.
+    """
+
+    W, H = 46, 92
+
+    def __init__(self, parent: QWidget, rechts: bool) -> None:
+        super().__init__(parent)
+        self.rechts = rechts
+        self.setFixedSize(self.W, self.H)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.BlankCursor)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.INK_2 if not self.isDown() else theme.PRESSED)
+        p.drawRoundedRect(rect, 14, 14)
+        p.setPen(QPen(theme.DIM, 4, Qt.PenStyle.SolidLine,
+                      Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        m, b = rect.center(), 9
+        weg = QPainterPath()
+        if self.rechts:
+            weg.moveTo(m.x() - b / 2, m.y() - b)
+            weg.lineTo(m.x() + b / 2, m.y())
+            weg.lineTo(m.x() - b / 2, m.y() + b)
+        else:
+            weg.moveTo(m.x() + b / 2, m.y() - b)
+            weg.lineTo(m.x() - b / 2, m.y())
+            weg.lineTo(m.x() + b / 2, m.y() + b)
+        p.drawPath(weg)
+        p.end()
+
+
+class FormatRow(QWidget):
+    """The band the template tiles live in, and the only thing that scrolls.
+
+    A container and not loose tiles, because a container clips: a tile
+    dragged past the edge has to disappear under the buttons rather than
+    over them. With eleven templates released the old row centred itself and
+    put the first tile at x = -348 and the last at 2048, four of them off
+    the screen and untappable.
+    """
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.offset = 0.0
+        self.content = 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+
+    def clamp(self) -> None:
+        kleinst = min(0.0, self.width() - self.content)
+        self.offset = max(kleinst, min(0.0, self.offset))
+
+    def pan(self, dx: float) -> None:
+        self.offset += dx
+        self.clamp()
+
+    def can_pan(self, rechts: bool) -> bool:
+        if self.content <= self.width():
+            return False
+        return self.offset < -0.5 if not rechts else self.offset > self.width() - self.content + 0.5
+
+
+class FormatZoom(QWidget):
+    """One template, large. What a 220 pixel sketch cannot answer.
+
+    Held down rather than tapped, so that looking closely never starts a
+    session by accident.
+    """
+
+    SHEET_W, SHEET_H = 1180, 787
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.sheet: QPixmap | None = None
+        self.dark = False
+        self.data: dict[str, Any] = {}
+        self.title = ""
+        self.hide()
+
+    def show_one(self, lay: dict[str, Any], name: str, blatt: QPixmap | None,
+                 dunkel: bool) -> None:
+        self.resize(self.parentWidget().size())
+        self.data, self.title, self.sheet, self.dark = lay, name, blatt, dunkel
+        self.raise_()
+        self.show()
+        self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        self.hide()
+        event.accept()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.fillRect(self.rect(), QColor(18, 15, 12, 236))
+        blatt = QRectF(0, 0, self.SHEET_W, self.SHEET_H)
+        blatt.moveCenter(QRectF(self.rect()).center() + QPointF(0, 10))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#EFEBE1"))
+        p.drawRoundedRect(blatt, 14, 14)
+        if self.sheet is not None and not self.sheet.isNull():
+            weg = QPainterPath()
+            weg.addRoundedRect(blatt, 14, 14)
+            p.save()
+            p.setClipPath(weg)
+            p.drawPixmap(blatt, self.sheet, QRectF(self.sheet.rect()))
+            p.restore()
+        p.setBrush(PLACE_DARK if self.dark else PLACE_LIGHT)
+        winkel = self.data.get("angles") or []
+        for i, f in enumerate(self.data.get("frames") or []):
+            kasten = QRectF(blatt.left() + f[0] * blatt.width(),
+                            blatt.top() + f[1] * blatt.height(),
+                            f[2] * blatt.width(), f[3] * blatt.height())
+            dreh = float(winkel[i]) if i < len(winkel) else 0.0
+            p.save()
+            if dreh:
+                p.translate(kasten.center())
+                p.rotate(-dreh)
+                kasten = QRectF(-kasten.width() / 2, -kasten.height() / 2,
+                                kasten.width(), kasten.height())
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(PLACE_DARK if self.dark else PLACE_LIGHT)
+            p.drawRoundedRect(kasten, 6, 6)
+            p.setPen(QColor("#3C372F"))
+            p.setFont(theme.font(min(84.0, kasten.height() * 0.46), bold=True))
+            p.drawText(kasten, int(Qt.AlignmentFlag.AlignCenter), str(i + 1))
+            p.restore()
+        p.setPen(QColor("#FAF3E4"))
+        p.setFont(theme.font(40, bold=True))
+        p.drawText(QRectF(0, blatt.top() - 76, self.width(), 54),
+                   int(Qt.AlignmentFlag.AlignCenter), self.title)
+        p.setPen(theme.with_alpha(QColor("#FAF3E4"), 0.45))
+        p.setFont(theme.font(22))
+        p.drawText(QRectF(0, blatt.bottom() + 18, self.width(), 32),
+                   int(Qt.AlignmentFlag.AlignCenter), "Tippen schließt die Ansicht")
         p.end()
 
 
@@ -560,6 +765,22 @@ class GuestScreen(QWidget):
         #: enabled format; with a single one enabled there is nothing to
         #: switch and the row stays away entirely.
         self.format_btns: list[Button] = []
+        #: The last tile in the row when not everything fits, and the grid
+        #: it opens. Built once: a guest holding a tile down must not wait
+        #: for widgets to be created.
+        self._format_data: tuple[list, dict] = ([], {})
+        self._row_for: tuple = ()
+        #: The band the tiles live in, and the two chevrons that say there
+        #: is more to either side. Built once: a guest pushing the row must
+        #: not wait for widgets to be made.
+        self.format_row = FormatRow(self)
+        self.row_left = RowArrow(self, rechts=False)
+        self.row_right = RowArrow(self, rechts=True)
+        self.row_left.clicked.connect(lambda: self._scroll_row(+1))
+        self.row_right.clicked.connect(lambda: self._scroll_row(-1))
+        self.row_left.hide()
+        self.row_right.hide()
+        self.format_zoom = FormatZoom(self)
         self.actions = [self.kicker, self.start_btn, self.redo_btn, self.keep_btn,
                         self.discard_btn, self.done_btn, self.back_btn,
                         self.print_yes, self.print_no, self.print_cancel]
@@ -698,6 +919,58 @@ class GuestScreen(QWidget):
         self._basis_key, self._basis_pix, self._basis_dunkel = schluessel, bild, dunkel
         return bild, dunkel
 
+    def _zoom_format(self, layout_id: str) -> None:
+        """Hold a tile down and that one template fills the screen."""
+        layouts, namen = self._format_data
+        lay = next((x for x in layouts if x["id"] == layout_id), None)
+        if lay is None:
+            return
+        self.format_zoom.show_one(lay, namen.get(layout_id, ""),
+                                  *self._sheet_thumb(lay.get("design") or ""))
+
+    def _scroll_row(self, richtung: int) -> None:
+        """One tile further along, for whoever would rather tap than push."""
+        self.format_row.pan(richtung * (FORMAT_W + FORMAT_GAP))
+        self._place_row()
+
+    def _drag_row(self, dx: float) -> None:
+        self.format_row.pan(dx)
+        self._place_row()
+
+    def _place_row(self) -> None:
+        """Put the tiles where the current offset says, and set the arrows."""
+        x = self.format_row.offset
+        unten = self.format_row.height()
+        gewaehlt = self.session.chosen_layout
+        for kachel in self.format_btns:
+            if kachel.isHidden():
+                continue
+            w = FORMAT_W + (FORMAT_GROW if kachel.layout_id == gewaehlt else 0)
+            h = FORMAT_H + (FORMAT_GROW if kachel.layout_id == gewaehlt else 0)
+            put(kachel, x, unten - h, w, h)
+            x += w + FORMAT_GAP
+        mitte = self.format_row.y() + self.format_row.height() - FORMAT_H / 2 - RowArrow.H / 2
+        links = self.format_row.can_pan(False)
+        rechts = self.format_row.can_pan(True)
+        # Inside the band and over the tiles, not beside it. Outside they
+        # reached under the gear on one end and the light controls on the
+        # other, which is the very thing the measured band was meant to
+        # prevent.
+        put(self.row_left, self.format_row.x() + 4, mitte, RowArrow.W, RowArrow.H)
+        put(self.row_right,
+            self.format_row.x() + self.format_row.width() - RowArrow.W - 4, mitte,
+            RowArrow.W, RowArrow.H)
+        self.row_left.setVisible(links)
+        self.row_right.setVisible(rechts)
+        if links:
+            self.row_left.raise_()
+        if rechts:
+            self.row_right.raise_()
+        if not self.format_zoom.isHidden():
+            # The row is raised on every refresh, ten times a second, and
+            # that put it back over the open large view a tick later.
+            self.format_zoom.raise_()
+
     def _sync_formats(self) -> None:
         """One chip per enabled format, centred in the top bar.
 
@@ -712,39 +985,76 @@ class GuestScreen(QWidget):
         viele = len({lay.get("design") for lay in layouts}) > 1
         namen = {lay["id"]: (lay["design_name"] if viele else lay["name"])
                  for lay in layouts}
+        self._format_data = (layouts, namen)
         gewaehlt = self.session.chosen_layout
         if gewaehlt not in {lay["id"] for lay in layouts}:
             gewaehlt = layouts[0]["id"] if layouts else None
             if gewaehlt:
                 self.session.choose_layout(gewaehlt)
         while len(self.format_btns) < len(layouts):
-            kachel = FormatTile(self)
+            kachel = FormatTile(self.format_row)
             kachel.clicked.connect(lambda _=False, k=kachel: self._pick_format(k.layout_id))
+            kachel.held.connect(self._zoom_format)
+            kachel.dragged.connect(self._drag_row)
             kachel.hide()
             self.format_btns.append(kachel)
         for kachel in self.format_btns[len(layouts):]:
             kachel.hide()
         if len(layouts) < 2:
+            self.format_row.hide()
+            self.row_left.hide()
+            self.row_right.hide()
             return
-        # Over the top edge of the live image on purpose. There is no free
-        # band between the bar and the picture, and a sketch of the sheet
-        # beats a strip of ceiling.
-        breiten = [FORMAT_W + (FORMAT_GROW if lay["id"] == gewaehlt else 0) for lay in layouts]
-        breite = sum(breiten) + (len(layouts) - 1) * FORMAT_GAP
-        x = (theme.STAGE_W - breite) / 2
-        unten = FORMAT_Y + FORMAT_H + FORMAT_GROW
-        for kachel, lay, w in zip(self.format_btns, layouts, breiten):
-            aktiv = lay["id"] == gewaehlt
-            h = FORMAT_H + (FORMAT_GROW if aktiv else 0)
+
+        # The band is measured and not assumed. The buttons on either side
+        # move with the safe margin, and a row that ran under the light
+        # controls put its last tile out of reach: the minus button caught
+        # the tap instead.
+        links = self.gear.geometry().right() + 18
+        rechts = self.light_down.geometry().left() - 18
+        hoehe = FORMAT_H + FORMAT_GROW
+        put(self.format_row, links, FORMAT_Y, max(240, rechts - links), hoehe)
+        self.format_row.show()
+        self.format_row.raise_()
+
+        for kachel, lay in zip(self.format_btns, layouts):
             kachel.set_layout(lay, namen[lay["id"]])
             kachel.set_sheet(*self._sheet_thumb(lay.get("design") or ""))
-            kachel.set_selected(aktiv)
-            # All of them stand on the same line, so the chosen one grows
-            # upwards instead of hanging below the others.
-            put(kachel, x, unten - h, w, h)
-            kachel.raise_()
+            kachel.set_selected(lay["id"] == gewaehlt)
             kachel.show()
-            x += w + FORMAT_GAP
+        breiten = [FORMAT_W + (FORMAT_GROW if lay["id"] == gewaehlt else 0) for lay in layouts]
+        self.format_row.content = sum(breiten) + (len(layouts) - 1) * FORMAT_GAP
+        if self.format_row.content <= self.format_row.width():
+            # Everything fits, so it sits in the middle rather than crowding
+            # the left edge.
+            self.format_row.offset = (self.format_row.width() - self.format_row.content) / 2
+        elif self._row_for != (len(layouts), gewaehlt):
+            # Only when the selection actually changed. Doing it on every
+            # refresh fought the guest: the screen redraws ten times a
+            # second, and each one dragged the row back to the chosen tile,
+            # so pushing it sideways did nothing at all.
+            self._keep_visible(layouts, breiten, gewaehlt)
+        self._row_for = (len(layouts), gewaehlt)
+        self.format_row.clamp()
+        self._place_row()
+
+    def _keep_visible(self, layouts, breiten, gewaehlt) -> None:
+        """Scroll so the chosen template is in the band, if it is not already.
+
+        A guest who picked the ninth has to keep seeing which one is theirs,
+        and the row remembers where it was pushed to between refreshes.
+        """
+        self.format_row.clamp()
+        i = next((n for n, lay in enumerate(layouts) if lay["id"] == gewaehlt), -1)
+        if i < 0:
+            return
+        start = sum(breiten[:i]) + i * FORMAT_GAP
+        ende = start + breiten[i]
+        sicht = -self.format_row.offset
+        if start < sicht:
+            self.format_row.offset = -start
+        elif ende > sicht + self.format_row.width():
+            self.format_row.offset = self.format_row.width() - ende
 
     def _pick_format(self, layout_id: str | None) -> None:
         if layout_id and self.session.choose_layout(layout_id):
