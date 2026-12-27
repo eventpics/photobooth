@@ -308,7 +308,8 @@ def compose(layout: Layout, shot_paths: list[Path],
             # Tilted, and deliberately a touch larger than the opening: the
             # overlay covers the overflow, and without it a rotated edge
             # leaves a sliver of background along the side of the picture.
-            gross = tile.resize((round(w * 1.04), round(h * 1.04)), Image.LANCZOS)
+            gross = tile.resize((round(tile.width * 1.04), round(tile.height * 1.04)),
+                                Image.LANCZOS)
             gedreht = gross.convert("RGBA").rotate(
                 frame.angle, resample=Image.BICUBIC, expand=True)
             canvas.paste(gedreht,

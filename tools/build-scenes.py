@@ -116,6 +116,58 @@ def rectangle(field: np.ndarray) -> dict[str, float]:
             "w": bw / w, "h": bh / h, "angle": float(-angle)}
 
 
+def fill_holes(mask: np.ndarray, share: float = 0.015) -> np.ndarray:
+    """Close the specks the colour test missed inside an opening.
+
+    The signal colour is not perfectly flat: shading and grain leave single
+    pixels and little islands that fail the test, and those stay opaque in
+    the overlay. Behind a photograph nobody saw them. Behind a mounting
+    board they showed as a rash of rose coloured freckles.
+
+    Only holes that do not touch the outside are filled, and only small
+    ones, so a leaf or a bauble lying across an opening is left alone: it
+    reaches the edge, or it is too big to be a speck.
+    """
+    frei = ~mask
+    aussen = np.zeros(mask.shape, bool)
+    h, w = mask.shape
+    stapel = [(y, x) for y in (0, h - 1) for x in range(w) if frei[y, x]]
+    stapel += [(y, x) for x in (0, w - 1) for y in range(h) if frei[y, x]]
+    for y, x in stapel:
+        aussen[y, x] = True
+    while stapel:
+        y, x = stapel.pop()
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            ny, nx = y + dy, x + dx
+            if 0 <= ny < h and 0 <= nx < w and frei[ny, nx] and not aussen[ny, nx]:
+                aussen[ny, nx] = True
+                stapel.append((ny, nx))
+
+    loecher = frei & ~aussen
+    gross = int(share * mask.size)
+    gesehen = np.zeros(mask.shape, bool)
+    raus = mask.copy()
+    ys, xs = np.nonzero(loecher)
+    for y0, x0 in zip(ys, xs):
+        if gesehen[y0, x0]:
+            continue
+        teil, stapel = [], [(y0, x0)]
+        gesehen[y0, x0] = True
+        while stapel:
+            y, x = stapel.pop()
+            teil.append((y, x))
+            for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                ny, nx = y + dy, x + dx
+                if (0 <= ny < h and 0 <= nx < w and loecher[ny, nx]
+                        and not gesehen[ny, nx]):
+                    gesehen[ny, nx] = True
+                    stapel.append((ny, nx))
+        if len(teil) <= gross:
+            for y, x in teil:
+                raus[y, x] = True
+    return raus
+
+
 def build(scene: dict) -> dict:
     path = ART / scene["art"]
     with Image.open(path) as raw:
@@ -134,6 +186,7 @@ def build(scene: dict) -> dict:
     alle = np.zeros(felder[0].shape, bool)
     for f in felder:
         alle |= f
+    alle = fill_holes(alle)
     loch = Image.fromarray((alle * 255).astype(np.uint8))
     loch = loch.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1.2))
     alpha = Image.eval(loch, lambda v: 255 - v)
