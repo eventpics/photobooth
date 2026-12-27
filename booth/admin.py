@@ -298,6 +298,12 @@ def _eventpics_info(config) -> dict[str, Any]:
     }
 
 
+def _scenes():
+    from .scenes import build_scenes  # noqa: PLC0415
+
+    return build_scenes()
+
+
 def _entries(booth_cfg: dict[str, Any]):
     """The guests' menu, however this box happens to store it."""
     from .choices import from_config, migrate  # noqa: PLC0415
@@ -350,6 +356,13 @@ def read_settings(config) -> dict[str, Any]:
         # gets a list even on a box whose config still holds only the two
         # old settings.
         "guest_choices": [c.to_dict() for c in _entries(booth_cfg)],
+        # Scenes stand beside the designs in the catalogue: both are a
+        # finished template, and the tap on either means the same thing.
+        "scenes": [{"id": s.id, "name": s.name, "shots": s.shots,
+                    "description": s.description, "colour": s.background_colour,
+                    "frames": [[f.x, f.y, f.w, f.h] for f in s.frames],
+                    "angles": [f.angle for f in s.frames]}
+                   for s in _scenes().values()],
         "active_layouts": list(booth_cfg.get("enabled_layouts") or []),
         "active_layout": (booth_cfg.get("enabled_layouts") or [None])[0],
         "backgrounds": [{"id": k, "name": v["name"],

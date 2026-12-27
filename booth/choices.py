@@ -34,6 +34,7 @@ from typing import Any
 
 from .layouts import build_layouts
 from .overlays import BACKGROUNDS
+from .scenes import build_scenes
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +107,8 @@ class Choice:
 
     def name(self) -> str:
         if self.scene:
-            return self.scene
+            szene = build_scenes().get(self.scene)
+            return szene.name if szene else self.scene
         entry = BACKGROUNDS.get(self.design) or {}
         return str(entry.get("name") or self.design)
 
@@ -147,8 +149,12 @@ def from_config(raw: Any, known: set[str] | None = None) -> list[Choice]:
             continue
         scene_id = str(entry.get("scene") or "").strip()
         if scene_id:
-            # The arrangement of a scene comes from the scene itself. Until
-            # scenes exist it is carried along and otherwise left alone.
+            # The arrangement of a scene comes from the scene itself, so no
+            # layout is stored. A scene that is gone is skipped like any
+            # other missing name: the box has to start regardless.
+            if scene_id not in build_scenes():
+                log.warning("Choice names an unknown scene %r, skipped", scene_id)
+                continue
             out.append(Choice(layout="", scene=scene_id,
                                caption=Caption.from_dict(entry.get("caption"))))
             continue

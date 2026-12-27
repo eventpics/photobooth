@@ -65,7 +65,10 @@ def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, ti
     from booth.overlays import build_background  # noqa: PLC0415
     from booth.samples import sample_paths  # noqa: PLC0415
 
-    gross = build_layouts(float(size_mm)).get(layout_id)
+    from booth.scenes import build_scenes, overlay_path  # noqa: PLC0415
+
+    szene = build_scenes().get(layout_id)
+    gross = szene or build_layouts(float(size_mm)).get(layout_id)
     if gross is None:
         return None
     breit = max(300, int(width))
@@ -76,13 +79,14 @@ def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, ti
         return None
     out_dir = capture_dir / "layouts"
     hintergrund = None
-    if not layout.full_bleed:
+    if szene is None and not layout.full_bleed:
         # The file name carries the size: the print sized background lives
         # next to it, and one would otherwise keep overwriting the other.
         hintergrund = build_background(layout.canvas, background,
                                        out_dir / f"bg-{background}-{breit}.png")
-    return compose(layout, shots[:layout.shots], background_path=hintergrund, title=title,
-                   subtitle=subtitle, caption_font=font, caption_colour=colour,
+    return compose(layout, shots[:layout.shots], background_path=hintergrund,
+                   overlay_path=overlay_path(layout_id) if szene else None,
+                   title=title, subtitle=subtitle, caption_font=font, caption_colour=colour,
                    caption_size_mm=float(size_mm),
                    output_path=out_dir / f"{layout_id}-vorschau.jpg")
 

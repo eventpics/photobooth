@@ -1,0 +1,40 @@
+{
+  "id": "polaroid-table",
+  "name": "Sofortbilder",
+  "shots": 4,
+  "group": "Motive",
+  "description": "Vier Sofortbilder auf dem Tisch",
+  "colour": "#6B5844",
+  "overlay": "polaroid-table.webp",
+  "frames": [
+    {
+      "cx": 0.51873,
+      "cy": 0.2761,
+      "w": 0.31111,
+      "h": 0.32708,
+      "angle": -18.25048
+    },
+    {
+      "cx": 0.26091,
+      "cy": 0.45754,
+      "w": 0.21875,
+      "h": 0.48542,
+      "angle": -5.27199
+    },
+    {
+      "cx": 0.8002,
+      "cy": 0.48096,
+      "w": 0.19792,
+      "h": 0.44167,
+      "angle": -27.49794
+    },
+    {
+      "cx": 0.51139,
+      "cy": 0.71079,
+      "w": 0.29653,
+      "h": 0.28854,
+      "angle": 6.86929
+    }
+  ],
+  "text_area": null
+}

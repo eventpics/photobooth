@@ -556,6 +556,7 @@ class SettingsScreen(QWidget):
 
         lay = self._layout_of(self.shown_layout)
         self.choice_tiles = []
+        self.scene_tiles = self._scene_tiles()
         if lay.get("full_bleed"):
             # The picture covers the whole sheet, so there is no sheet left
             # to design. Offering two dozen backgrounds here was nonsense:
@@ -563,18 +564,26 @@ class SettingsScreen(QWidget):
             self._fill_single()
             return
         gruppen: dict[str, list[ChoiceTile]] = {}
+        self.choice_tiles.extend(self.scene_tiles)
         for bg in self.data["backgrounds"]:
             tile = ChoiceTile(bg, lay)
             fertig = self.swatch_cache.get(bg["id"])
             if fertig is not None:
                 tile.set_pixmap(fertig)
-            tile.clicked.connect(lambda _=False, d=bg["id"]: self._tap_choice(d))
+            tile.clicked.connect(lambda _=False, k=tile: self._tap_tile(k))
             self.choice_tiles.append(tile)
             gruppen.setdefault(str(bg.get("group") or "Schlicht"), []).append(tile)
         inhalt = QWidget()
         spalte = QVBoxLayout(inhalt)
         spalte.setContentsMargins(0, 0, 10, 0)
         spalte.setSpacing(6)
+        # The scenes first. They are the ones where the picture sits inside
+        # the artwork instead of on top of it, and that is what somebody
+        # looking for something special is looking for.
+        if self.scene_tiles:
+            spalte.addSpacing(8)
+            spalte.addWidget(label("MOTIVE, DAS BILD LIEGT IM BILD", "h3"))
+            spalte.addWidget(grid(self.scene_tiles, 4, 10, 10))
         for name in (self.data.get("background_groups") or list(gruppen)):
             kacheln = gruppen.get(name)
             if not kacheln:
@@ -592,8 +601,8 @@ class SettingsScreen(QWidget):
         """A borderless sheet is one template, not a catalogue of them."""
         lay = self._layout_of(self.shown_layout)
         kachel = ChoiceTile({"id": "", "name": "Randlos", "base": "#E9E4DA"}, lay)
-        kachel.clicked.connect(lambda _=False: self._tap_choice(""))
-        self.choice_tiles = [kachel]
+        kachel.clicked.connect(lambda _=False, k=kachel: self._tap_tile(k))
+        self.choice_tiles = [kachel] + self.scene_tiles
         inhalt = QWidget()
         spalte = QVBoxLayout(inhalt)
         spalte.setContentsMargins(0, 0, 10, 0)
@@ -603,25 +612,58 @@ class SettingsScreen(QWidget):
                                "Hintergrund zu wählen, weil keiner zu sehen wäre, und "
                                "auch keinen Text.", "help", wrap=True))
         spalte.addWidget(grid([kachel], 4, 10, 10))
+        if self.scene_tiles:
+            spalte.addSpacing(10)
+            spalte.addWidget(label("MOTIVE, DAS BILD LIEGT IM BILD", "h3"))
+            spalte.addWidget(grid(self.scene_tiles, 4, 10, 10))
         spalte.addStretch(1)
         self.catalogue.setWidget(inhalt)
         self.catalogue.verticalScrollBar().setValue(0)
         self._sync_tiles()
 
     def _sync_tiles(self) -> None:
-        frei = {(str(e.get("design", "")), str(e.get("layout", ""))) for e in self.entries}
+        frei = {("scene", str(e["scene"])) if e.get("scene")
+                else (str(e.get("design", "")), str(e.get("layout", "")))
+                for e in self.entries}
         for tile in self.choice_tiles:
             tile.set_released(tile.key in frei)
             tile.set_shown(tile.key == self.shown_key)
         if hasattr(self, "sheet_name"):
             self._show_choice()
 
-    def _tap_choice(self, design_id: str) -> None:
+    def _scene_tiles(self) -> list[ChoiceTile]:
+        """The scenes that take as many pictures as the chosen count.
+
+        A scene is a whole template: artwork, arrangement and the tilt of
+        every opening in one. There is no design to pair it with, so it
+        appears as one tile and not as a row of variants.
+        """
+        from booth.scenes import thumbnail  # noqa: PLC0415
+
+        raus = []
+        for szene in self.data.get("scenes") or []:
+            if int(szene.get("shots", 0)) != self.shown_count:
+                continue
+            kachel = ChoiceTile({"id": "", "name": szene["name"],
+                                 "base": szene.get("colour", "#FFFFFF")},
+                                szene, scene=szene["id"])
+            pfad = thumbnail(szene["id"])
+            if pfad is not None and Path(pfad).exists():
+                kachel.set_pixmap(QPixmap(str(pfad)))
+            kachel.clicked.connect(lambda _=False, k=kachel: self._tap_tile(k))
+            raus.append(kachel)
+        return raus
+
+    def _tap_tile(self, tile: ChoiceTile) -> None:
         """One tap: release this template, and show it. Again: take it back."""
-        schluessel = (design_id, self.shown_layout)
-        self.shown_key = schluessel
-        drin = [e for e in self.entries
-                if (str(e.get("design", "")), str(e.get("layout", ""))) == schluessel]
+        self.shown_key = tile.key
+        if tile.scene:
+            neu = {"scene": tile.scene}
+            drin = [e for e in self.entries if str(e.get("scene", "")) == tile.scene]
+        else:
+            neu = {"design": tile.key[0], "layout": tile.key[1]}
+            drin = [e for e in self.entries
+                    if (str(e.get("design", "")), str(e.get("layout", ""))) == tile.key]
         if drin:
             if len(self.entries) == 1:
                 self.header.flash("Eine Vorlage muss den Gästen bleiben", bad=True)
@@ -629,7 +671,7 @@ class SettingsScreen(QWidget):
                 self.entries = [e for e in self.entries if e not in drin]
                 self._save({"guest_choices": self.entries})
         else:
-            self.entries.append({"design": design_id, "layout": self.shown_layout})
+            self.entries.append(neu)
             self._save({"guest_choices": self.entries})
         self._sync_tiles()
         self._show_choice()
@@ -680,9 +722,10 @@ class SettingsScreen(QWidget):
 
     def _release_shown(self) -> None:
         """The button over the sheet: release exactly what is on display."""
-        frei = {(str(e.get("design", "")), str(e.get("layout", ""))) for e in self.entries}
-        if self.shown_key not in frei:
-            self._tap_choice(self.shown_key[0])
+        for tile in self.choice_tiles:
+            if tile.key == self.shown_key and not tile.released:
+                self._tap_tile(tile)
+                return
 
     def _design_name(self, design_id: str) -> str:
         for bg in self.data["backgrounds"]:
@@ -693,6 +736,22 @@ class SettingsScreen(QWidget):
     def _show_choice(self) -> None:
         """Bring the head over the sheet in line with the template on show."""
         design_id, layout_id = self.shown_key
+        if design_id == "scene":
+            szene = next((s for s in (self.data.get("scenes") or [])
+                          if s["id"] == layout_id), {})
+            self.sheet_name.setText(str(szene.get("name") or layout_id))
+            anzahl = int(szene.get("shots", 1))
+            self.sheet_shots.setText(f"{anzahl} Bild" if anzahl == 1 else f"{anzahl} Bilder")
+            frei = {str(e.get("scene", "")) for e in self.entries}
+            offen = layout_id in frei
+            self.sheet_state.setText(
+                f"Freigegeben, {len(self.entries)} Vorlagen zur Wahl" if offen
+                else "Für die Gäste nicht freigegeben")
+            self.sheet_release.setVisible(not offen)
+            if hasattr(self, "caption_note"):
+                self.caption_note.setText("Dieses Motiv trägt keinen Text.")
+                self.caption_note.setVisible(True)
+            return
         lay = self._layout_of(layout_id)
         shots = int(lay.get("shots", 1))
         self.sheet_name.setText(self._design_name(design_id))

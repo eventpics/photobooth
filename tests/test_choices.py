@@ -10,7 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from booth.choices import Caption, Choice, from_config, migrate, resolve  # noqa: E402
+from booth.choices import (Caption, Choice, from_config as resolve_from,
+                           migrate, resolve)  # noqa: E402
 from booth.layouts import build_layouts  # noqa: E402
 from booth.session import BoothSettings  # noqa: E402
 
@@ -51,7 +52,7 @@ def main() -> None:
     neu = BoothSettings()
     neu.guest_choices = [
         {"scene": "tv-retro"},
-        {"scene": "polaroid-christmas"},
+        {"scene": "polaroid-table"},
         {"design": "christmas-fir", "layout": "grid4"},
         {"design": "creme", "layout": "grid4"},
         {"design": "botanical-soft", "layout": "grid4"},
@@ -62,6 +63,11 @@ def main() -> None:
     pruefe(sum(1 for c in liste if c.layout == "grid4") == 3,
            "drei Viererserien mit drei verschiedenen Hintergründen")
     pruefe(len({c.id for c in liste}) == 5, "alle fünf haben eine eigene Kennung")
+
+    # 3b. A scene that is not installed must not take the box down
+    fehlend = resolve_from([{"scene": "gibtsnicht"},
+                            {"design": "creme", "layout": "grid4"}], bekannt)
+    pruefe(len(fehlend) == 1, "ein fehlendes Motiv wird übersprungen")
 
     # 4. guest_choices wins over the old settings
     neu.enabled_layouts = ["single"]
@@ -82,7 +88,7 @@ def main() -> None:
            "eigene Schrift und Größe stechen, die Farbe wird weiter geerbt")
 
     # 5b. The same design twice, styled differently, stays two entries
-    zwei = from_config([{"design": "creme", "layout": "grid4"},
+    zwei = resolve_from([{"design": "creme", "layout": "grid4"},
                         {"design": "creme", "layout": "grid4",
                          "caption": {"font": "script"}}], bekannt)
     pruefe(len(zwei) == 2, "dasselbe Design zweimal, verschieden beschriftet")
@@ -91,13 +97,13 @@ def main() -> None:
            "ohne eigene Beschriftung bleibt die Kennung lesbar")
 
     # 6. It survives a round trip through the config
-    zurueck = from_config([eigen.to_dict()], bekannt)[0]
+    zurueck = resolve_from([eigen.to_dict()], bekannt)[0]
     pruefe(zurueck == eigen, "ein Eintrag übersteht Speichern und Lesen unverändert")
     pruefe("caption" not in schlicht.to_dict(),
            "ein Eintrag ohne eigene Angaben schreibt keinen leeren Block")
 
     # 7. Rubbish in the file must not stop the box
-    kaputt = from_config([{"design": "creme", "layout": "gibtsnicht"},
+    kaputt = resolve_from([{"design": "creme", "layout": "gibtsnicht"},
                           {"design": "gibtsauchnicht", "layout": "grid4"},
                           "kein Objekt",
                           {"design": "creme", "layout": "grid4"}], bekannt)

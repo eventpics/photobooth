@@ -1,0 +1,33 @@
+{
+  "id": "frames-ribbon",
+  "name": "Rahmen am Band",
+  "shots": 3,
+  "group": "Motive",
+  "description": "Drei Rahmen hängen an einem Band",
+  "colour": "#E8E2D4",
+  "overlay": "frames-ribbon.webp",
+  "frames": [
+    {
+      "cx": 0.22341,
+      "cy": 0.48266,
+      "w": 0.21597,
+      "h": 0.44688,
+      "angle": -8.06393
+    },
+    {
+      "cx": 0.5126,
+      "cy": 0.57117,
+      "w": 0.19375,
+      "h": 0.41354,
+      "angle": 0.43179
+    },
+    {
+      "cx": 0.79857,
+      "cy": 0.51028,
+      "w": 0.20764,
+      "h": 0.43438,
+      "angle": 4.55067
+    }
+  ],
+  "text_area": null
+}

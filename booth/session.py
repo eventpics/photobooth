@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from .choices import Choice, resolve as resolve_choices
 from .layouts import build_layouts, compose
+from .scenes import build_scenes, overlay_path
 from .overlays import build_background
 
 log = logging.getLogger(__name__)
@@ -170,10 +171,14 @@ class BoothSession:
         out: list[dict[str, Any]] = []
         for choice in self.available_choices():
             font, colour, size_mm = choice.style(settings)
-            layout = build_layouts(size_mm).get(choice.layout)
+            # A scene brings its own arrangement, so the caption size does
+            # not reshape it: its openings are where the artist drew them.
+            layout = (build_scenes().get(choice.scene) if choice.is_scene
+                      else build_layouts(size_mm).get(choice.layout))
             if layout is None:
                 continue
-            out.append({**layout.to_dict(), "id": choice.id, "layout": choice.layout,
+            out.append({**layout.to_dict(), "id": choice.id,
+                        "layout": choice.scene or choice.layout,
                         "design": choice.design, "scene": choice.scene,
                         "design_name": choice.name(), "caption_font": font,
                         "caption_colour": colour, "caption_size_mm": size_mm})
@@ -184,7 +189,7 @@ class BoothSession:
         """Remember the entry and the arrangement it means for this run."""
         self.choice_id = choice_id
         if choice is not None:
-            self.layout_id = choice.layout
+            self.layout_id = choice.scene or choice.layout
             size_mm = choice.style(self.settings)[2]
         else:
             # Should not happen - start() has already checked the entry is
@@ -193,7 +198,8 @@ class BoothSession:
             passend = [lay for lay in layouts if lay["id"] == choice_id] or layouts
             self.layout_id = passend[0].get("layout") if passend else None
             size_mm = float(self.settings.caption_size_mm)
-        arrangement = build_layouts(size_mm).get(self.layout_id or "")
+        arrangement = (build_scenes().get(self.layout_id or "")
+                       or build_layouts(size_mm).get(self.layout_id or ""))
         self.shots = arrangement.shots if arrangement else 1
 
     def choice_for(self, choice_id: str | None) -> Choice | None:
@@ -884,15 +890,17 @@ class BoothSession:
         else:
             font, colour = settings.caption_font, settings.caption_colour
             size_mm, design = float(settings.caption_size_mm), settings.background_style
-        layout = build_layouts(size_mm)[self.layout_id]
+        szene = build_scenes().get(self.layout_id or "")
+        layout = szene or build_layouts(size_mm)[self.layout_id]
         background = None
-        if not layout.full_bleed and design:
+        if szene is None and not layout.full_bleed and design:
             background = build_background(
                 layout.canvas, design, self.result_dir / f"bg-{design}.png")
         stamp = time.strftime("%Y%m%d-%H%M%S")
         return compose(
             layout, self.shot_paths,
             background_path=background,
+            overlay_path=overlay_path(self.layout_id or "") if szene else None,
             title=settings.event_title, subtitle=settings.event_subtitle,
             caption_font=font, caption_colour=colour, caption_size_mm=size_mm,
             output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")

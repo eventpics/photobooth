@@ -333,11 +333,30 @@ class FormatTile(QAbstractButton):
         # already painted, which here is the motif itself.
         p.save()
         p.setOpacity(1.0)
-        p.setBrush(PLACE_DARK if self.sheet_dark else PLACE_LIGHT)
-        for f in self.layout_data.get("frames") or []:
-            p.drawRoundedRect(QRectF(blatt.left() + f[0] * blatt.width(),
-                                     blatt.top() + f[1] * blatt.height(),
-                                     f[2] * blatt.width(), f[3] * blatt.height()), 2, 2)
+        fuellung = PLACE_DARK if self.sheet_dark else PLACE_LIGHT
+        winkel = self.layout_data.get("angles") or []
+        for i, f in enumerate(self.layout_data.get("frames") or []):
+            kasten = QRectF(blatt.left() + f[0] * blatt.width(),
+                            blatt.top() + f[1] * blatt.height(),
+                            f[2] * blatt.width(), f[3] * blatt.height())
+            dreh = float(winkel[i]) if i < len(winkel) else 0.0
+            p.save()
+            if dreh:
+                p.translate(kasten.center())
+                p.rotate(-dreh)
+                kasten = QRectF(-kasten.width() / 2, -kasten.height() / 2,
+                                kasten.width(), kasten.height())
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(fuellung)
+            p.drawRoundedRect(kasten, 2, 2)
+            # Numbered, because a guest standing in front of a four picture
+            # sheet wants to know which box the next shot goes into, and a
+            # row of identical grey rectangles does not say.
+            if min(kasten.width(), kasten.height()) >= 16:
+                p.setPen(QColor("#3C372F"))
+                p.setFont(theme.font(min(15.0, kasten.height() * 0.5), bold=True))
+                p.drawText(kasten, int(Qt.AlignmentFlag.AlignCenter), str(i + 1))
+            p.restore()
         p.restore()
         p.setPen(Qt.PenStyle.NoPen)
         bereich = self.layout_data.get("text_area")

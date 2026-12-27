@@ -11,7 +11,8 @@ import math
 from typing import Any, Callable
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QMouseEvent, QPainter, QPen, QPixmap
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QMouseEvent, QPainter,
+                           QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QScrollArea, QScroller, QScrollerProperties,
                                QSizePolicy, QVBoxLayout, QWidget)
@@ -851,7 +852,7 @@ class SwatchTile(QAbstractButton):
 
 
 class ChoiceTile(QAbstractButton):
-    """One finished template: this design in this arrangement.
+    """One finished template: this design in this arrangement, or one scene.
 
     The editor used to have two gestures on one tile, a tap to design it and
     a tick to release it, and nobody could tell them apart. Here there is
@@ -863,10 +864,14 @@ class ChoiceTile(QAbstractButton):
     W, H = 185, 152
     NAME_H = 26
 
-    def __init__(self, design: dict[str, Any], layout: dict[str, Any]) -> None:
+    def __init__(self, design: dict[str, Any], layout: dict[str, Any],
+                 scene: str = "") -> None:
         super().__init__()
         self.design = design
         self.layout_data = layout
+        #: Set when this tile is a scene. A scene is a whole template on its
+        #: own, so it has no design to pair with.
+        self.scene = scene
         self.released = False
         self.shown = False
         self.pixmap: QPixmap | None = None
@@ -875,6 +880,8 @@ class ChoiceTile(QAbstractButton):
 
     @property
     def key(self) -> tuple[str, str]:
+        if self.scene:
+            return "scene", self.scene
         return str(self.design.get("id", "")), str(self.layout_data.get("id", ""))
 
     def set_released(self, on: bool) -> None:
@@ -891,9 +898,8 @@ class ChoiceTile(QAbstractButton):
         self.pixmap = pixmap
         self.update()
 
+    # -- painting ----------------------------------------------------------
     def paintEvent(self, _event) -> None:  # noqa: N802
-        from PySide6.QtGui import QPainterPath  # noqa: PLC0415
-
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
@@ -901,7 +907,7 @@ class ChoiceTile(QAbstractButton):
         p.setPen(QPen(ACCENT if self.released else LINE, 3 if self.released else 2))
         p.setBrush(theme.PRESSED if self.isDown() else CARD)
         p.drawRoundedRect(rect, 11, 11)
-        # A second, thin ring for the one in the preview. It can be a
+        # A second, dashed ring for the one in the preview. It can be a
         # template that is not released: looking is not releasing.
         if self.shown and not self.released:
             p.setPen(QPen(theme.with_alpha(theme.BONE, 0.45), 2, Qt.PenStyle.DashLine))
@@ -917,55 +923,101 @@ class ChoiceTile(QAbstractButton):
         p.setPen(QPen(LINE, 1))
         p.setBrush(QColor(self.design.get("base", "#FFFFFF")))
         p.drawRoundedRect(blatt, 4, 4)
-        dunkel = False
-        if self.pixmap is not None and not self.pixmap.isNull():
-            weg = QPainterPath()
-            weg.addRoundedRect(blatt, 4, 4)
-            p.save()
-            p.setClipPath(weg)
-            p.drawPixmap(blatt, self.pixmap, QRectF(self.pixmap.rect()))
-            p.restore()
+
+        weg = QPainterPath()
+        weg.addRoundedRect(blatt, 4, 4)
+        p.save()
+        p.setClipPath(weg)
+        dunkel = self._dark()
+        if self.scene:
+            # A scene has holes in it and the pictures go behind, so the tile
+            # stacks them the same way round. Over the top, the placeholders
+            # would cover the very thing that makes a scene a scene: what the
+            # artist drew in front of an opening.
+            self._openings(p, blatt, dunkel)
+            self._artwork(p, blatt)
+        else:
+            self._artwork(p, blatt)
+            self._openings(p, blatt, dunkel)
+            self._caption_lines(p, blatt, dunkel)
+        p.restore()
+
+        self._tick(p, rect)
+        self._name(p, rect, blatt)
+        p.end()
+
+    def _dark(self) -> bool:
+        if self.pixmap is not None and not self.pixmap.isNull() and not self.scene:
             punkt = self.pixmap.toImage().scaled(
                 1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
                 Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
-            dunkel = (punkt.red() * 299 + punkt.green() * 587
-                      + punkt.blue() * 114) / 1000 < 140
         else:
-            grund = QColor(self.design.get("base", "#FFFFFF"))
-            dunkel = (grund.red() * 299 + grund.green() * 587
-                      + grund.blue() * 114) / 1000 < 140
-        # Where the pictures go. This is the whole point of the tile: it is
-        # what tells a four-picture strip from a single sheet.
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#D7D1C6") if dunkel else QColor("#9A9183"))
-        for f in self.layout_data.get("frames") or []:
-            p.drawRoundedRect(QRectF(blatt.left() + f[0] * blatt.width(),
-                                     blatt.top() + f[1] * blatt.height(),
-                                     f[2] * blatt.width(), f[3] * blatt.height()), 2, 2)
-        bereich = self.layout_data.get("text_area")
-        if bereich:
-            feld = QRectF(blatt.left() + bereich[0] * blatt.width(),
-                          blatt.top() + bereich[1] * blatt.height(),
-                          bereich[2] * blatt.width(), bereich[3] * blatt.height())
-            p.setBrush(QColor(255, 255, 255, 90) if dunkel else QColor(0, 0, 0, 60))
-            for i, anteil in enumerate((0.56, 0.34)):
-                breit = feld.width() * anteil
-                p.drawRoundedRect(QRectF(feld.center().x() - breit / 2,
-                                         feld.center().y() - 2.5 + i * 4.5, breit, 1.8), 1, 1)
-        # The tick, so "released" survives a glance that misses the ring.
-        if self.released:
-            haken = QRectF(rect.right() - 27, rect.top() + 7, 20, 20)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(ACCENT)
-            p.drawEllipse(haken)
-            p.setPen(QPen(QColor("#FFFFFF"), 2.4, Qt.PenStyle.SolidLine,
-                          Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            weg = QPainterPath()
-            weg.moveTo(haken.left() + 5.2, haken.center().y())
-            weg.lineTo(haken.center().x() - 0.8, haken.bottom() - 6.0)
-            weg.lineTo(haken.right() - 4.6, haken.top() + 6.4)
-            p.drawPath(weg)
+            punkt = QColor(self.design.get("base", "#FFFFFF"))
+        return (punkt.red() * 299 + punkt.green() * 587
+                + punkt.blue() * 114) / 1000 < 140
 
+    def _artwork(self, p: QPainter, blatt: QRectF) -> None:
+        if self.pixmap is not None and not self.pixmap.isNull():
+            p.drawPixmap(blatt, self.pixmap, QRectF(self.pixmap.rect()))
+
+    def _openings(self, p: QPainter, blatt: QRectF, dunkel: bool) -> None:
+        """Where the pictures go, numbered and tilted as they will be."""
+        fuellung = QColor("#D7D1C6") if dunkel else QColor("#9A9183")
+        winkel = self.layout_data.get("angles") or []
+        for i, f in enumerate(self.layout_data.get("frames") or []):
+            kasten = QRectF(blatt.left() + f[0] * blatt.width(),
+                            blatt.top() + f[1] * blatt.height(),
+                            f[2] * blatt.width(), f[3] * blatt.height())
+            dreh = float(winkel[i]) if i < len(winkel) else 0.0
+            p.save()
+            if dreh:
+                # A scene tilts its openings, and a tile that showed them
+                # square would promise a sheet the printer never makes.
+                p.translate(kasten.center())
+                p.rotate(-dreh)
+                kasten = QRectF(-kasten.width() / 2, -kasten.height() / 2,
+                                kasten.width(), kasten.height())
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(fuellung)
+            p.drawRoundedRect(kasten, 2, 2)
+            # Numbered, so it is visible in which order the shots land.
+            if min(kasten.width(), kasten.height()) >= 15:
+                p.setPen(QColor("#2A2724") if dunkel else QColor("#4A443B"))
+                p.setFont(theme.font(min(13.0, kasten.height() * 0.46), bold=True))
+                p.drawText(kasten, int(Qt.AlignmentFlag.AlignCenter), str(i + 1))
+            p.restore()
+
+    def _caption_lines(self, p: QPainter, blatt: QRectF, dunkel: bool) -> None:
+        bereich = self.layout_data.get("text_area")
+        if not bereich:
+            return
+        feld = QRectF(blatt.left() + bereich[0] * blatt.width(),
+                      blatt.top() + bereich[1] * blatt.height(),
+                      bereich[2] * blatt.width(), bereich[3] * blatt.height())
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, 90) if dunkel else QColor(0, 0, 0, 60))
+        for i, anteil in enumerate((0.56, 0.34)):
+            breit = feld.width() * anteil
+            p.drawRoundedRect(QRectF(feld.center().x() - breit / 2,
+                                     feld.center().y() - 2.5 + i * 4.5, breit, 1.8), 1, 1)
+
+    def _tick(self, p: QPainter, rect: QRectF) -> None:
+        """So that "released" survives a glance that misses the ring."""
+        if not self.released:
+            return
+        haken = QRectF(rect.right() - 27, rect.top() + 7, 20, 20)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(ACCENT)
+        p.drawEllipse(haken)
+        p.setPen(QPen(QColor("#FFFFFF"), 2.4, Qt.PenStyle.SolidLine,
+                      Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        weg = QPainterPath()
+        weg.moveTo(haken.left() + 5.2, haken.center().y())
+        weg.lineTo(haken.center().x() - 0.8, haken.bottom() - 6.0)
+        weg.lineTo(haken.right() - 4.6, haken.top() + 6.4)
+        p.drawPath(weg)
+
+    def _name(self, p: QPainter, rect: QRectF, blatt: QRectF) -> None:
         p.setPen(theme.BONE if self.released else MUTED)
         schrift = theme.font(13, bold=self.released)
         p.setFont(schrift)
@@ -974,7 +1026,6 @@ class ChoiceTile(QAbstractButton):
         p.drawText(QRectF(rect.left(), blatt.bottom() + 2, rect.width(),
                           rect.bottom() - blatt.bottom() - 3),
                    int(Qt.AlignmentFlag.AlignCenter), text)
-        p.end()
 
 
 class ColourDot(QAbstractButton):

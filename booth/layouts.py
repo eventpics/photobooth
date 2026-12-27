@@ -47,6 +47,11 @@ class Frame:
     y: float
     w: float
     h: float
+    #: Degrees anticlockwise. Zero for everything that sits square on the
+    #: sheet, which is every arrangement; only a scene tilts a picture,
+    #: because a table of instant photos where all four lie perfectly
+    #: straight does not look like a table of instant photos.
+    angle: float = 0.0
 
     def px(self, canvas: tuple[int, int]) -> tuple[int, int, int, int]:
         return (round(self.x * canvas[0]), round(self.y * canvas[1]),
@@ -69,6 +74,10 @@ class Layout:
     #: A strip-style layout could be printed twice per sheet. Kept at one here;
     #: duplication belongs to printing, never to the stored picture.
     print_copies_across: int = 1
+    #: Artwork laid over the photographs rather than under them, so that
+    #: whatever the artist drew in front of an opening stays in front. The
+    #: file name of a scene's overlay, empty for everything else.
+    overlay: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -76,6 +85,8 @@ class Layout:
             "canvas": list(self.canvas), "full_bleed": self.full_bleed,
             "has_text": self.text_area is not None,
             "frames": [[f.x, f.y, f.w, f.h] for f in self.frames],
+            "angles": [f.angle for f in self.frames],
+            "overlay": self.overlay,
             "text_area": ([self.text_area.x, self.text_area.y,
                            self.text_area.w, self.text_area.h] if self.text_area else None),
             "print_copies_across": self.print_copies_across,
@@ -293,6 +304,17 @@ def compose(layout: Layout, shot_paths: list[Path],
     for frame, path in zip(layout.frames, shot_paths):
         x, y, w, h = frame.px(canvas_size)
         tile = _load_fitted(Path(path), w, h)
+        if frame.angle:
+            # Tilted, and deliberately a touch larger than the opening: the
+            # overlay covers the overflow, and without it a rotated edge
+            # leaves a sliver of background along the side of the picture.
+            gross = tile.resize((round(w * 1.04), round(h * 1.04)), Image.LANCZOS)
+            gedreht = gross.convert("RGBA").rotate(
+                frame.angle, resample=Image.BICUBIC, expand=True)
+            canvas.paste(gedreht,
+                         (x + w // 2 - gedreht.width // 2,
+                          y + h // 2 - gedreht.height // 2), gedreht)
+            continue
         # A picture sitting on a background gets rounded corners; a full
         # bleed print has no background to round against.
         canvas.paste(tile, (x, y), None if layout.full_bleed else _rounded_mask((w, h)))

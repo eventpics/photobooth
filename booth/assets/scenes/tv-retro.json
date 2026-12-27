@@ -1,0 +1,19 @@
+{
+  "id": "tv-retro",
+  "name": "Fernseher",
+  "shots": 1,
+  "group": "Motive",
+  "description": "Das Bild läuft auf einem alten Fernseher",
+  "colour": "#2A2622",
+  "overlay": "tv-retro.webp",
+  "frames": [
+    {
+      "cx": 0.45567,
+      "cy": 0.50732,
+      "w": 0.42153,
+      "h": 0.50313,
+      "angle": 0.04028
+    }
+  ],
+  "text_area": null
+}
