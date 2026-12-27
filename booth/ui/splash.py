@@ -113,7 +113,9 @@ class SplashScreen(QWidget):
             oben += self.icon.height() + 54
 
         p.setPen(MARK)
-        p.setFont(theme.font(64, weight=QFont.Weight.DemiBold))
+        # The wordmark is Inter Bold, here as everywhere the name appears.
+        p.setFont(theme.font(64, weight=QFont.Weight.Bold,
+                             families=theme.DISPLAY))
         p.drawText(QRectF(0, oben, theme.STAGE_W, 86),
                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
                    "EventPics Fotobox")

@@ -8,11 +8,16 @@ schemes, and apply() below for everything that is computed from them.
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
 from PySide6.QtCore import QByteArray, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
 from booth import palette
+
+log = logging.getLogger(__name__)
 
 #: The interface is built for exactly this surface and scaled as a whole.
 #: Nothing inside it takes its size from the actual screen.
@@ -203,6 +208,37 @@ def apply(config=None) -> dict[str, str]:
 #: It is a humanist face with open, rounded letters. DejaVu Sans looks like
 #: what it is, the default of a Linux system, and this is a booth at a party.
 _SANS = ["Nunito Sans", "DejaVu Sans", "Verdana", "Helvetica Neue", "Arial"]
+
+#: The wordmark, and anything else set large and bold. Inter, as on
+#: event.pics: the name "EventPics" is written in Inter Bold wherever it
+#: appears, and the box is not allowed its own version of it.
+#:
+#: Two optical sizes, which is what the family is drawn for. Inter at 28pt
+#: is cut for headings, with tighter spacing and narrower gaps, and at
+#: 18pt for reading. Google ships them as separate families, so the name
+#: carries the size: there is no plain "Inter" to ask for.
+DISPLAY = ["Inter 28pt", "Inter 18pt", "Nunito Sans", "DejaVu Sans"]
+TEXT = ["Inter 18pt", "Nunito Sans", "DejaVu Sans"]
+
+#: Where the files lie. Installed nowhere on the box: a font the booth
+#: needs travels with the booth, or the first Pi without the package falls
+#: back to something else and nobody notices until the print.
+FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+
+
+def load_fonts() -> list[str]:
+    """Hand the bundled faces to Qt. Call once, after the application."""
+    from PySide6.QtGui import QFontDatabase  # noqa: PLC0415
+
+    familien: list[str] = []
+    for pfad in sorted(FONT_DIR.glob("*.ttf")):
+        kennung = QFontDatabase.addApplicationFont(str(pfad))
+        if kennung < 0:
+            log.warning("Schrift nicht lesbar: %s", pfad.name)
+            continue
+        familien += QFontDatabase.applicationFontFamilies(kennung)
+    log.info("Schriften geladen: %s", familien)
+    return familien
 _MONO = ["DejaVu Sans Mono", "Menlo", "Courier New"]
 
 

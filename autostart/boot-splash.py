@@ -51,12 +51,17 @@ MARK_DIM = (107, 107, 107)          # theme's #6B6B6B
 BAR_BG = (226, 226, 226)
 
 ICON_PX = 190
+
+HIER = Path(__file__).resolve().parent.parent
+
+#: The wordmark is Inter Bold, here as on the website and in the running
+#: interface. The booth carries the file itself; DejaVu is only what is
+#: left if the folder ever goes missing.
 FONT_PFADE = [
+    str(HIER / "booth" / "assets" / "fonts" / "Inter_28pt-Bold.ttf"),
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ]
-
-HIER = Path(__file__).resolve().parent.parent
 ICON = HIER / "booth" / "assets" / "icon.png"
 CACHE = Path("/var/cache/photobooth")
 
@@ -138,7 +143,7 @@ def rendern(geo: tuple[int, int, int, int], note: str,
     zeichner = ImageDraw.Draw(bild)
 
     def schrift(groesse: int, fett: bool = False):
-        for pfad in (FONT_PFADE if fett else FONT_PFADE[::-1]):
+        for pfad in (FONT_PFADE if fett else FONT_PFADE[1:][::-1] + FONT_PFADE[:1]):
             if Path(pfad).exists():
                 return ImageFont.truetype(pfad, groesse)
         return ImageFont.load_default()

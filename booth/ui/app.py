@@ -42,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName("EventPics Photobooth")
+    from booth.ui import theme  # noqa: PLC0415
+    theme.load_fonts()
     from PySide6.QtGui import QIcon  # noqa: PLC0415
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parent.parent / "assets" / "icon.png")))
 
