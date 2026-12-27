@@ -153,4 +153,19 @@ nummern = {k.key: k.place for k in s.choice_tiles if k.place}
 pruefe(nummern.get(("christmas-fir", s.shown_layout)) == 1,
        "die Kachel trägt die Eins")
 
+
+# -- The size of the caption ---------------------------------------------------
+# Taller letters leave the pictures less room, and the tiles have to show it.
+def felder():
+    return [k.layout_data["frames"] for k in s.choice_tiles if not k.scene]
+
+
+s._pick_count(4); app.processEvents()
+vorher = felder()
+s.size_ctl.changed.emit(9.0); app.processEvents()
+pruefe(json.loads(pfad.read_text(encoding="utf-8"))["booth"]["caption_size_mm"] == 9.0,
+       "die neue Schriftgröße ist gespeichert")
+pruefe(len(felder()) == len(vorher) and felder() != vorher,
+       "und die Kacheln zeigen die Bilder entsprechend kleiner")
+
 print(f"\n{ok} Prüfungen, alle bestanden.")

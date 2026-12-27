@@ -903,14 +903,9 @@ class SettingsScreen(QWidget):
     def _size_changed(self, value: float) -> None:
         self._save({"caption": {"size_mm": value}}, preview=True)
         # A taller caption band leaves less room for the pictures, and the
-        # layout tiles have to show that.
-        fresh = read_settings(self.backend.config)["layouts"]
-        by_id = {lay["id"]: lay for lay in fresh}
-        self.data["layouts"] = fresh
-        for tile in self.layout_tiles:
-            if tile.layout_data["id"] in by_id:
-                tile.set_layout(by_id[tile.layout_data["id"]])
-        self._show_design()
+        # tiles in the catalogue have to show that.
+        self.data["layouts"] = read_settings(self.backend.config)["layouts"]
+        self._fill_catalogue()
 
     def _load_swatches(self) -> None:
         art = [bg["id"] for bg in self.data["backgrounds"]
