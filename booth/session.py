@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .choices import Choice, resolve as resolve_choices
 from .layouts import build_layouts, compose
 from .overlays import build_background
 
@@ -116,6 +117,11 @@ class BoothSession:
         #: Which format the start screen currently shows. The guests set it
         #: there, the hardware button follows it.
         self.chosen_layout: str | None = None
+        #: The entry this run uses, and the arrangement it resolved to. Two
+        #: fields and not one: the same arrangement can be released several
+        #: times with different designs, so the tiles speak in entries,
+        #: while everything downstream wants the arrangement.
+        self.choice_id: str | None = None
         self.layout_id: str | None = None
         self.shot = 0
         self.shots = 0
@@ -144,13 +150,57 @@ class BoothSession:
         self.chosen_layout = layout_id
         return True
 
+    def available_choices(self) -> list[Choice]:
+        """What the guests may pick, as entries rather than arrangements."""
+        return resolve_choices(self.settings)
+
     def available_layouts(self) -> list[dict[str, Any]]:
+        """One entry per released choice, described the way the screens need it.
+
+        `id` is the entry and not the arrangement, because the same
+        arrangement may be released several times with different designs and
+        a tile has to tell them apart. `layout` carries the arrangement for
+        anybody who needs it.
+
+        Each entry is built with its own caption size: a larger caption
+        leaves less room for pictures, so two entries of the same
+        arrangement really do have different frames.
+        """
         settings = self.settings
-        allowed = settings.enabled_layouts
-        # With the configured caption size, so the tiles in the settings show
-        # the real layout - a larger caption leaves less room for pictures.
-        return [lay.to_dict() for key, lay in build_layouts(settings.caption_size_mm).items()
-                if key in allowed]
+        out: list[dict[str, Any]] = []
+        for choice in self.available_choices():
+            font, colour, size_mm = choice.style(settings)
+            layout = build_layouts(size_mm).get(choice.layout)
+            if layout is None:
+                continue
+            out.append({**layout.to_dict(), "id": choice.id, "layout": choice.layout,
+                        "design": choice.design, "scene": choice.scene,
+                        "design_name": choice.name(), "caption_font": font,
+                        "caption_colour": colour, "caption_size_mm": size_mm})
+        return out
+
+    def _reset_choice(self, choice: Choice | None, choice_id: str,
+                      layouts: list[dict[str, Any]]) -> None:
+        """Remember the entry and the arrangement it means for this run."""
+        self.choice_id = choice_id
+        if choice is not None:
+            self.layout_id = choice.layout
+            size_mm = choice.style(self.settings)[2]
+        else:
+            # Should not happen - start() has already checked the entry is
+            # released. Falling back to the arrangement of the first tile
+            # beats a run with no arrangement at all.
+            passend = [lay for lay in layouts if lay["id"] == choice_id] or layouts
+            self.layout_id = passend[0].get("layout") if passend else None
+            size_mm = float(self.settings.caption_size_mm)
+        arrangement = build_layouts(size_mm).get(self.layout_id or "")
+        self.shots = arrangement.shots if arrangement else 1
+
+    def choice_for(self, choice_id: str | None) -> Choice | None:
+        for choice in self.available_choices():
+            if choice.id == choice_id:
+                return choice
+        return None
 
     # -- public API --------------------------------------------------------
     def snapshot(self) -> dict[str, Any]:
@@ -240,13 +290,17 @@ class BoothSession:
                 return {"ok": False, "error": f"Layout {layout_id} ist nicht freigegeben"}
 
             self._reset()
-            self.layout_id = layout_id
-            self.shots = build_layouts()[layout_id].shots
+            # From here on the entry and its arrangement travel separately:
+            # the gallery and the stick want to know what was printed, not
+            # which tile the guest tapped.
+            choice = self.choice_for(layout_id)
+            self._reset_choice(choice, layout_id, layouts)
             self._cancel.clear()
             self._skip.clear()
             self._thread = threading.Thread(target=self._run, name="booth-session", daemon=True)
             self._thread.start()
-            return {"ok": True, "state": self.state, "layout": layout_id}
+            return {"ok": True, "state": self.state, "layout": self.layout_id,
+                    "choice": self.choice_id}
 
     def next_shot(self) -> dict[str, Any]:
         """Guests trigger every picture of a series themselves."""
@@ -816,19 +870,29 @@ class BoothSession:
         self._set_light(self._idle_duty())
 
     def _compose(self) -> Path:
+        """Put the sheet together the way the chosen entry describes it.
+
+        Design and caption come from the entry, not from the event: the
+        guest picked a finished thing on the start screen, and two entries
+        of the same arrangement may well differ in both.
+        """
         settings = self.settings
-        layout = build_layouts(settings.caption_size_mm)[self.layout_id]
+        choice = self.choice_for(self.choice_id)
+        if choice is not None:
+            font, colour, size_mm = choice.style(settings)
+            design = choice.design
+        else:
+            font, colour = settings.caption_font, settings.caption_colour
+            size_mm, design = float(settings.caption_size_mm), settings.background_style
+        layout = build_layouts(size_mm)[self.layout_id]
         background = None
-        if not layout.full_bleed:
+        if not layout.full_bleed and design:
             background = build_background(
-                layout.canvas, settings.background_style,
-                self.result_dir / f"bg-{settings.background_style}.png")
+                layout.canvas, design, self.result_dir / f"bg-{design}.png")
         stamp = time.strftime("%Y%m%d-%H%M%S")
         return compose(
             layout, self.shot_paths,
             background_path=background,
             title=settings.event_title, subtitle=settings.event_subtitle,
-            caption_font=settings.caption_font,
-            caption_colour=settings.caption_colour,
-            caption_size_mm=settings.caption_size_mm,
+            caption_font=font, caption_colour=colour, caption_size_mm=size_mm,
             output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")

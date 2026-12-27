@@ -770,12 +770,22 @@ class Backend:
             self.preview_keys[layout_id] = schluessel
         return pfad
 
-    def sheet_base(self, layout_id: str) -> Path | None:
-        """The sheet the guest screen shows between two shots of a series."""
+    def sheet_base(self, choice_id: str) -> Path | None:
+        """The sheet the guest screen shows between two shots of a series.
+
+        Takes the entry and not the arrangement, because the design and the
+        caption belong to the entry now: the sheet shown between shots has
+        to be the sheet that comes out of the printer.
+        """
         s = self.session.settings
-        return sheet_base(self.capture_dir, layout_id, s.background_style,
-                          s.event_title, s.event_subtitle, s.caption_font,
-                          s.caption_colour, s.caption_size_mm)
+        choice = self.session.choice_for(choice_id)
+        if choice is None:
+            return sheet_base(self.capture_dir, choice_id, s.background_style,
+                              s.event_title, s.event_subtitle, s.caption_font,
+                              s.caption_colour, s.caption_size_mm)
+        font, colour, size_mm = choice.style(s)
+        return sheet_base(self.capture_dir, choice.layout, choice.design,
+                          s.event_title, s.event_subtitle, font, colour, size_mm)
 
     def background_swatch(self, style: str) -> Path:
         from booth.overlays import build_background  # noqa: PLC0415

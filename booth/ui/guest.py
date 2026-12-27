@@ -582,8 +582,12 @@ class GuestScreen(QWidget):
         self.note_overlay.show_note(kopf, small or "Nichts weiter zu melden.")
         self.note_overlay.raise_()
 
-    def _sheet_thumb(self) -> tuple[QPixmap | None, bool]:
-        """The thumbnail of the chosen background, and whether it is dark.
+    def _sheet_thumb(self, stil: str | None = None) -> tuple[QPixmap | None, bool]:
+        """The thumbnail of one design, and whether it is dark.
+
+        One per design and not one for the box: every tile on the start
+        screen now carries its own design, and a guest choosing between a
+        Christmas sheet and a plain one has to see which is which.
 
         Only ever read, never drawn here: the thumbnails are the ones the
         warm-up puts next to the sheet previews after the start. If one is
@@ -591,19 +595,26 @@ class GuestScreen(QWidget):
         picks the picture up, which is better than the guest screen stopping
         to render a background.
         """
-        stil = str(getattr(self.session.settings, "background_style", "") or "")
-        if stil == getattr(self, "_blatt_stil", None):
-            return self._blatt_pix, self._blatt_dunkel
+        if stil is None:
+            stil = str(getattr(self.session.settings, "background_style", "") or "")
+        zwischen = self.__dict__.setdefault("_blatt_cache", {})
+        if stil in zwischen:
+            return zwischen[stil]
         pfad = self.backend.capture_dir / "layouts" / f"swatch-{stil}.png"
         if not pfad.exists():
-            return getattr(self, "_blatt_pix", None), getattr(self, "_blatt_dunkel", False)
+            return None, False
         bild = QPixmap(str(pfad))
         dunkel = False
         if not bild.isNull():
-            punkt = bild.toImage().scaled(1, 1).pixelColor(0, 0)
+            # Smooth, or Qt picks one pixel instead of averaging: a disco
+            # sheet with a bright spark in the corner counted as pale, and
+            # its placeholders then came out light grey on black.
+            punkt = bild.toImage().scaled(
+                1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
             dunkel = (punkt.red() * 299 + punkt.green() * 587
                       + punkt.blue() * 114) / 1000 < 140
-        self._blatt_stil, self._blatt_pix, self._blatt_dunkel = stil, bild, dunkel
+        zwischen[stil] = (bild, dunkel)
         return bild, dunkel
 
     def _sheet_base(self, layout_id: str) -> tuple[QPixmap | None, bool]:
@@ -632,7 +643,9 @@ class GuestScreen(QWidget):
         bild = QPixmap(str(pfad))
         dunkel = False
         if not bild.isNull():
-            punkt = bild.toImage().scaled(1, 1).pixelColor(0, 0)
+            punkt = bild.toImage().scaled(
+                1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
             dunkel = (punkt.red() * 299 + punkt.green() * 587
                       + punkt.blue() * 114) / 1000 < 140
         self._basis_key, self._basis_pix, self._basis_dunkel = schluessel, bild, dunkel
@@ -647,7 +660,6 @@ class GuestScreen(QWidget):
         gone the moment only one format is enabled.
         """
         layouts = self.session.available_layouts()
-        blatt_bild, blatt_dunkel = self._sheet_thumb()
         gewaehlt = self.session.chosen_layout
         if gewaehlt not in {lay["id"] for lay in layouts}:
             gewaehlt = layouts[0]["id"] if layouts else None
@@ -673,7 +685,7 @@ class GuestScreen(QWidget):
             aktiv = lay["id"] == gewaehlt
             h = FORMAT_H + (FORMAT_GROW if aktiv else 0)
             kachel.set_layout(lay)
-            kachel.set_sheet(blatt_bild, blatt_dunkel)
+            kachel.set_sheet(*self._sheet_thumb(lay.get("design") or ""))
             kachel.set_selected(aktiv)
             # All of them stand on the same line, so the chosen one grows
             # upwards instead of hanging below the others.
