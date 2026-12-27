@@ -192,9 +192,17 @@ def apply(config=None) -> dict[str, str]:
     setze(ERR_INK, readable(ERR, hintergrund))
     return gewaehlt
 
-#: On the Pi the browser resolved every font the old web interface asked for
-#: to DejaVu Sans anyway. Naming it here keeps the look identical.
-_SANS = ["DejaVu Sans", "Verdana", "Helvetica Neue", "Arial"]
+#: Nunito Sans, with DejaVu behind it for a card where the package is
+#: missing. Two reasons over DejaVu, which this used to be. It carries the
+#: whole range of weights, Light through Black, where DejaVu has regular,
+#: bold and light and nothing in between, so a screen could only be loud or
+#: quiet and never something in the middle. And it sets about an eighth
+#: narrower, which on a fixed button is the difference between the whole
+#: question fitting and "Behalten oder lösche" with the rest cut off.
+#:
+#: It is a humanist face with open, rounded letters. DejaVu Sans looks like
+#: what it is, the default of a Linux system, and this is a booth at a party.
+_SANS = ["Nunito Sans", "DejaVu Sans", "Verdana", "Helvetica Neue", "Arial"]
 _MONO = ["DejaVu Sans Mono", "Menlo", "Courier New"]
 
 

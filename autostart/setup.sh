@@ -58,7 +58,8 @@ entfernen() {
 echo "== Pakete =="
 # cage shows a single program full screen; python3-evdev is needed by the
 # touch bridge.
-sudo apt-get install -y --no-install-recommends cage python3-evdev >/dev/null
+sudo apt-get install -y --no-install-recommends \
+  cage python3-evdev fonts-nunito-sans >/dev/null
 echo "   cage, python3-evdev"
 
 echo
