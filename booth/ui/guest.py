@@ -1874,7 +1874,13 @@ class GuestScreen(QWidget):
         hoechstens = max(1, int(self.settings.print_max_copies))
         while len(self.copy_btns) < hoechstens:
             n = len(self.copy_btns) + 1
-            btn = answer(self, text=f"{n}\u00d7", on_click=lambda _n=n: self._print_copies(_n))
+            # The first parameter swallows the button state Qt sends with
+            # every click. Without it the count arrived as False, the line
+            # above the button read "False Bilder werden gedruckt", and the
+            # printer, which takes max(1, ...), printed one copy whichever
+            # button was pressed.
+            btn = answer(self, text=f"{n}\u00d7",
+                         on_click=lambda _=False, _n=n: self._print_copies(_n))
             btn.hide()
             self.copy_btns.append(btn)
             self.actions.append(btn)
