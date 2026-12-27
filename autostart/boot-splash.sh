@@ -22,7 +22,9 @@
 set -eu
 
 ROLLE="${1:-boot}"
-CACHE=/var/cache/photobooth
+# The booth's own folder, see CACHE in boot-splash.py. Cut out by the shell
+# itself rather than by dirname: one process less on a saturated SD card.
+CACHE="${0%/*}/../.splash-cache"
 
 [ -r /sys/class/graphics/fb0/virtual_size ] || exit 0
 

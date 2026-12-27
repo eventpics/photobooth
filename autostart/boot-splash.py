@@ -16,7 +16,7 @@ and on the booth it reached the screen 20 seconds into a 23 second boot: the
 service was up after 5.7 seconds and spent the next 14 importing numpy and
 Pillow and rendering text, all while udev and the journal were hammering the
 same SD card. So the picture is rendered once, by `--render`, into a raw
-framebuffer dump under /var/cache/photobooth. At boot this reads that file and
+framebuffer dump in the booth's own folder. At boot this reads that file and
 writes it out - no numpy, no Pillow, no fonts, nothing but open() and write().
 Those imports only ever happen in `rendern()`, never on the fast path.
 
@@ -37,6 +37,8 @@ on the screen until cage paints over it. The join is invisible.
 from __future__ import annotations
 
 import argparse
+import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -54,16 +56,24 @@ ICON_PX = 190
 
 HIER = Path(__file__).resolve().parent.parent
 
-#: The wordmark is Inter Bold, here as on the website and in the running
-#: interface. The booth carries the file itself; DejaVu is only what is
-#: left if the folder ever goes missing.
-FONT_PFADE = [
-    str(HIER / "booth" / "assets" / "fonts" / "Inter_28pt-Bold.ttf"),
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-]
+#: The faces, in the order they are tried. The name is set in the project's
+#: wordmark face, see WORDMARK in booth/ui/theme.py, from the file the booth
+#: carries. The line under it takes the house face, like the start screen
+#: that follows. DejaVu is only what is left if one of them is missing.
+WORDMARK = (HIER / "booth" / "assets" / "fonts" / "Inter_18pt-Bold.ttf",
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"))
+NOTE_FACE = (Path("/usr/share/fonts/truetype/nunito-sans/"
+                  "NunitoSans-VariableFont_YTLC,opsz,wdth,wght.ttf"),
+             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
 ICON = HIER / "booth" / "assets" / "icon.png"
-CACHE = Path("/var/cache/photobooth")
+
+#: Where the finished pictures lie; boot-splash.sh looks in the same place.
+#: The folder belongs to the user the booth runs as, so tools/deploy.sh can
+#: fill it without a password. It used to be /var/cache/photobooth, which
+#: only root may write. Without the password a new picture then arrived in
+#: the middle of the next boot, and the shutdown screen never got one: that
+#: is only ever copied to the screen, never rebuilt.
+CACHE = HIER / ".splash-cache"
 
 NOTE_START = "wird gestartet"
 NOTE_ENDE = ("wird heruntergefahren\n"
@@ -107,17 +117,16 @@ def name(rolle: str, geo: tuple[int, int, int, int]) -> Path:
 
 
 def stempel() -> int:
-    """Changes whenever the picture would: this script, or the mark.
+    """Changes whenever the picture would: this script, the mark, the face.
 
     The cache file is named after the screen alone, because boot-splash.sh
     has to find it with shell arithmetic. A new logo would therefore keep
-    being served from a picture rendered before it existed, and the cache
-    lives in /var/cache, which nobody clears without a password. Two stat
+    being served from a picture rendered before it existed. Three stat
     calls, written into the measurements file, settle it. The shell never
     reads that file, so there is nothing on the fast path to keep in step.
     """
     jung = 0
-    for datei in (Path(__file__).resolve(), ICON):
+    for datei in (Path(__file__).resolve(), ICON, WORDMARK[0]):
         try:
             jung = max(jung, int(datei.stat().st_mtime))
         except OSError:
@@ -142,16 +151,28 @@ def rendern(geo: tuple[int, int, int, int], note: str,
     bild = Image.new("RGB", (breite, hoehe), PAPER)
     zeichner = ImageDraw.Draw(bild)
 
-    def schrift(groesse: int, fett: bool = False):
-        for pfad in (FONT_PFADE if fett else FONT_PFADE[1:][::-1] + FONT_PFADE[:1]):
-            if Path(pfad).exists():
-                return ImageFont.truetype(pfad, groesse)
+    def schrift(groesse: int, faces: tuple[Path, ...]):
+        for pfad in faces:
+            if not pfad.exists():
+                continue
+            face = ImageFont.truetype(str(pfad), groesse)
+            if "VariableFont" in pfad.name:
+                # Opens at its lightest weight. Weight is the first axis,
+                # and regular is four hundred.
+                achsen = [a["default"] for a in face.get_variation_axes()]
+                face.set_variation_by_axes([400, *achsen[1:]])
+            return face
         return ImageFont.load_default()
 
-    def mittig(text, font, y: int, farbe) -> None:
-        links, hoch, rechts, _ = zeichner.textbbox((0, 0), text, font=font)
-        zeichner.text(((breite - (rechts - links)) / 2 - links, y - hoch),
-                      text, font=font, fill=farbe)
+    def mittig(text, font, band_oben: float, band_hoch: float, farbe) -> None:
+        # Centred in a band by the ascent and descent of the face, which is
+        # how Qt does it on the start screen that takes over from this one.
+        # Centred by the ink instead, the name sat seven pixels higher here
+        # and jumped at the handover.
+        auf, ab = font.getmetrics()
+        grundlinie = math.ceil(band_oben + (band_hoch - auf - ab) / 2 + auf)
+        zeichner.text((breite / 2, grundlinie), text, font=font, fill=farbe,
+                      anchor="ms")
 
     # Same arrangement as booth/ui/splash.py: the group sits above centre,
     # because dead centre reads as too low on a screen at head height.
@@ -171,12 +192,13 @@ def rendern(geo: tuple[int, int, int, int], note: str,
         bild.paste(marke, (round(breite / 2 - marke.width / 2), round(oben)), marke)
         oben += marke.height + 54 * skala
 
-    mittig("EventPics Fotobox", schrift(round(64 * skala), fett=True),
-           round(oben + 12 * skala), MARK)
+    mittig("EventPics Fotobox", schrift(round(64 * skala), WORDMARK),
+           oben, 86 * skala, MARK)
     oben += (86 + 18) * skala
 
     for zeile in note.split("\n"):
-        mittig(zeile, schrift(round(28 * skala)), round(oben + 6 * skala), MARK_DIM)
+        mittig(zeile, schrift(round(28 * skala), NOTE_FACE), oben, 44 * skala,
+               MARK_DIM)
         oben += 44 * skala
 
     bar = (0, 0, 0, 0)
@@ -214,6 +236,27 @@ def rendern(geo: tuple[int, int, int, int], note: str,
     return roh, bar
 
 
+def ablegen(ziel: Path, inhalt: bytes) -> None:
+    """Write a cache file whole or not at all, and leave it to its owner.
+
+    Whole, because boot-splash.sh copies whatever it finds straight onto the
+    screen, and this process is stopped the moment the booth is ready. Half a
+    file would be half a picture on the next boot.
+
+    To its owner, because at boot this runs as root in a folder that belongs
+    to the user the booth runs as. Left to root, the next deploy could not
+    replace the picture.
+    """
+    besitzer = HIER.stat()
+    if not ziel.parent.is_dir():
+        ziel.parent.mkdir()
+        os.chown(ziel.parent, besitzer.st_uid, besitzer.st_gid)
+    neu = ziel.with_name("." + ziel.name + ".part")
+    neu.write_bytes(inhalt)
+    os.chown(neu, besitzer.st_uid, besitzer.st_gid)
+    os.replace(neu, ziel)
+
+
 def holen(geo: tuple[int, int, int, int], rolle: str, note: str,
           balken: bool) -> tuple[bytes, tuple[int, int, int, int]]:
     """The cached picture, rendered and saved first if it is not there yet."""
@@ -230,9 +273,8 @@ def holen(geo: tuple[int, int, int, int], rolle: str, note: str,
 
     roh, masse = rendern(geo, note, balken)
     try:
-        CACHE.mkdir(parents=True, exist_ok=True)
-        roh_datei.write_bytes(roh)
-        masse_datei.write_text(" ".join(str(n) for n in (*masse, jetzt)))
+        ablegen(roh_datei, roh)
+        ablegen(masse_datei, " ".join(str(n) for n in (*masse, jetzt)).encode())
     except OSError as fehler:
         print("Startbild nicht zwischengespeichert: %s" % fehler, file=sys.stderr)
     return roh, masse

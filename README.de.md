@@ -119,7 +119,7 @@ baute es mit Pillow, und auf der Box stand es nach zwanzig Sekunden eines
 dreiundzwanzig Sekunden langen Starts: vierzehn davon gingen allein für das
 Laden von numpy und Pillow drauf, während udev und das Journal dieselbe
 SD-Karte sättigten. Jetzt legt `boot-splash.py --render` fertige
-Framebuffer-Abzüge unter `/var/cache/photobooth` ab, und `boot-splash.sh`
+Framebuffer-Abzüge unter `.splash-cache` im Projektordner ab, und `boot-splash.sh`
 schiebt sie mit `dd` auf den Schirm, ohne Python. Beide Farbtiefen werden
 vorgerechnet, weil der Framebuffer früh im Start mit 32 Bit meldet und kurz
 darauf mit 16.

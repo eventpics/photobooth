@@ -26,4 +26,7 @@ godox-mesh-state.json.*
 # Fetched by install-pi.sh, not ours to redistribute.
 vendor/
 
+# The start and shutdown screens, rendered on the box for its own display.
+.splash-cache/
+
 .DS_Store

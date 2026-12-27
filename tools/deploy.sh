@@ -53,6 +53,7 @@ NUR_AUF_DER_BOX=(
     --exclude='booth.db-wal'
     --exclude='events.log'
     --exclude='.lgd-nfy*'                   # a named pipe, runtime only
+    --exclude='.splash-cache'               # start screens, rendered below
 )
 
 #: The files that exist only on the booth. Checked before and after, because
@@ -90,14 +91,13 @@ echo "Nichts verloren, was nur auf der Box liegt."
 
 # The start screen is a pre-rendered framebuffer dump. Building it takes about
 # fourteen seconds on a booting Pi and a moment on an idle one, so it happens
-# here rather than during the next boot.
+# here rather than during the next boot. It needs no password: the pictures
+# lie in the booth's own folder.
 echo "Rechne die Startbilder vor"
-if ! ssh "$HOST" "sudo -n /usr/bin/python3 '$ZIEL/autostart/boot-splash.py' --render" \
-        2>/dev/null; then
+if ! ssh "$HOST" "/usr/bin/python3 '$ZIEL/autostart/boot-splash.py' --render"; then
     # Not worth failing the deploy over: without the cache the splash renders
     # itself on the next boot, which is slow once and fast afterwards.
-    echo "  ging nicht ohne Passwort. Auf der Box nachholen mit:" >&2
-    echo "  sudo python3 $ZIEL/autostart/boot-splash.py --render" >&2
+    echo "  ging nicht, der nächste Start rechnet sie selbst." >&2
 fi
 
 if [[ $neustart == 1 ]]; then

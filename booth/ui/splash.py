@@ -113,9 +113,10 @@ class SplashScreen(QWidget):
             oben += self.icon.height() + 54
 
         p.setPen(MARK)
-        # The wordmark is Inter Bold, here as everywhere the name appears.
+        # autostart/boot-splash.py draws the same name in the same place
+        # until this screen takes over. Move one and the other has to follow.
         p.setFont(theme.font(64, weight=QFont.Weight.Bold,
-                             families=theme.DISPLAY))
+                             families=theme.WORDMARK))
         p.drawText(QRectF(0, oben, theme.STAGE_W, 86),
                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
                    "EventPics Fotobox")

@@ -116,7 +116,7 @@ The picture is rendered beforehand, not at boot. The first version built it
 with Pillow and reached the screen 20 seconds into a 23 second boot: fourteen
 of those went on importing numpy and Pillow while udev and the journal were
 saturating the same SD card. Now `boot-splash.py --render` writes raw
-framebuffer dumps to `/var/cache/photobooth` and `boot-splash.sh` pushes one
+framebuffer dumps to `.splash-cache` in the project folder and `boot-splash.sh` pushes one
 out with `dd`, no Python involved. Both colour depths are rendered, because
 the framebuffer reports 32 bits early in the boot and 16 a moment later.
 

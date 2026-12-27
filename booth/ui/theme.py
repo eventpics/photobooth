@@ -209,20 +209,17 @@ def apply(config=None) -> dict[str, str]:
 #: what it is, the default of a Linux system, and this is a booth at a party.
 _SANS = ["Nunito Sans", "DejaVu Sans", "Verdana", "Helvetica Neue", "Arial"]
 
-#: The wordmark, and anything else set large and bold. Inter, as on
-#: event.pics: the name "EventPics" is written in Inter Bold wherever it
-#: appears, and the box is not allowed its own version of it.
-#:
-#: Two optical sizes, which is what the family is drawn for. Inter at 28pt
-#: is cut for headings, with tighter spacing and narrower gaps, and at
-#: 18pt for reading. Google ships them as separate families, so the name
-#: carries the size: there is no plain "Inter" to ask for.
-DISPLAY = ["Inter 28pt", "Inter 18pt", "Nunito Sans", "DejaVu Sans"]
-TEXT = ["Inter 18pt", "Nunito Sans", "DejaVu Sans"]
+#: The wordmark. "EventPics" and "EventPics Fotobox" are set in Inter Bold
+#: (700) wherever they appear. That is the standard of the whole project,
+#: and its brand rule names the file: the 18pt cut, not the tighter 24pt or
+#: 28pt ones. Google ships the cuts as separate families, so the size is
+#: part of the name. There is no plain "Inter" here: asking for it gets
+#: DejaVu.
+WORDMARK = ["Inter 18pt", "Nunito Sans", "DejaVu Sans"]
 
-#: Where the files lie. Installed nowhere on the box: a font the booth
-#: needs travels with the booth, or the first Pi without the package falls
-#: back to something else and nobody notices until the print.
+#: Where the bundled files lie. Inter is not installed on the box, and a
+#: face the booth needs travels with the booth: a Pi without the package
+#: would quietly fall back to another one.
 FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 
 
@@ -234,10 +231,10 @@ def load_fonts() -> list[str]:
     for pfad in sorted(FONT_DIR.glob("*.ttf")):
         kennung = QFontDatabase.addApplicationFont(str(pfad))
         if kennung < 0:
-            log.warning("Schrift nicht lesbar: %s", pfad.name)
+            log.warning("Cannot read the font %s", pfad.name)
             continue
         familien += QFontDatabase.applicationFontFamilies(kennung)
-    log.info("Schriften geladen: %s", familien)
+    log.info("Fonts loaded: %s", ", ".join(familien))
     return familien
 _MONO = ["DejaVu Sans Mono", "Menlo", "Courier New"]
 
@@ -247,9 +244,9 @@ def font(px: float, bold: bool = False, mono: bool = False,
          families: list[str] | None = None) -> QFont:
     """A font sized in stage pixels, not in points.
 
-    families overrides the house face. Only the countdown uses it: the
-    house face is rounded, and at six hundred pixels those rounded ends
-    read as curls rather than as a digit.
+    families overrides the house face. Two things use it: the wordmark,
+    see WORDMARK, and the countdown. The house face is rounded, and at six
+    hundred pixels those rounded ends read as curls rather than as a digit.
     """
     f = QFont()
     f.setFamilies(families or (_MONO if mono else _SANS))
