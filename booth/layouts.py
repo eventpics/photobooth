@@ -340,7 +340,8 @@ def compose(layout: Layout, shot_paths: list[Path],
         dpi = canvas_size[0] / (PAPER_MM[0] / 25.4)
         draw_caption(canvas, layout.text_area.px(canvas_size), title, subtitle,
                      font_style=caption_font, colour=caption_colour,
-                     size_mm=caption_size_mm, dpi=dpi)
+                     size_mm=caption_size_mm, dpi=dpi,
+                     photos=[frame.px(canvas_size) for frame in layout.frames])
 
     output_path = Path(output_path) if output_path else Path(f"{layout.id}.jpg")
     output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -286,7 +286,7 @@ def _size_for_cap_height(style: str, target_px: float, bold: bool) -> int:
     return max(8, round(probe * target_px / cap))
 
 
-def _calm_behind(canvas, box: tuple[float, float, float, float]) -> None:
+def _calm_behind(canvas, box: tuple[float, float, float, float], photos=()) -> None:
     """Soften whatever the sheet has put behind the caption.
 
     A painted border usually runs along the bottom edge, which is exactly
@@ -296,8 +296,12 @@ def _calm_behind(canvas, box: tuple[float, float, float, float]) -> None:
     average: scattered decoration does not shift a median, so on a plain
     background the wash is the same colour as the sheet and invisible, and
     on a busy one it quietly thins the pattern instead of drawing a box.
+
+    It stops at the photographs. It reaches further than the letters do, and
+    pictures standing close above the caption came out of the printer with a
+    pale haze over their lower corners.
     """
-    from PIL import Image, ImageDraw, ImageFilter  # noqa: PLC0415
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter  # noqa: PLC0415
 
     x, y, w, h = (round(v) for v in box)
     if w < 8 or h < 8:
@@ -308,22 +312,30 @@ def _calm_behind(canvas, box: tuple[float, float, float, float]) -> None:
     if x1 - x0 < 8 or y1 - y0 < 8:
         return
     feld = canvas.crop((x0, y0, x1, y1)).convert("RGB")
+    # The sheet and not the photographs: white where the wash may go.
+    frei = Image.new("L", feld.size, 255)
+    for fx, fy, fw, fh in photos:
+        frei.paste(0, (fx - x0, fy - y0, fx + fw - x0, fy + fh - y0))
     # Nearest, not the default: averaging would mix the decoration into
     # every sample and there would be no clean sheet tone left to find.
-    proben = list(feld.resize((40, 24), Image.NEAREST).getdata())
+    proben = [farbe for farbe, blatt in zip(feld.resize((40, 24), Image.NEAREST).getdata(),
+                                            frei.resize((40, 24), Image.NEAREST).getdata())
+              if blatt]
+    if not proben:
+        return
     proben.sort(key=lambda c: c[0] * 299 + c[1] * 587 + c[2] * 114)
     ton = proben[len(proben) // 2]
     maske = Image.new("L", feld.size, 0)
     ImageDraw.Draw(maske).rounded_rectangle(
         [rand, rand, feld.width - rand, feld.height - rand],
         radius=max(2, round(rand * 0.8)), fill=242)
-    maske = maske.filter(ImageFilter.GaussianBlur(rand * 0.6))
+    maske = ImageChops.darker(maske.filter(ImageFilter.GaussianBlur(rand * 0.6)), frei)
     canvas.paste(Image.new("RGB", feld.size, ton), (x0, y0), maske)
 
 
 def draw_caption(canvas, area: tuple[int, int, int, int], title: str, subtitle: str,
                  font_style: str = "serif", colour: str = "",
-                 size_mm: float = 4.5, dpi: float = 300.0) -> None:
+                 size_mm: float = 4.5, dpi: float = 300.0, photos=()) -> None:
     """Set title and date inside the area the layout reserved for them.
 
     The size is the height of a capital letter in millimetres on the finished
@@ -335,6 +347,9 @@ def draw_caption(canvas, area: tuple[int, int, int, int], title: str, subtitle: 
     If the text will not fit its area, it is scaled down until it does: a
     caption that runs over the edge is worse than one a little smaller than
     asked for.
+
+    photos are the boxes on the sheet that already hold a picture. Nothing
+    is painted there.
     """
     from PIL import ImageDraw  # noqa: PLC0415
 
@@ -366,7 +381,7 @@ def draw_caption(canvas, area: tuple[int, int, int, int], title: str, subtitle: 
 
     cursor = y + (h - total) / 2
     _calm_behind(canvas, (x + (w - widest) / 2 - title_size * 0.8, cursor - title_size * 0.5,
-                          widest + title_size * 1.6, total + title_size))
+                          widest + title_size * 1.6, total + title_size), photos)
 
     if colour:
         fill = tuple(int(colour.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
