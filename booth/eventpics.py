@@ -3,9 +3,17 @@
 The route has two steps, exactly as the API demo at
 event.pics/en/tutorial/api-demo.html shows them:
 
-    POST /getuploadurl   {apiKey, linkId, fileName, takenAt, albumId?}
+    POST /getuploadurl   {apiKey, linkId, fileName, takenAt, fileSize, albumId?}
                          -> {uploadUrl}
     PUT  <uploadUrl>     the file contents
+
+fileSize is optional in the API, and leaving it out cost a gallery its ZIP:
+the server then stores -1 for "unknown", and the download adds those up to
+work out how big the archive will be. At an event on 27 December 2026, 84 of
+92 pictures had no size, the total came out far too small, and the ZIP was
+cut off in the middle. The server measures missing sizes itself since that
+day, so an older booth still works, but the number should be right from the
+start - and it is the booth that knows it without having to go and look.
 
 The second step does not go to EventPics but to the storage behind it - the
 URL is short-lived and carries the authorisation within itself.
@@ -33,6 +41,12 @@ from pathlib import Path
 from typing import Any
 
 log = logging.getLogger(__name__)
+
+#: What the gallery accepts in one piece. Above this /getuploadurl answers
+#: 400. The booth sends photographs of a few megabytes, so this is a guard
+#: rail and not a limit anybody meets: the largest sheet measured on the box
+#: was 2.1 MB.
+MAX_UPLOAD = 95 * 1024 * 1024
 
 BASIS = "https://api.event.pics"
 
@@ -348,7 +362,11 @@ class EventPicsTarget:
         eintrag = self.links_lesen().get(name)
         return eintrag.get("url") if eintrag else None
 
-    def _upload_url(self, pfad: Path) -> tuple[str, dict[str, Any]]:
+    def _upload_url(self, pfad: Path, groesse: int) -> tuple[str, dict[str, Any]]:
+        """Ask for a URL to upload to. `groesse` is the length of the bytes
+        that will actually be sent, not what the file measures right now:
+        between a stat and the PUT a file can still change, and the gallery
+        would then believe a number nothing ever matched."""
         rumpf = {
             "apiKey": self.api_key,
             "linkId": self.link_id,
@@ -356,6 +374,7 @@ class EventPicsTarget:
             # In milliseconds, as in the demo. The capture time decides where
             # the picture is sorted into the gallery.
             "takenAt": int(pfad.stat().st_mtime * 1000),
+            "fileSize": int(groesse),
         }
         album = str(self.cfg.get("album_id", "")).strip()
         if album:
@@ -399,9 +418,21 @@ class EventPicsTarget:
             raise EventPicsError(f"{pfad.name} gibt es nicht mehr")
 
         beginn = time.monotonic()
-        url, antwort = self._upload_url(pfad)
-        typ = self._inhaltstyp(url, pfad)
+        # Read before asking for the URL, so the size announced is the size
+        # sent. Both checks below are about the file, not about the network,
+        # so they happen before anything leaves the box.
         inhalt = pfad.read_bytes()
+        if not inhalt:
+            log.error("EventPics: %s ist leer (0 Bytes), wird nicht hochgeladen", pfad.name)
+            raise EventPicsError(f"{pfad.name} ist leer (0 Bytes)")
+        if len(inhalt) > MAX_UPLOAD:
+            # The server answers 400 to this, and a 400 would be retried
+            # eleven more times for nothing. Better to say it here.
+            raise EventPicsError(
+                f"{pfad.name} ist {len(inhalt) / 1048576:.1f} MB gross, "
+                f"erlaubt sind {MAX_UPLOAD // 1048576} MB")
+        url, antwort = self._upload_url(pfad, len(inhalt))
+        typ = self._inhaltstyp(url, pfad)
         status, _ = self._anfrage(url, method="PUT", daten=inhalt,
                                   kopf={"Content-Type": typ,
                                         "Content-Length": str(len(inhalt))})
