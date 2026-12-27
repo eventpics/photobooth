@@ -184,7 +184,8 @@ def status() -> dict[str, Any]:
 
     daten = {"available": True, "radio": radio_on(), "device": gerät,
              "connected": False, "ssid": "", "signal": 0, "ip": ""}
-    code, aus = _lauf(["-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS",
+    code, aus = _lauf(["-t", "-f",
+                       "GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS,IP4.GATEWAY",
                        "device", "show", gerät])
     if code:
         return daten
@@ -199,11 +200,66 @@ def status() -> dict[str, Any]:
             daten["ssid"] = "" if wert in ("--", "") else wert
         elif schlüssel.startswith("IP4.ADDRESS") and wert and wert != "--":
             daten["ip"] = wert.split("/")[0]
+        elif schlüssel.startswith("IP4.GATEWAY") and wert and wert != "--":
+            daten["gateway"] = wert
     for netz in networks(rescan=False):
         if netz["active"]:
             daten["signal"] = netz["signal"]
             break
+    if not daten["connected"]:
+        daten["failure"] = last_failure()
     return daten
+
+
+#: What NetworkManager calls a failure, in words a host can act on. The
+#: codes come straight out of its log; the sentences say what to do.
+_GRUENDE = {
+    "no-secrets": "Für dieses Netz ist kein Passwort hinterlegt. "
+                  "Einmal von Hand verbinden, dann merkt die Box es sich.",
+    "ssid-not-found": "Das Netz war nicht in Reichweite.",
+    "no-supplicant": "Der WLAN-Dienst läuft nicht.",
+    "supplicant-timeout": "Der Zugangspunkt hat nicht geantwortet.",
+    "supplicant-disconnect": "Der Zugangspunkt hat die Verbindung abgewiesen.",
+    "auth-failed": "Das Passwort wurde nicht angenommen.",
+    "config-failed": "Die Verbindung ließ sich nicht aufbauen.",
+    "ip-config-unavailable": "Verbunden, aber ohne Adresse vom Router.",
+    "dhcp-error": "Der Router hat keine Adresse vergeben.",
+}
+
+
+def last_failure() -> dict[str, str]:
+    """Why the last attempt to get onto a network did not work.
+
+    Worth the journal call. For a whole afternoon this box sat next to a
+    router it knew and would not join it, and all the settings page could
+    say was "nicht verbunden". The log knew the answer the entire time:
+    reason 'no-secrets', the profile had no password. One line of plain
+    German here saves an evening of guessing.
+
+    Empty when nothing failed, or when the journal cannot be read - this is
+    a nicety on a status page, never a reason to break it.
+    """
+    if not shutil.which("journalctl"):
+        return {}
+    try:
+        fertig = subprocess.run(
+            ["journalctl", "-u", "NetworkManager", "-n", "400", "--no-pager", "-o", "cat"],
+            capture_output=True, text=True, timeout=SHORT_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
+
+    netz, code = "", ""
+    for zeile in fertig.stdout.splitlines():
+        if "Activation: failed for connection" in zeile:
+            netz = zeile.rsplit("'", 2)[-2] if zeile.count("'") >= 2 else ""
+        elif "-> failed (reason '" in zeile:
+            code = zeile.split("-> failed (reason '", 1)[1].split("'", 1)[0]
+        elif "Activation: successful" in zeile and "wlan" in zeile:
+            netz, code = "", ""        # a later success cancels the failure
+    if not code or code == "none":
+        return {}
+    return {"ssid": netz, "code": code,
+            "text": _GRUENDE.get(code, f"NetworkManager meldet „{code}“.")}
 
 
 def saved() -> set[str]:

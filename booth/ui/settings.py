@@ -1111,12 +1111,26 @@ class SettingsScreen(QWidget):
         elif not zustand.get("available"):
             text = "Diese Box hat kein WLAN-Modul. Sie läuft am Netzwerkkabel."
         elif zustand.get("connected") and zustand.get("ssid"):
-            ip = zustand.get("ip")
-            text = f"Verbunden mit {zustand['ssid']}" + (f", {ip}" if ip else "")
+            teile = [f"Verbunden mit {zustand['ssid']}"]
+            if zustand.get("ip"):
+                teile.append(zustand["ip"])
+            if zustand.get("signal"):
+                teile.append(f"Signal {zustand['signal']} %")
+            if zustand.get("gateway"):
+                teile.append(f"Router {zustand['gateway']}")
+            text = ", ".join(teile)
         elif busy:
             text = daten.get("note") or "Einen Moment …"
         else:
-            text = "Nicht verbunden. Am Kabel läuft die Box trotzdem."
+            # Not just that it failed, but why. "Nicht verbunden" on its own
+            # sent the host hunting for an afternoon while the log had said
+            # 'no-secrets' the whole time.
+            grund = zustand.get("failure") or {}
+            if grund.get("text"):
+                wo = f" mit „{grund['ssid']}“" if grund.get("ssid") else ""
+                text = f"Nicht verbunden{wo}. {grund['text']}"
+            else:
+                text = "Nicht verbunden. Am Kabel läuft die Box trotzdem."
         if daten.get("error"):
             text = daten["error"]
         self.wlan_status.setText(text)
