@@ -556,6 +556,12 @@ class SettingsScreen(QWidget):
 
         lay = self._layout_of(self.shown_layout)
         self.choice_tiles = []
+        if lay.get("full_bleed"):
+            # The picture covers the whole sheet, so there is no sheet left
+            # to design. Offering two dozen backgrounds here was nonsense:
+            # every one of them would have come out looking the same.
+            self._fill_single()
+            return
         gruppen: dict[str, list[ChoiceTile]] = {}
         for bg in self.data["backgrounds"]:
             tile = ChoiceTile(bg, lay)
@@ -582,11 +588,33 @@ class SettingsScreen(QWidget):
         self._load_swatches()
         self._sync_tiles()
 
+    def _fill_single(self) -> None:
+        """A borderless sheet is one template, not a catalogue of them."""
+        lay = self._layout_of(self.shown_layout)
+        kachel = ChoiceTile({"id": "", "name": "Randlos", "base": "#E9E4DA"}, lay)
+        kachel.clicked.connect(lambda _=False: self._tap_choice(""))
+        self.choice_tiles = [kachel]
+        inhalt = QWidget()
+        spalte = QVBoxLayout(inhalt)
+        spalte.setContentsMargins(0, 0, 10, 0)
+        spalte.setSpacing(10)
+        spalte.addSpacing(8)
+        spalte.addWidget(label("Das Bild deckt das ganze Blatt. Es gibt hier keinen "
+                               "Hintergrund zu wählen, weil keiner zu sehen wäre, und "
+                               "auch keinen Text.", "help", wrap=True))
+        spalte.addWidget(grid([kachel], 4, 10, 10))
+        spalte.addStretch(1)
+        self.catalogue.setWidget(inhalt)
+        self.catalogue.verticalScrollBar().setValue(0)
+        self._sync_tiles()
+
     def _sync_tiles(self) -> None:
         frei = {(str(e.get("design", "")), str(e.get("layout", ""))) for e in self.entries}
         for tile in self.choice_tiles:
             tile.set_released(tile.key in frei)
             tile.set_shown(tile.key == self.shown_key)
+        if hasattr(self, "sheet_name"):
+            self._show_choice()
 
     def _tap_choice(self, design_id: str) -> None:
         """One tap: release this template, and show it. Again: take it back."""
