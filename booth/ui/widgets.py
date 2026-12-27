@@ -425,19 +425,21 @@ class CountdownText(QWidget):
     heads behind it stay visible through it.
     """
 
-    #: The outline, as a share of the type size, so the short word before the
+    #: The outline, as a share of the type size, so the short line before the
     #: countdown gets the same look at its own scale and not a digit's edge.
-    EDGE = 0.046
-    INNER = 0.017
-    #: How much of the digit is filled. Enough to hold it together as a
-    #: shape, little enough to see a face through.
-    FILL_ALPHA = 55
+    EDGE = 0.082
+    INNER = 0.032
+    #: The big digit is hollow: it lands in the middle of the picture, which
+    #: is where the faces are, and the whole point is to see them through
+    #: it. The short line before the countdown is small type and stays
+    #: solid, because a hollow letter of fifty pixels is not a letter.
+    FILL_MEDIUM = 235
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.text = ""
-        self.big = theme.font(408, bold=True, spacing=-20)
+        self.big = theme.font(660, bold=True, spacing=-34)
         self.medium = theme.font(54, bold=True)
         self.use_medium = False
 
@@ -471,7 +473,8 @@ class CountdownText(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 240), groesse * self.INNER,
                       Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, rund))
         p.drawPath(weg)
-        p.fillPath(weg, QColor(255, 255, 255, self.FILL_ALPHA))
+        if self.use_medium:
+            p.fillPath(weg, QColor(255, 255, 255, self.FILL_MEDIUM))
         p.end()
 
 
