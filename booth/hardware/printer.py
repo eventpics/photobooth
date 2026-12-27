@@ -1,7 +1,14 @@
 """Printer interface via CUPS command line tools.
 
-No Python CUPS binding is used on purpose: lpstat and lp are present on every
-Raspberry Pi OS install that has CUPS, which keeps the dependency list short.
+Everything the booth needs to print goes through lpstat and lp: they are on
+every Raspberry Pi OS install that has CUPS, so a fresh box can print without
+anything being added.
+
+One thing is not on the command line, and it is the one a host most wants to
+know: how many sheets are left on the roll. A dye-sub printer counts that
+itself and CUPS keeps it in the IPP marker attributes, which lpstat does not
+print. That is read through the python3-cups binding where it happens to be
+installed, and simply left out where it is not - printing never depends on it.
 
 The generated test page is built to reveal the two things that actually go
 wrong on a Selphy: wrong media size and cropped borders.
@@ -52,13 +59,22 @@ def list_printers() -> dict[str, Any]:
     try:
         for line in _run(["lpstat", "-p"]).splitlines():
             # Format: "printer NAME is idle.  enabled since ..."
-            if not line.startswith("printer "):
-                continue
-            parts = line.split()
-            printers.append({
-                "name": parts[1],
-                "state": " ".join(parts[2:]).rstrip("."),
-            })
+            if line.startswith("printer "):
+                parts = line.split()
+                printers.append({
+                    "name": parts[1],
+                    "state": " ".join(parts[2:]).rstrip("."),
+                    "message": "",
+                })
+            elif printers and line[:1] in (" ", "\t"):
+                # What the device itself complains about stands on the next
+                # line, indented: "Printer not ready: Paper End, please
+                # correct...". This is the only place it ever appears, and it
+                # used to be dropped on the floor here. The box then said
+                # "ready" while the error lamp on the printer was blinking.
+                text = line.strip().rstrip(". ")
+                if text:
+                    printers[-1]["message"] = text
     except PrinterError as exc:
         return {"available": True, "printers": [], "default": None, "error": str(exc)}
 
@@ -71,6 +87,63 @@ def list_printers() -> dict[str, Any]:
         pass
 
     return {"available": True, "printers": printers, "default": default}
+
+
+#: Dye sublimation printers do not hang off the plain usb backend. Gutenprint
+#: brings its own, and its address reads gutenprint53+usb://dnp-qw410/QW4C000.
+#: Matching "usb:" alone made the DNP look like a network printer, and a
+#: network printer is never reported as missing.
+_USB_SCHEMES = ("usb:", "gutenprint53+usb:", "gutenprint52+usb:")
+
+#: What the printer says, in words the host can act on. Anything not listed
+#: is passed through unchanged: a wrong guess would be worse than English.
+_MELDUNGEN = {
+    "paper end": "Papier zu Ende oder nicht eingelegt",
+    "ribbon end": "Farbband zu Ende",
+    "media unit roll end": "Rolle zu Ende",
+    "cover open": "Klappe offen",
+    "paper jam": "Papierstau",
+    "ribbon error": "Farbband sitzt nicht richtig",
+    "paper definition error": "Falsches Papier eingelegt",
+    "no scrap box": "Schnipselbox fehlt",
+    "cutter error": "Schneider klemmt",
+    "head failure": "Druckkopf defekt",
+    "system error": "Fehler im Drucker",
+}
+
+
+#: Words the driver uses while it is working, not while it is broken. A
+#: dye-sub printer holds only a couple of pictures at a time; send them
+#: faster than it prints and it says so, the driver waits, and everything
+#: comes out. At a party in December that filled the status tile with
+#: "Insufficient printer buffers (1 vs 2), retrying..." in red while all
+#: forty prints were landing in the tray.
+_WORKING = ("retry", "buffers full", "insufficient printer buffer",
+            "checking memory", "free buffers", "available memory banks",
+            "sending data", "printing page", "processing page",
+            "loading", "waiting for job")
+
+
+def working(message: str) -> bool:
+    """Is this the printer busy rather than the printer in trouble?"""
+    if not message:
+        return False
+    klein = message.lower()
+    return any(wort in klein for wort in _WORKING)
+
+
+def translate(message: str) -> str:
+    """The device's own words, in German where they are known."""
+    if not message:
+        return ""
+    klein = message.lower()
+    for englisch, deutsch in _MELDUNGEN.items():
+        if englisch in klein:
+            return deutsch
+    # CUPS wraps the printer's words: "Printer not ready: Paper End, please
+    # correct...". With nothing to match, at least that wrapping comes off.
+    rest = message.split(":", 1)[1] if ":" in message else message
+    return rest.replace(", please correct", "").strip(". ") or message
 
 
 #: USB device class 7 is "Printer". The number is in the device's own
@@ -113,8 +186,12 @@ def device_uris() -> dict[str, str]:
     return out
 
 
-def presence() -> dict[str, Any]:
+def presence(prefer: str = "") -> dict[str, Any]:
     """Whether printing is possible - really possible.
+
+    `prefer` is the queue the booth is configured to print on. Without it this
+    went by the CUPS default, and after a change of printer that is the wrong
+    one: the box reported an idle Selphy while it was printing to a DNP.
 
     CUPS keeps a queue forever once it has been set up. "idle, enabled"
     therefore only means somebody created it, not that a device is on the end
@@ -133,15 +210,116 @@ def presence() -> dict[str, Any]:
     if not namen:
         return {"ready": False, "queue": None, "attached": None,
                 "reason": "keine Warteschlange eingerichtet"}
-    name = info.get("default") if info.get("default") in namen else namen[0]
+    if prefer and prefer in namen:
+        name = prefer
+    elif info.get("default") in namen:
+        name = info["default"]
+    else:
+        name = namen[0]
     uri = device_uris().get(name, "")
-    if uri.startswith("usb:"):
+    if uri.startswith(_USB_SCHEMES):
         angesteckt = usb_printer_attached()
     else:
         angesteckt = None          # Netzdrucker: nicht am Kabel zu erkennen
-    bereit = angesteckt is not False
+    eintrag = next((d for d in info["printers"] if d["name"] == name), {})
+    zustand = str(eintrag.get("state") or "")
+    roh = str(eintrag.get("message") or "")
+    # A printer that is busy is not a printer with a fault. Only what is left
+    # after that counts against readiness.
+    beschaeftigt = working(roh)
+    meldung = "" if beschaeftigt else translate(roh)
+    # CUPS stops a queue by itself as soon as the backend reports a fault, and
+    # it stays stopped after the fault is cleared. Both halves belong on the
+    # screen: what the printer said, and that somebody has to start it again.
+    gestoppt = "disabled" in zustand or "stopped" in zustand
+    bereit = angesteckt is not False and not gestoppt and not meldung
+    grund = meldung or ("Warteschlange angehalten" if gestoppt
+                        else "" if bereit else "kein Drucker am USB-Anschluss")
+    auftraege = job_lines(name)
     return {"ready": bereit, "queue": name, "attached": angesteckt, "uri": uri,
-            "reason": "" if bereit else "kein Drucker am USB-Anschluss"}
+            "state": zustand, "message": meldung, "stopped": gestoppt,
+            "busy": beschaeftigt, "jobs": auftraege, "reason": grund,
+            "media": media_left(name)}
+
+
+def media_left(printer: str) -> dict[str, Any]:
+    """How much is left on the roll, as the printer itself counts it.
+
+    A dye-sub printer knows: the ribbon and the paper come as one cassette
+    with a fixed number of sheets, and it counts down. CUPS keeps that in the
+    standard marker attributes - "105 native prints remaining on 4x6 (PC) SD
+    media", level 70 of 100 - so this is the printer's own figure, not ours.
+    It survives a restart, a different machine and a roll swapped in halfway
+    through, which no counter kept by the booth would.
+
+    Empty when the binding is missing or the printer does not report it. The
+    status then simply has one tile less; nothing else changes.
+    """
+    if not printer:
+        return {}
+    try:
+        import cups  # noqa: PLC0415 - optional, read the module docstring
+    except ImportError:
+        return {}
+    try:
+        attrs = cups.Connection().getPrinterAttributes(printer)
+    except Exception:  # noqa: BLE001 - a status read must never raise
+        log.debug("Could not read the marker attributes of %s", printer, exc_info=True)
+        return {}
+    stufen = attrs.get("marker-levels") or []
+    namen = attrs.get("marker-names") or []
+    nachricht = str(attrs.get("marker-message") or "")
+    if not stufen and not nachricht:
+        return {}
+    ergebnis: dict[str, Any] = {}
+    if stufen:
+        try:
+            ergebnis["percent"] = max(0, min(100, int(stufen[0])))
+        except (TypeError, ValueError):
+            pass
+    if namen:
+        ergebnis["media"] = str(namen[0])
+    # "105 native prints remaining on 4x6 (PC) SD media" - the number in front
+    # of the first word is the one that matters.
+    for wort in nachricht.split():
+        if wort.isdigit():
+            ergebnis["sheets"] = int(wort)
+            break
+    if nachricht:
+        ergebnis["note"] = nachricht
+    return ergebnis
+
+
+def job_lines(printer: str = "") -> list[str]:
+    """What is waiting, one readable line each, oldest first.
+
+    lpstat writes "QW410-87  fotobox  56320  Sat 26 Dec 2026 11:30:23 CET".
+    Nobody standing in front of the booth wants to read that, and the year is
+    never the question - the question is how many and since when.
+    """
+    if not cups_available():
+        return []
+    args = ["lpstat", "-o"] + ([printer] if printer else [])
+    try:
+        roh = _run(args).splitlines()
+    except PrinterError as exc:
+        return [f"Fehler: {exc}"]
+    zeilen = []
+    for line in roh:
+        teile = line.split()
+        if len(teile) < 3:
+            continue
+        name = teile[0]
+        try:
+            kb = round(int(teile[2]) / 1024)
+            groesse = f"{kb} KB" if kb < 1024 else f"{round(kb / 1024, 1)} MB".replace(".", ",")
+        except ValueError:
+            groesse = ""
+        # The time of day is in the tail, as "11:30:23". Picked out by shape,
+        # because the rest of the date differs with the machine's language.
+        uhr = next((t[:5] for t in teile[3:] if len(t) == 8 and t.count(":") == 2), "")
+        zeilen.append(" · ".join(x for x in (name, groesse, uhr) if x))
+    return zeilen
 
 
 def queue() -> list[str]:
@@ -205,13 +383,48 @@ def cancel_all(printer: str = "") -> int:
 RESET = "/usr/local/sbin/photobooth-printer-reset"
 
 
+def enable_queue(printer: str = "") -> bool:
+    """Start a queue that CUPS stopped by itself.
+
+    On any fault the backend reports - paper gone, cover open - CUPS stops
+    the queue, and it stays stopped once the fault is cleared. Nothing else
+    in the booth undid that, so after a new roll of paper the box kept
+    saying "stopped" until somebody logged in over the network.
+
+    No sudo: the booth's user is in the lpadmin group, which is all CUPS
+    wants for this. Returns whether it worked, and never raises - a printer
+    that will not start is a thing to report, not to fall over.
+    """
+    if not printer:
+        return False
+    befehl = shutil.which("cupsenable") or "/usr/sbin/cupsenable"
+    try:
+        result = subprocess.run([befehl, printer], capture_output=True,
+                                text=True, timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        log.debug("cupsenable failed", exc_info=True)
+        return False
+    if result.returncode != 0:
+        log.warning("cupsenable %s: %s", printer,
+                    (result.stderr or result.stdout).strip())
+        return False
+    log.info("Print queue %s enabled again", printer)
+    return True
+
+
 def wake(printer: str = "") -> dict[str, Any]:
     """Get a wedged printer going again: queue away, USB reset, CUPS restart.
 
     This is what an evening of unplugging the Selphy taught us, put into one
     button. It takes a few seconds, most of it the CUPS restart.
     """
+    # First, and even without the helper script: a queue CUPS stopped on a
+    # fault. That is the common case with a dye sublimation printer, where
+    # the paper runs out every few hundred prints, and it needs no root.
+    gestartet = enable_queue(printer)
     if not Path(RESET).exists():
+        if gestartet:
+            return {"ok": True, "output": "Warteschlange wieder gestartet."}
         raise PrinterError(
             "Das Hilfsskript fehlt. Auf der Box einmal „bash autostart/setup.sh“ laufen lassen.")
     try:
@@ -222,6 +435,9 @@ def wake(printer: str = "") -> dict[str, Any]:
     output = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
         raise PrinterError(output.strip() or f"Exit-Code {result.returncode}")
+    # Once more after the reset: restarting CUPS does not start a stopped
+    # queue, and the reset script restarts CUPS as its last step.
+    enable_queue(printer)
     log.info("Printer woken: %s", " / ".join(output.split()))
     return {"ok": True, "output": output.strip()}
 
