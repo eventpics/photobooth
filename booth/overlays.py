@@ -27,7 +27,7 @@ GROUPS = ["Schlicht", "Botanisch", "Weihnachten", "Geburtstag", "Mottoparty"]
 BACKGROUNDS = {
     "weiss":      {"name": "Weiß",       "base": (255, 255, 255), "group": "Schlicht"},
     "creme":      {"name": "Creme",      "base": (248, 243, 232), "group": "Schlicht"},
-    "sand":       {"name": "Sand",       "base": (238, 228, 210), "group": "Schlicht"},
+    "sand":       {"name": "Sand",       "base": (229, 212, 180), "group": "Schlicht"},
     "rose":       {"name": "Altrosa",    "base": (245, 232, 230), "group": "Schlicht"},
     "eukalyptus": {"name": "Eukalyptus", "base": (231, 238, 231), "group": "Schlicht"},
     "anthrazit":  {"name": "Anthrazit",  "base": (34, 32, 29),    "group": "Schlicht"},

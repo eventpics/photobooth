@@ -40,6 +40,13 @@ TEST_DIR_NAME = "test"
 TEST_SHOTS_KEPT = 5
 
 
+#: How many copies of one picture anybody can ask for, whatever the settings
+#: say. Four fit on one screen, and four is also about where a queue starts to
+#: grow faster than the Selphy prints: it needs the better part of a minute
+#: per picture.
+MAX_COPIES = 4
+
+
 @dataclass
 class BoothSettings:
     event_title: str = "Fotobox"
@@ -63,10 +70,8 @@ class BoothSettings:
     guest_choices: list[dict] = field(default_factory=list)
     #: Printing straight from the guest screen.
     printing_enabled: bool = True
-    #: How many copies a guest may ask for at once. Four fit on one screen,
-    #: and four is also about where a queue starts to grow faster than the
-    #: Selphy prints: it needs the better part of a minute per picture.
-    print_max_copies: int = 4
+    #: How many copies a guest may ask for at once, up to MAX_COPIES.
+    print_max_copies: int = MAX_COPIES
     #: Gallery of the last pictures on the start screen. Off, because it shows
     #: everyone at the screen the pictures of everyone before them and allows
     #: unlimited reprints - both are things you only want on purpose.

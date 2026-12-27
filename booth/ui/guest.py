@@ -20,7 +20,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QPainter,
                            QPixmap)
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
-from booth.session import BoothSession, BoothSettings
+from booth.session import MAX_COPIES, BoothSession, BoothSettings
 
 from . import theme
 from .preview import create_preview
@@ -146,12 +146,11 @@ ONLY_PICTURE = ("ready", "countdown", "capturing")
 ABBRECHBAR = ("ready", "await", "countdown", "capturing", "composing")
 
 
-#: The colour of a place on the sheet that a photograph will take, on a
-#: pale design and on a dark one. A neutral grey, because that is what an
-#: empty picture frame looks like; the ink colour of the text made the
-#: sketch look like a sheet with four holes punched out of it.
-PLACE_LIGHT = QColor("#938C81")
-PLACE_DARK = QColor("#CFC7BA")
+#: Paper with nothing drawn on it yet, and what a place on it looks like. As
+#: soon as the sheet is there, its places take their tint from it: see
+#: theme.place_on.
+BARE_SHEET = QColor("#EFEBE1")
+BARE_PLACE = theme.place_on(BARE_SHEET)
 
 
 class SheetProgress(QWidget):
@@ -175,16 +174,16 @@ class SheetProgress(QWidget):
         self.text_area: list[float] | None = None
         self.shots: list[Path] = []
         self.sheet: QPixmap | None = None
-        self.sheet_dark = False
+        self.place = BARE_PLACE
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def set_plan(self, layout: dict[str, Any], shots: list[Path],
-                 sheet: QPixmap | None, dark: bool) -> None:
-        neu = (layout.get("frames") or [], layout.get("text_area"), list(shots), sheet, dark)
-        alt = (self.frames, self.text_area, self.shots, self.sheet, self.sheet_dark)
+                 sheet: QPixmap | None, place: QColor) -> None:
+        neu = (layout.get("frames") or [], layout.get("text_area"), list(shots), sheet, place)
+        alt = (self.frames, self.text_area, self.shots, self.sheet, self.place)
         if neu == alt:
             return
-        self.frames, self.text_area, self.shots, self.sheet, self.sheet_dark = neu
+        self.frames, self.text_area, self.shots, self.sheet, self.place = neu
         self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802
@@ -198,14 +197,14 @@ class SheetProgress(QWidget):
         weg.addRoundedRect(blatt, 14, 14)
         paint_shadow(p, blatt, 14, 10, 30, QColor(60, 50, 35), 0.16)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#EFEBE1"))
+        p.setBrush(BARE_SHEET)
         p.drawPath(weg)
         if self.sheet is not None and not self.sheet.isNull():
             p.save()
             p.setClipPath(weg)
             p.drawPixmap(blatt.toRect(), self.sheet)
             p.restore()
-        platz = PLACE_DARK if self.sheet_dark else PLACE_LIGHT
+        platz = self.place
         for i, f in enumerate(self.frames):
             kasten = QRectF(blatt.left() + f[0] * blatt.width(),
                             blatt.top() + f[1] * blatt.height(),
@@ -268,7 +267,7 @@ class FormatTile(QAbstractButton):
         #: it the tile showed a blank cream sheet, so a guest picking a format
         #: at Christmas saw no trace of the Christmas design they would get.
         self.sheet: QPixmap | None = None
-        self.sheet_dark = False
+        self.place = BARE_PLACE
         #: Whether the sheet goes over the pictures instead of behind them.
         #: A scene is artwork with holes cut in it and the photographs sit
         #: underneath, so a place drawn on top of it would stand over the
@@ -286,6 +285,8 @@ class FormatTile(QAbstractButton):
         self._was_held = False
         self._from = 0.0
         self._moved = 0.0
+        #: Where on the screen the finger came down last.
+        self.pressed_at = QPointF()
         self.pressed.connect(self._hold.start)
         self.released.connect(self._hold.stop)
 
@@ -299,6 +300,7 @@ class FormatTile(QAbstractButton):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         self._from = event.position().x()
         self._moved = 0.0
+        self.pressed_at = event.globalPosition()
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
@@ -331,12 +333,12 @@ class FormatTile(QAbstractButton):
         self.tile_name = name or layout.get("name", "")
         self.update()
 
-    def set_sheet(self, bild: QPixmap | None, dunkel: bool,
+    def set_sheet(self, bild: QPixmap | None, place: QColor,
                   ueber: bool = False) -> None:
-        if (bild is self.sheet and dunkel == self.sheet_dark
+        if (bild is self.sheet and place == self.place
                 and ueber == self.sheet_over):
             return
-        self.sheet, self.sheet_dark, self.sheet_over = bild, dunkel, ueber
+        self.sheet, self.place, self.sheet_over = bild, place, ueber
         self.update()
 
     def set_selected(self, on: bool) -> None:
@@ -375,7 +377,7 @@ class FormatTile(QAbstractButton):
             blatt.setWidth(blatt.height() * 1.5)
         blatt.moveCenter(innen.center())
         p.setPen(QPen(theme.with_alpha(theme.BONE, 0.25), 1))
-        p.setBrush(QColor("#EFEBE1"))
+        p.setBrush(BARE_SHEET)
         p.drawRoundedRect(blatt, 5, 5)
 
         def blatt_malen() -> None:
@@ -399,7 +401,7 @@ class FormatTile(QAbstractButton):
         # already painted, which here is the motif itself.
         p.save()
         p.setOpacity(1.0)
-        fuellung = PLACE_DARK if self.sheet_dark else PLACE_LIGHT
+        fuellung = self.place
         winkel = self.layout_data.get("angles") or []
         for i, f in enumerate(self.layout_data.get("frames") or []):
             kasten = QRectF(blatt.left() + f[0] * blatt.width(),
@@ -515,8 +517,8 @@ class FormatRow(QWidget):
 class FormatZoom(Overlay):
     """One template, large. What a 220 pixel sketch cannot answer.
 
-    Held down rather than tapped, so that looking closely never starts a
-    session by accident.
+    Tapped twice or held down. A single tap only chooses, so that looking
+    closely never gets in the way of taking the picture.
 
     The same enlargement as a picture from the gallery: the screen behind
     goes dark, the X sits in the top right corner, and a tap beside the
@@ -535,7 +537,7 @@ class FormatZoom(Overlay):
         put(self.close_btn, theme.STAGE_W - RAND - self.CLOSE, RAND,
             self.CLOSE, self.CLOSE)
         self.sheet: QPixmap | None = None
-        self.dark = False
+        self.place = BARE_PLACE
         #: Whether the sheet goes over the pictures instead of behind them.
         #: A scene is artwork with holes cut in it and the photographs sit
         #: underneath, so a place drawn on top of it would stand over the
@@ -546,8 +548,8 @@ class FormatZoom(Overlay):
         self.hide()
 
     def show_one(self, lay: dict[str, Any], name: str, blatt: QPixmap | None,
-                 dunkel: bool, ueber: bool = False) -> None:
-        self.data, self.title, self.sheet, self.dark = lay, name, blatt, dunkel
+                 place: QColor, ueber: bool = False) -> None:
+        self.data, self.title, self.sheet, self.place = lay, name, blatt, place
         self.sheet_over = ueber
         self.open()
         self.close_btn.raise_()
@@ -561,7 +563,7 @@ class FormatZoom(Overlay):
         blatt = QRectF(0, 0, self.SHEET_W, self.SHEET_H)
         blatt.moveCenter(QRectF(self.rect()).center() + QPointF(0, 10))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#EFEBE1"))
+        p.setBrush(BARE_SHEET)
         p.drawRoundedRect(blatt, 14, 14)
         def blatt_malen() -> None:
             if self.sheet is None or self.sheet.isNull():
@@ -575,7 +577,6 @@ class FormatZoom(Overlay):
 
         if not self.sheet_over:
             blatt_malen()
-        p.setBrush(PLACE_DARK if self.dark else PLACE_LIGHT)
         winkel = self.data.get("angles") or []
         for i, f in enumerate(self.data.get("frames") or []):
             kasten = QRectF(blatt.left() + f[0] * blatt.width(),
@@ -589,7 +590,7 @@ class FormatZoom(Overlay):
                 kasten = QRectF(-kasten.width() / 2, -kasten.height() / 2,
                                 kasten.width(), kasten.height())
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(PLACE_DARK if self.dark else PLACE_LIGHT)
+            p.setBrush(self.place)
             p.drawRoundedRect(kasten, 6, 6)
             p.setPen(QColor("#3C372F"))
             p.setFont(theme.font(min(84.0, kasten.height() * 0.46), bold=True))
@@ -779,7 +780,9 @@ class GuestScreen(QWidget):
         #: The format switch at the top of the start screen. One chip per
         #: enabled format; with a single one enabled there is nothing to
         #: switch and the row stays away entirely.
-        self.format_btns: list[Button] = []
+        self.format_btns: list[FormatTile] = []
+        #: When, where and on which template the last tap in the row landed.
+        self._last_tap: tuple[float, QPointF, str] | None = None
         #: The last tile in the row when not everything fits, and the grid
         #: it opens. Built once: a guest holding a tile down must not wait
         #: for widgets to be created.
@@ -865,7 +868,7 @@ class GuestScreen(QWidget):
         self.note_overlay.show_note(kopf, small or "Nichts weiter zu melden.")
         self.note_overlay.raise_()
 
-    def _sheet_thumb(self, stil: str | None = None) -> tuple[QPixmap | None, bool]:
+    def _sheet_thumb(self, stil: str | None = None) -> tuple[QPixmap | None, QColor]:
         """The thumbnail of one design, and whether it is dark.
 
         One per design and not one for the box: every tile on the start
@@ -885,20 +888,10 @@ class GuestScreen(QWidget):
             return zwischen[stil]
         pfad = self.backend.capture_dir / "layouts" / f"swatch-{stil}.png"
         if not pfad.exists():
-            return None, False
+            return None, BARE_PLACE
         bild = QPixmap(str(pfad))
-        dunkel = False
-        if not bild.isNull():
-            # Smooth, or Qt picks one pixel instead of averaging: a disco
-            # sheet with a bright spark in the corner counted as pale, and
-            # its placeholders then came out light grey on black.
-            punkt = bild.toImage().scaled(
-                1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
-                Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
-            dunkel = (punkt.red() * 299 + punkt.green() * 587
-                      + punkt.blue() * 114) / 1000 < 140
-        zwischen[stil] = (bild, dunkel)
-        return bild, dunkel
+        zwischen[stil] = (bild, self._place_on(bild))
+        return zwischen[stil]
 
     #: How wide a sheet is kept for a tile. The tile draws it 214 pixels
     #: across, so twice that is sharp on any edge the screen can show, and
@@ -924,16 +917,9 @@ class GuestScreen(QWidget):
         return Path(blatt), (Path(kunst) if kunst else None)
 
     @staticmethod
-    def _is_dark(bild: QPixmap) -> bool:
-        """Whether a sheet is dark enough to need pale places on it."""
-        # Smooth, or Qt picks one pixel instead of averaging: a disco sheet
-        # with a bright spark in the corner counted as pale, and its
-        # placeholders then came out light grey on black.
-        punkt = bild.toImage().scaled(
-            1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
-        return (punkt.red() * 299 + punkt.green() * 587
-                + punkt.blue() * 114) / 1000 < 140
+    def _place_on(bild: QPixmap) -> QColor:
+        """What an empty place on this sheet looks like."""
+        return BARE_PLACE if bild.isNull() else theme.place_on(theme.tone_of(bild))
 
     def _small(self, bild: QPixmap) -> QPixmap:
         """The same picture, no wider than a tile can show."""
@@ -943,7 +929,7 @@ class GuestScreen(QWidget):
                                   Qt.TransformationMode.SmoothTransformation)
 
     def _sheet_base(self, layout_id: str,
-                    draw: bool = True) -> tuple[QPixmap | None, bool]:
+                    draw: bool = True) -> tuple[QPixmap | None, QColor]:
         """The printed sheet without the pictures, at its full size.
 
         Kept until something about it changes. The backend draws it with the
@@ -961,26 +947,25 @@ class GuestScreen(QWidget):
                       s.event_subtitle, s.caption_font, s.caption_colour,
                       s.caption_size_mm)
         if schluessel == getattr(self, "_basis_key", None):
-            return self._basis_pix, self._basis_dunkel
+            return self._basis_pix, self._basis_platz
         try:
             pfad = self.backend.sheet_base(layout_id, draw=draw)
         except Exception:  # noqa: BLE001 - a missing sheet must not stop the screen
             log.exception("Drawing the sheet failed")
             pfad = None
         if pfad is None or not Path(pfad).exists():
-            return None, False
+            return None, BARE_PLACE
         bild = QPixmap(str(pfad))
         if bild.isNull():
             # Unreadable, so not kept: an empty picture in the slot would
             # leave the sheet blank for the rest of the evening.
-            return None, False
-        dunkel = self._is_dark(bild)
+            return None, BARE_PLACE
         self._basis_key = schluessel
-        self._basis_pix, self._basis_dunkel = bild, dunkel
-        return bild, dunkel
+        self._basis_pix, self._basis_platz = bild, self._place_on(bild)
+        return self._basis_pix, self._basis_platz
 
     def _tile_sheet(self, lay: dict[str, Any]
-                    ) -> tuple[QPixmap | None, bool, bool]:
+                    ) -> tuple[QPixmap | None, QColor, bool]:
         """The sheet behind one tile of the row, and which way round it goes.
 
         The tile used to get the background pattern alone, so a guest saw a
@@ -1016,33 +1001,33 @@ class GuestScreen(QWidget):
         voll = QPixmap(str(blatt))
         if voll.isNull():
             return ersatz
-        dunkel = self._is_dark(voll)
+        platz = self._place_on(voll)
         bild = self._small(voll if kunst is None else QPixmap(str(kunst)))
         if bild.isNull():
             return ersatz
-        zwischen[kennung] = (schluessel, bild, dunkel, kunst is not None)
-        return bild, dunkel, kunst is not None
+        zwischen[kennung] = (schluessel, bild, platz, kunst is not None)
+        return bild, platz, kunst is not None
 
     def _zoom_sheet(self, lay: dict[str, Any]
-                    ) -> tuple[QPixmap | None, bool, bool]:
+                    ) -> tuple[QPixmap | None, QColor, bool]:
         """The same sheet at full size, for the enlargement.
 
         Read when the view opens and dropped when the next one does: at this
         size one is worth two megabytes.
         """
         kennung = str(lay.get("id") or "")
-        bild, dunkel = self._sheet_base(kennung, draw=False)
+        bild, platz = self._sheet_base(kennung, draw=False)
         if bild is None:
             self._draw_sheets_soon()
             return self._tile_sheet(lay)
         _, kunst = self._sheet_file(kennung)
         if kunst is None:
             self._zoom_art = None
-            return bild, dunkel, False
+            return bild, platz, False
         self._zoom_art = QPixmap(str(kunst))
         if self._zoom_art.isNull():
-            return bild, dunkel, False
-        return self._zoom_art, dunkel, True
+            return bild, platz, False
+        return self._zoom_art, platz, True
 
     def _draw_sheets_soon(self) -> None:
         """Draw the missing sheets of the row, off the interface thread."""
@@ -1076,8 +1061,27 @@ class GuestScreen(QWidget):
         self.row_right.hide()
         self.format_zoom.hide()
 
+    #: Two taps this close together, in seconds and in pixels, open the large
+    #: view. Qt has a double click of its own, but it wants the second one
+    #: within five pixels of the first, and no fingertip on glass does that.
+    DOUBLE_TAP_S, DOUBLE_TAP_PX = 0.5, 70
+
+    def _tap_format(self, kachel: FormatTile) -> None:
+        """One tap chooses a template, two in a row show it large."""
+        jetzt, vorher = time.monotonic(), self._last_tap
+        self._last_tap = (jetzt, kachel.pressed_at, kachel.layout_id)
+        if vorher is not None and jetzt - vorher[0] < self.DOUBLE_TAP_S:
+            weg = kachel.pressed_at - vorher[1]
+            if math.hypot(weg.x(), weg.y()) < self.DOUBLE_TAP_PX:
+                # The one the first tap was meant for. Being chosen makes a
+                # tile grow, and by now another may lie under the finger.
+                self._last_tap = None
+                self._zoom_format(vorher[2])
+                return
+        self._pick_format(kachel.layout_id)
+
     def _zoom_format(self, layout_id: str) -> None:
-        """Hold a tile down and that one template fills the screen."""
+        """Tap a tile twice or hold it down, and it fills the screen."""
         layouts, namen = self._format_data
         lay = next((x for x in layouts if x["id"] == layout_id), None)
         if lay is None:
@@ -1150,7 +1154,7 @@ class GuestScreen(QWidget):
                 self.session.choose_layout(gewaehlt)
         while len(self.format_btns) < len(layouts):
             kachel = FormatTile(self.format_row)
-            kachel.clicked.connect(lambda _=False, k=kachel: self._pick_format(k.layout_id))
+            kachel.clicked.connect(lambda _=False, k=kachel: self._tap_format(k))
             kachel.held.connect(self._zoom_format)
             kachel.dragged.connect(self._drag_row)
             kachel.hide()
@@ -1518,12 +1522,12 @@ class GuestScreen(QWidget):
             self._show_sheet(False)
             return self._render_shot(view)
         leinwand = plan.get("canvas") or [3, 2]
-        bild, dunkel = self._sheet_base(plan.get("id", ""))
+        bild, platz = self._sheet_base(plan.get("id", ""))
         if bild is None:
             # Better the background on its own than a blank screen: the next
             # refresh picks the sheet up once it is there.
-            bild, dunkel = self._sheet_thumb()
-        self.sheet_view.set_plan(plan, shots, bild, dunkel)
+            bild, platz = self._sheet_thumb()
+        self.sheet_view.set_plan(plan, shots, bild, platz)
         hoehe = STAGE_H - 24
         breite = hoehe * (leinwand[0] / leinwand[1])
         place(self.sheet_view, (theme.STAGE_W - breite) / 2,
@@ -1871,7 +1875,7 @@ class GuestScreen(QWidget):
 
     def _copy_buttons(self) -> list[tuple[Button, int]]:
         """One button per number of copies, as many as the settings allow."""
-        hoechstens = max(1, int(self.settings.print_max_copies))
+        hoechstens = max(1, min(MAX_COPIES, int(self.settings.print_max_copies)))
         while len(self.copy_btns) < hoechstens:
             n = len(self.copy_btns) + 1
             # The first parameter swallows the button state Qt sends with

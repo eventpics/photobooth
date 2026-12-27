@@ -52,7 +52,9 @@ SCHEMES: dict[str, dict[str, str]] = {
     # "warm" with more yellow in the ground, for rooms lit by tungsten.
     "warmer": {
         "background": "#FBEFD4", "surface": "#FFFAEA", "text": "#241B10",
-        "primary": "#C96A10", "confirm": "#4C7A42",
+        # As far towards orange as white lettering on it stays readable. A
+        # shade lighter and theme.on() switches START to dark letters.
+        "primary": "#E96608", "confirm": "#4C7A42",
         "good": "#72C05C", "warn": "#D9A21B", "bad": "#B3382F",
     },
     # The next two take their main colour from the EventPics star vote at

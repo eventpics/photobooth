@@ -367,9 +367,8 @@ Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.
    Licht wie am Abend und tippe auf „Automatisch einmessen". Die Box sucht sich
    das Aufnahmelicht und misst darunter Belichtung, Weißabgleich und Fokus.
    Das dauert etwa zehn Sekunden.
-4. **EventPics.** Den API-Schlüssel des Events per QR-Code vor die Kamera
-   halten oder als Datei auf dem USB-Stick einlesen. Danach Event und Album
-   auswählen.
+4. **EventPics.** Den API-Schlüssel des Events als QR-Code vor die Kamera
+   halten. Danach Event und Album auswählen.
 5. **USB-Stick.** Einen Stick anstecken, die Box legt dort jede Aufnahme ab.
    Das ist die Sicherung, die auch ohne Netz funktioniert.
 

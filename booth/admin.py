@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 from booth import palette
+from booth.session import MAX_COPIES
 
 
 log = logging.getLogger(__name__)
@@ -59,14 +60,14 @@ def _distance(section, key, label, help_="", **kw):
             "type": "distance", "min": 0.3, "max": 5.0, "step": 0.1, **kw}
 
 
-def _choice(section, key, label, options, help_="", nested=""):
+def _choice(section, key, label, options, help_="", nested="", **kw):
     """A choice among fixed options.
 
     Not a text field: anyone typing here will mistype, and the keyboard covers
     exactly the explanation they need while they do it.
     """
     field = {"section": section, "key": key, "label": label, "help": help_,
-             "type": "choice", "options": list(options)}
+             "type": "choice", "options": list(options), **kw}
     if nested:
         field["nested"] = nested
     return field
@@ -118,38 +119,41 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
         _distance("camera", "lens_position", "Fokus",
                   "Entfernung, in der scharf gestellt wird", nested="controls"),
         _choice("camera", "noise_reduction", "Körnung glätten", [
-            ("fast", "Wenig, Details bleiben"),
+            ("fast", "Wenig (normal)"),
             ("high", "Stark, Haut wird weich"),
             ("minimal", "Fast gar nicht"),
             ("off", "Aus"),
-        ], "Bei wenig Licht arbeitet die Box mit hoher Verstärkung, und starkes "
-           "Glätten nimmt dann die Hautstruktur und die Haare mit dem Korn weg. "
-           "Wenig ist für eine Fotobox richtig: etwas Korn sieht man auf einem "
-           "Abzug kaum, matschige Gesichter schon.", nested="controls"),
+        ], "Normal ist „Wenig“: Etwas Korn sieht man auf einem Abzug kaum, "
+           "weichgezeichnete Gesichter schon.", nested="controls",
+           # What the camera does when nothing is stored, see
+           # hardware/camera.py. Without it the field stood there empty.
+           default="fast"),
     ],
     "Ablauf": [
-        _num("booth", "countdown_s", "Countdown je Bild", "Sekunden", min=1, max=15),
+        _num("booth", "countdown_s", "Countdown je Bild", "", min=1, max=15, unit="s"),
         _num("booth", "await_s", "Warten auf den Auslöser",
-             "Sekunden. Danach wird die Sitzung verworfen.", min=10, max=300),
+             "Danach wird die Sitzung verworfen.", min=10, max=300, unit="s"),
         _num("booth", "review_s", "Bild zur Prüfung zeigen",
-             "Sekunden. Die Gäste können jederzeit selbst weiter.", min=5, max=180),
-        _num("booth", "done_s", "Ergebnis zeigen", "Sekunden", min=5, max=180),
+             "Die Gäste können jederzeit selbst weiter.", min=5, max=180, unit="s"),
+        _num("booth", "done_s", "Ergebnis zeigen", "", min=5, max=180, unit="s"),
     ],
     "Bilder und Druck": [
         _bool("booth", "printing_enabled", "Drucken erlauben",
-              "Fragt auf dem Ergebnisbildschirm „Ausdrucken?“, sobald ein Drucker da ist"),
-        _slider("booth", "print_max_copies", "Ausdrucke je Bild",
-                "Wie oft ein Gast dasselbe Bild drucken darf. Die Box fragt erst "
-                "„Ausdrucken?“ und dann „Wie oft?“, und mehr als diese Zahl steht "
-                "nicht zur Auswahl.", min=1, max=6, step=1, default=4),
+              "Nach jedem Bild fragt die Box „Ausdrucken?“, sobald ein Drucker "
+              "angesteckt ist."),
+        # Buttons and not a slider: four values, all of them in view.
+        _num("booth", "print_max_copies", "Ausdrucke je Bild",
+             "So oft darf ein Gast dasselbe Bild höchstens drucken.",
+             min=1, max=MAX_COPIES, default=MAX_COPIES, widget="segments"),
         _bool("booth", "gallery_enabled", "Letzte Bilder auf der Startseite",
-              "Zeigt sie neben dem Livebild, zum Nachdrucken. Aus gutem Grund aus: "
-              "jeder an der Box sieht damit die Bilder aller Vorgänger."),
+              "Neben dem Livebild, zum Nachdrucken. Jeder an der Box sieht damit "
+              "auch die Bilder der anderen."),
         # Six at most: seven would be 968 pixels tall and would hit the bar
         # at the top. Six a side is twelve - divisible by three and by four,
         # so every series is shown complete.
         _num("booth", "gallery_count", "Bilder je Seite",
-             "Wie viele links und rechts stehen", min=1, max=6),
+             "So viele stehen links und so viele rechts vom Livebild.",
+             min=1, max=6, widget="segments"),
     ],
     "EventPics-Galerie": [
         _bool("eventpics", "enabled", "Bilder in die Galerie laden",
@@ -203,14 +207,14 @@ ADVANCED: dict[str, list[dict[str, Any]]] = {
         _num("gpio", "light_pin", "Licht (PWM)", "GPIO-Nummer, Vorgabe 18", min=0, max=27),
         _num("gpio", "shutter_pin", "Auslöseknopf", "GPIO-Nummer, Vorgabe 17", min=0, max=27),
         _num("gpio", "light_pwm_frequency", "PWM-Frequenz",
-             "Hertz. Zu niedrig gibt Streifen im Bild, zu hoch kommt das MOSFET-Modul "
+             "Zu niedrig gibt Streifen im Bild, zu hoch kommt das MOSFET-Modul "
              "nicht mehr mit und das Dimmen wird unbrauchbar. 2000 ist gemessen gut.",
-             min=1, max=20000, step=10),
+             min=1, max=20000, step=10, unit="Hz"),
         _num("gpio", "light_ramp_ms", "Vorlaufzeit des Lichts",
-             "Millisekunden, die das Aufnahmelicht vor dem Auslösen angeht. Kurz ist "
+             "So lange vor dem Auslösen geht das Aufnahmelicht an. Kurz ist "
              "angenehmer für die Gäste und spart Wärme; eine Leuchte, die über Funk "
              "angesprochen wird, braucht mehr Vorlauf als eine am GPIO.",
-             min=100, max=2000, step=50),
+             min=100, max=2000, step=50, unit="ms"),
     ],
     "Licht": [
         _text("light", "dmx_port", "DMX-Anschluss",
@@ -337,6 +341,10 @@ def read_settings(config) -> dict[str, Any]:
         elif field["type"] == "secret":
             from .eventpics import maskieren  # noqa: PLC0415
             raw = maskieren(str(raw or ""))
+        elif field["type"] == "number" and raw is not None:
+            # A limit may have been lowered since the value was stored, and a
+            # row of four buttons cannot show a six.
+            raw = max(field.get("min", raw), min(field.get("max", raw), raw))
         values[path] = raw
     from .layouts import build_layouts  # noqa: PLC0415
     from .overlays import BACKGROUNDS, FONTS, GROUPS  # noqa: PLC0415

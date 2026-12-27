@@ -449,20 +449,15 @@ To test it, take a photograph and tap "Drucken".
 ### The EventPics gallery
 
 For the box to upload, it needs the event's API key. That is thirty-odd random
-characters, which nobody types on a touchscreen, so there are two ways in under
-Einstellungen → EventPics:
+characters, which nobody likes to type on a touchscreen, so under
+Einstellungen → EventPics-Galerie you scan it as a QR code: a screen of its own
+shows the live image large, with the camera focusing and exposing for itself,
+and every frame is looked at until a code is found. Hold it a hand's breadth to
+an arm's length in front of the camera. This needs `zbar-tools`, which
+`install-pi.sh` fetches; without it the page says so and leaves typing it in.
 
-- **From the USB stick.** A file `fotobox-eventpics.txt` in the root of the
-  stick with the key in it. The box reads it and deletes it afterwards — an
-  access key has no business on a stick that later ends up among guests.
-- **Scanning a code.** A screen of its own shows the live image large, with the
-  camera focusing and exposing for itself, and every frame is looked at until a
-  code is found. Hold it a hand's breadth to an arm's length in front of the
-  camera. This needs `zbar-tools`, which `install-pi.sh` fetches; without it
-  the page says so and sticks to the USB route.
-
-On the code and in the file the key may stand on its own. Also recognised are
-`apikey=…`, JSON with `apiKey` and `eventpics://setup?apiKey=…`. The box then
+On the code the key may stand on its own. Also recognised are `apikey=…`, JSON
+with `apiKey` and `eventpics://setup?apiKey=…`. The box then
 fetches the list of events and albums with the key, and you pick on the same
 page where the pictures go. The key lands in `config.json`, which is in
 `.gitignore` and which `tools/deploy.sh` leaves alone.

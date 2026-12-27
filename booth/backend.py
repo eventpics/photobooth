@@ -130,7 +130,8 @@ def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
     from PIL import Image  # noqa: PLC0415
 
     from booth.layouts import PAPER_MM  # noqa: PLC0415
-    from booth.overlays import build_background, draw_caption  # noqa: PLC0415
+    from booth.overlays import (BACKGROUNDS, build_background,  # noqa: PLC0415
+                                draw_caption)
 
     from booth.scenes import build_scenes, overlay_path  # noqa: PLC0415
 
@@ -175,8 +176,11 @@ def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
     if gross is None or gross.full_bleed or gross.text_area is None:
         return None
     canvas = (breit, round(breit * gross.canvas[1] / gross.canvas[0]))
+    # The paper colour is part of the name: the picture is kept for good, and
+    # a design whose colour changes with an update has to be drawn again.
     roh = "|".join(str(x) for x in (layout_id, background, title, subtitle,
-                                    font, colour, size_mm, breit))
+                                    font, colour, size_mm, breit,
+                                    (BACKGROUNDS.get(background) or {}).get("base")))
     ziel = out_dir / f"base-{hashlib.sha1(roh.encode()).hexdigest()[:12]}.png"
     if ziel.exists():
         return ziel
@@ -748,20 +752,6 @@ class Backend:
             })
         return {"ok": True, "events": events}
 
-    def eventpics_setup(self, source: str = "usb") -> dict[str, Any]:
-        """Take the key off the USB stick.
-
-        Reading it off a code used to be in here too, as one photograph taken
-        the moment the button was pressed, with the focus and the exposure the
-        booth stands calibrated at. A code held up to the lens is a bright
-        blur in such a picture, and the screen only ever said that nothing had
-        been found. That way is gone; the scanning screen looks at the live
-        image instead, with the camera focusing for itself.
-        """
-        if source != "usb":
-            raise ValueError(f"Unbekannte Quelle: {source}")
-        return self.eventpics.vom_stick(self.usb)
-
     def scan_begin(self) -> None:
         """Camera ready for something held up close. Always paired with the end."""
         self.camera.begin_close_up()
@@ -810,7 +800,6 @@ class Backend:
         data = self.eventpics.status()
         data["queue"] = self.journal.stats("eventpics")
         data["qr_possible"] = self.eventpics.qr_moeglich()
-        data["usb_present"] = bool(self.usb.status()["present"]) if self.usb else False
         return data
 
     def compose_preview(self, layout_id: str, background: str, title: str, subtitle: str,

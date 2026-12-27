@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QRectF
+from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
@@ -130,6 +130,38 @@ def readable(colour: QColor, background: QColor, target: float = 4.5) -> QColor:
             return ergebnis
         schritt += 0.04
     return ergebnis
+
+
+def is_dark(colour: QColor) -> bool:
+    """Whether a sheet of this colour needs pale places and pale lettering."""
+    return (colour.red() * 299 + colour.green() * 587 + colour.blue() * 114) / 1000 < 140
+
+
+def tone_of(bild) -> QColor:
+    """The colour a whole picture averages out to.
+
+    Smooth, or Qt picks one pixel instead of averaging: a disco sheet with a
+    bright spark in the corner counted as pale.
+    """
+    return bild.toImage().scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
+
+
+def place_on(sheet: QColor) -> QColor:
+    """The stand-in for a photograph, in the tone of the sheet it lies on.
+
+    It used to be one grey for every sheet. Three quarters of a sheet are
+    places, so on "Sand" the eye saw grey and white and no sand at all. The
+    brightness is still that of the old grey, only the tint follows the
+    sheet, and on a white one it is as neutral as before.
+    """
+    mitte = (sheet.red() + sheet.green() + sheet.blue()) / 3
+    hell, kraft = (204, 0.35) if is_dark(sheet) else (146, 1.3)
+
+    def kanal(wert: int) -> int:
+        return max(0, min(255, round(hell + (wert - mitte) * kraft)))
+
+    return QColor(kanal(sheet.red()), kanal(sheet.green()), kanal(sheet.blue()))
 
 
 # The colours themselves. Every one is a live object: `apply()` rewrites them

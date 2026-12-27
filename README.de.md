@@ -467,21 +467,16 @@ ansetzen. Zum Testen ein Foto machen und auf „Drucken" tippen.
 ### EventPics-Galerie
 
 Soll die Box hochladen, braucht sie den API-Schlüssel des Events. Der ist über
-dreißig zufällige Zeichen lang, die niemand auf einem Touchscreen tippt. Unter
-Einstellungen → EventPics gibt es darum zwei Wege hinein:
+dreißig zufällige Zeichen lang, die niemand gern auf einem Touchscreen tippt.
+Unter Einstellungen → EventPics-Galerie scannst du ihn darum als QR-Code: Ein
+eigener Bildschirm zeigt das Livebild groß, die Kamera stellt dabei selbst
+scharf und belichtet selbst, und jedes Bild wird angeschaut, bis ein Code
+gefunden ist. Halte ihn eine Handbreit bis einen Arm weit vor die Kamera. Dafür
+muss `zbar-tools` installiert sein, `install-pi.sh` holt es mit; fehlt es, sagt
+die Seite das, und es bleibt das Eintippen.
 
-- **Vom USB-Stick.** Eine Datei `fotobox-eventpics.txt` im Hauptverzeichnis des
-  Sticks, mit dem Schlüssel darin. Die Box liest sie und löscht sie danach: Ein
-  Zugangsschlüssel hat auf einem Stick nichts zu suchen, der später unter
-  Gästen herumliegt.
-- **QR-Code scannen.** Ein eigener Bildschirm zeigt das Livebild groß, die
-  Kamera stellt dabei selbst scharf und belichtet selbst, und jedes Bild wird
-  angeschaut, bis ein Code gefunden ist. Halte ihn eine Handbreit bis einen Arm
-  weit vor die Kamera. Dafür muss `zbar-tools` installiert sein, `install-pi.sh`
-  holt es mit; fehlt es, sagt die Seite das und bleibt beim Stick.
-
-Auf dem Code und in der Datei darf der Schlüssel allein stehen. Erkannt werden
-außerdem `apikey=…`, JSON mit `apiKey` und `eventpics://setup?apiKey=…`.
+Auf dem Code darf der Schlüssel allein stehen. Erkannt werden außerdem
+`apikey=…`, JSON mit `apiKey` und `eventpics://setup?apiKey=…`.
 Danach holt die Box mit dem Schlüssel die Liste der Events und Alben, und du
 wählst auf derselben Seite aus, wohin die Bilder gehen. Der Schlüssel landet in
 `config.json`, die in `.gitignore` steht und die `tools/deploy.sh` nicht

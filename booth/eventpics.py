@@ -75,16 +75,11 @@ def maskieren(schluessel: str, sichtbar: int = 4) -> str:
     return schluessel[:sichtbar] + "*" * (len(schluessel) - sichtbar)
 
 
-#: Name of the file on the USB stick the credentials are read from.
-SETUP_DATEI = "fotobox-eventpics.txt"
-
-
 def zugang_lesen(text: str) -> dict[str, str]:
     """Pull credentials out of a piece of text.
 
-    Deliberately accepts several spellings, because the text may come from a
-    QR code, a text file or the clipboard, and nobody should have to memorise
-    one particular shape:
+    Deliberately accepts several spellings, because nobody who makes a QR code
+    for this should have to memorise one particular shape:
 
         abcd1234...                        the key on its own
         apikey=abcd1234...                 lines with = or :
@@ -198,38 +193,6 @@ class EventPicsTarget:
         if geaendert:
             self.config.save()
         return geaendert
-
-    def vom_stick(self, usb) -> dict[str, Any]:
-        """Take credentials from a file on the USB stick.
-
-        The second route, for when the camera is not up to it. On the stick
-        the key sits in a text file that takes a second to write at a
-        computer. Only the key is taken over.
-
-        The file is deleted afterwards: an access key has no business on a
-        stick that later ends up among guests.
-        """
-        mount = usb.find_mount() if usb else None
-        if mount is None:
-            return {"ok": False, "error": "Kein USB-Stick angesteckt"}
-        datei = Path(mount) / SETUP_DATEI
-        if not datei.exists():
-            return {"ok": False, "error": f"Keine Datei {SETUP_DATEI} auf dem Stick"}
-        try:
-            text = datei.read_text(encoding="utf-8", errors="ignore")[:2000]
-        except OSError as exc:
-            return {"ok": False, "error": f"Datei nicht lesbar: {exc}"}
-        gefunden = zugang_lesen(text)
-        if not gefunden.get("api_key"):
-            return {"ok": False, "error": "In der Datei steht kein Schlüssel"}
-        geaendert = self.uebernehmen(gefunden)
-        try:
-            datei.unlink(missing_ok=True)
-        except OSError:
-            log.warning("Setup-Datei liess sich nicht loeschen")
-        if self.events is not None:
-            self.events.add("EventPics-Zugang vom USB-Stick übernommen", "good")
-        return {"ok": True, "uebernommen": geaendert, "quelle": "USB-Stick"}
 
     @staticmethod
     def qr_moeglich() -> bool:

@@ -36,6 +36,11 @@ ACCENT = theme.BONE
 OK = theme.OK_INK
 ERR = theme.ERR_INK
 
+#: One setting per line: its name and the sentence under it.
+ROW_TITLE_PX, ROW_HELP_PX = 17, 14
+#: Air above and below the words of such a line.
+ROW_PAD = 13
+
 
 def style() -> str:
     """The settings screen stylesheet, built from the palette.
@@ -53,6 +58,10 @@ QFrame#card {{ background: {CARD.name()}; border: 1px solid {LINE.name()}; borde
 QLabel#h2 {{ font-size: 13px; font-weight: 600; color: {MUTED.name()}; letter-spacing: 1px; }}
 QLabel#h3 {{ font-size: 13px; font-weight: 600; color: {MUTED.name()}; letter-spacing: 1px; }}
 QLabel#label {{ font-size: 15px; }}
+QLabel#rowTitle {{ font-size: {ROW_TITLE_PX}px; }}
+QLabel#rowTitle:disabled {{ color: {FAINT.name()}; }}
+QLabel#rowHelp {{ font-size: {ROW_HELP_PX}px; color: {MUTED.name()}; }}
+QLabel#rowHelp:disabled {{ color: {FAINT.name()}; }}
 QLabel#help {{ font-size: 13px; color: {MUTED.name()}; }}
 QLabel#sub {{ font-size: 14px; color: {MUTED.name()}; }}
 QLabel#measured {{ font-size: 13px; color: {MUTED.name()}; }}
@@ -70,6 +79,22 @@ QPushButton#input {{ background: {CARD.name()}; border: 1px solid {LINE_2.name()
                      border-radius: 8px; text-align: left; padding: 14px 14px;
                      font-size: 16px; }}
 QPushButton#input:pressed {{ border-color: {t.AMBER.name()}; }}
+QPushButton#choice {{ background: {CARD.name()}; border: 1px solid {LINE_2.name()};
+                      border-radius: 8px; text-align: left; font-size: 16px;
+                      padding: 14px {ChoiceControl.ARROW_W}px 14px {ChoiceControl.PAD}px; }}
+QPushButton#choice:pressed {{ border-color: {t.AMBER.name()}; }}
+QPushButton#value {{ background: {CARD.name()}; border: 1px solid {LINE_2.name()};
+                     border-radius: 8px; padding: 12px 6px; font-size: 17px; }}
+QPushButton#value:pressed {{ border-color: {t.AMBER.name()}; }}
+QPushButton#segment {{ background: {CARD.name()}; color: {FG.name()};
+                       border: 1px solid {LINE_2.name()}; padding: 13px 14px; }}
+QPushButton#segment:pressed {{ background: {t.PRESSED.name()}; }}
+QPushButton#segment[on="true"] {{ background: {ACCENT.name()}; color: {t.INK_2.name()};
+                                  border-color: {ACCENT.name()}; font-weight: 600; }}
+QPushButton#segment:disabled {{ color: {FAINT.name()}; border-color: {LINE.name()}; }}
+QPushButton#segment[on="true"]:disabled {{ background: {FAINT.name()};
+                                           border-color: {FAINT.name()};
+                                           color: {t.INK_2.name()}; }}
 QPushButton#step {{ background: {CARD.name()}; border: 1px solid {LINE_2.name()};
                     border-radius: 8px; font-size: 24px; padding: 0;
                     min-width: 52px; max-width: 52px; min-height: 48px; max-height: 48px; }}
@@ -153,14 +178,67 @@ def field(title: str, help_text: str, control: QWidget) -> QWidget:
     if help_text:
         box.addWidget(label(help_text, "help", wrap=True))
     box.addSpacing(4)
-    box.addWidget(control)
+    if control.maximumWidth() < 5000:
+        # A control that knows how wide it wants to be stays at the left,
+        # under its own name. Without the word Qt puts it in the middle.
+        box.addWidget(control, 0, Qt.AlignmentFlag.AlignLeft)
+    else:
+        box.addWidget(control)
     box.addStretch(1)
+    return wrap
+
+
+def setting_row(title: str, help_text: str, control: QWidget) -> QWidget:
+    """One setting on one line: what it is on the left, the control on the right.
+
+    The way every page with room to spare is laid out. In columns the names
+    were cut off and a slider was left with 24 pixels to move in.
+    """
+    wrap = QWidget()
+    row = QHBoxLayout(wrap)
+    row.setContentsMargins(0, ROW_PAD, 0, ROW_PAD)
+    row.setSpacing(32)
+    words = QVBoxLayout()
+    words.setSpacing(3)
+    words.addStretch(1)
+    words.addWidget(label(title, "rowTitle", wrap=True))
+    if help_text:
+        words.addWidget(label(help_text, "rowHelp", wrap=True))
+    words.addStretch(1)
+    row.addLayout(words, 1)
+    row.addWidget(control, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    return wrap
+
+
+def hairline() -> QFrame:
+    line = QFrame()
+    line.setFixedHeight(1)
+    line.setStyleSheet(f"background: {LINE.name()};")
+    return line
+
+
+def stacked(rows: list[QWidget]) -> QWidget:
+    """Setting rows under each other, with a hairline between them."""
+    wrap = QWidget()
+    box = QVBoxLayout(wrap)
+    box.setContentsMargins(0, 0, 0, 0)
+    box.setSpacing(0)
+    for i, row in enumerate(rows):
+        if i:
+            box.addWidget(hairline())
+        box.addWidget(row)
     return wrap
 
 
 # -- number -----------------------------------------------------------------------------
 class NumberControl(QWidget):
+    """Minus, the value with its unit, plus. A tap on the value opens the keypad."""
+
     changed = Signal(float)
+
+    #: Wide enough for "20000 Hz" and no wider: the two buttons belong to the
+    #: number between them, not to the edges of the page.
+    VALUE_W = 138
 
     def __init__(self, keyboard, title: str, value: float | None, minimum: float | None,
                  maximum: float | None, step: float = 1, unit: str = "",
@@ -169,20 +247,20 @@ class NumberControl(QWidget):
         self.keyboard = keyboard
         self.title = title
         self.minimum, self.maximum, self.step = minimum, maximum, step
+        self.unit = unit
         self.decimals = decimals
         self.value = value if value is not None else (minimum or 0)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         self.minus = button("−", "step", lambda: self._nudge(-1))
-        self.shown = button("", "input", self._type)
-        self.shown.setMinimumHeight(48)
+        self.shown = button("", "value", self._type)
+        self.shown.setFixedSize(self.VALUE_W, 50)
         self.plus = button("+", "step", lambda: self._nudge(1))
         row.addWidget(self.minus)
-        row.addWidget(self.shown, 1)
+        row.addWidget(self.shown)
         row.addWidget(self.plus)
-        if unit:
-            row.addWidget(label(unit, "sub"))
+        self.setFixedWidth(self.VALUE_W + 2 * (54 + 8))
         self._show()
 
     def set_value(self, value: float) -> None:
@@ -198,7 +276,8 @@ class NumberControl(QWidget):
 
     def _show(self) -> None:
         text = f"{self.value:.{self.decimals}f}" if self.decimals else str(int(round(self.value)))
-        self.shown.setText(text.replace(".", ","))
+        # The unit belongs to the number, so it stands in the field with it.
+        self.shown.setText(f"{text} {self.unit}".strip().replace(".", ","))
 
     def _nudge(self, direction: int) -> None:
         new = self._clamp(self.value + direction * self.step)
@@ -226,8 +305,50 @@ class NumberControl(QWidget):
 
 
 # -- switches ---------------------------------------------------------------------------
+class Segments(QWidget):
+    """A few fixed values side by side, each of them one tap away.
+
+    Up to six values this beats a slider and a list: all of them are in
+    view, and nothing has to be aimed at or opened first.
+    """
+
+    changed = Signal(object)
+
+    def __init__(self, options: list[tuple[Any, str]], current: Any,
+                 width: int = 58) -> None:
+        super().__init__()
+        self.current = current
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        self.buttons: dict[Any, QPushButton] = {}
+        for value, name in options:
+            b = button(name, "segment")
+            b.setMinimumWidth(width)
+            b.setFixedHeight(50)
+            b.clicked.connect(lambda _=False, v=value: self._pick(v))
+            self.buttons[value] = b
+            row.addWidget(b)
+        self.set_value(current)
+
+    def set_value(self, value: Any) -> None:
+        self.current = value
+        for key, b in self.buttons.items():
+            set_on(b, key == value)
+
+    def set_name(self, value: Any, name: str) -> None:
+        self.buttons[value].setText(amp(name))
+
+    def _pick(self, value: Any) -> None:
+        if value != self.current:
+            self.set_value(value)
+            self.changed.emit(value)
+
+
 class Toggle(QAbstractButton):
-    """A box with text beside it; the whole row is tappable."""
+    """A line with a switch at its end; the whole line is tappable."""
+
+    SWITCH_W, SWITCH_H = 62, 34
 
     def __init__(self, title: str, help_text: str, checked: bool) -> None:
         super().__init__()
@@ -241,13 +362,21 @@ class Toggle(QAbstractButton):
     def hasHeightForWidth(self) -> bool:  # noqa: N802
         return True
 
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
-        text_w = max(50, width - 46)
-        h = QFontMetricsF(theme.font(15)).height()
+    def _heights(self, width: float) -> tuple[float, float, float]:
+        """How wide the words may be, and how tall the name and the note get."""
+        text_w = max(50.0, width - self.SWITCH_W - 32)
+        flags = int(Qt.TextFlag.TextWordWrap)
+        name = QFontMetricsF(theme.font(ROW_TITLE_PX)).boundingRect(
+            QRectF(0, 0, text_w, 1000), flags, self.title).height()
+        note = 0.0
         if self.help_text:
-            h += 3 + QFontMetricsF(theme.font(13)).boundingRect(
-                QRectF(0, 0, text_w, 1000), int(Qt.TextFlag.TextWordWrap), self.help_text).height()
-        return round(max(34, h + 14))
+            note = 3 + QFontMetricsF(theme.font(ROW_HELP_PX)).boundingRect(
+                QRectF(0, 0, text_w, 1000), flags, self.help_text).height()
+        return text_w, name, note
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        _, name, note = self._heights(width)
+        return math.ceil(max(self.SWITCH_H, name + note) + 2 * ROW_PAD)
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(300, self.heightForWidth(300))
@@ -256,32 +385,29 @@ class Toggle(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        box = QRectF(1, 7, 28, 28)
-        if self.isChecked():
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(ACCENT)
-            p.drawRoundedRect(box, 6, 6)
-            pen = QPen(QColor("#FFFFFF"), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                       Qt.PenJoinStyle.RoundJoin)
-            p.setPen(pen)
-            x0, y0 = box.left(), box.top()
-            p.drawPolyline([QPointF(x0 + 7, y0 + 15), QPointF(x0 + 12, y0 + 20),
-                            QPointF(x0 + 21, y0 + 9)])
-        else:
-            p.setPen(QPen(LINE_2 if not self.isDown() else ACCENT, 2))
-            p.setBrush(CARD)
-            p.drawRoundedRect(box.adjusted(1, 1, -1, -1), 6, 6)
-        x = 46
+        track = QRectF(self.width() - self.SWITCH_W, (self.height() - self.SWITCH_H) / 2,
+                       self.SWITCH_W, self.SWITCH_H)
+        on = self.isChecked()
+        p.setPen(Qt.PenStyle.NoPen)
+        fill = theme.SAGE if on else LINE_2
+        p.setBrush(theme.mix(fill, FG, 0.18) if self.isDown() else fill)
+        p.drawRoundedRect(track, self.SWITCH_H / 2, self.SWITCH_H / 2)
+        knob = QRectF(0, 0, self.SWITCH_H - 8, self.SWITCH_H - 8)
+        knob.moveCenter(QPointF(track.right() - self.SWITCH_H / 2 if on
+                                else track.left() + self.SWITCH_H / 2, track.center().y()))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(knob)
+
+        text_w, name, note = self._heights(self.width())
+        top = (self.height() - name - note) / 2
+        flags = int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap)
         p.setPen(FG)
-        p.setFont(theme.font(15))
-        fm = QFontMetricsF(theme.font(15))
-        p.drawText(QRectF(x, 7, self.width() - x, fm.height()), Qt.AlignmentFlag.AlignLeft,
-                   self.title)
+        p.setFont(theme.font(ROW_TITLE_PX))
+        p.drawText(QRectF(0, top, text_w, name + 1), flags, self.title)
         if self.help_text:
             p.setPen(MUTED)
-            p.setFont(theme.font(13))
-            p.drawText(QRectF(x, 7 + fm.height() + 3, self.width() - x, self.height()),
-                       int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), self.help_text)
+            p.setFont(theme.font(ROW_HELP_PX))
+            p.drawText(QRectF(0, top + name + 3, text_w, note), flags, self.help_text)
         p.end()
 
 
@@ -291,6 +417,8 @@ class SliderControl(QWidget):
 
     changed = Signal(float)
     STEPS = 400
+    #: What the figure at the end takes. The rest is the way the knob has.
+    VALUE_W = 104
 
     def __init__(self, spec: dict[str, Any], value: float | None) -> None:
         super().__init__()
@@ -340,7 +468,7 @@ class SliderControl(QWidget):
         return f"{round(v * 100) / 100:g}".replace(".", ",")
 
     def _track(self) -> QRectF:
-        return QRectF(16, self.height() / 2 - 4, self.width() - 16 - 150, 8)
+        return QRectF(16, self.height() / 2 - 4, self.width() - 32 - self.VALUE_W, 8)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         self.dragging = True
@@ -378,7 +506,7 @@ class SliderControl(QWidget):
         p.drawEllipse(QRectF(x - 15, self.height() / 2 - 15, 30, 30))
         p.setPen(FG)
         p.setFont(theme.font(15, weight=QFont.Weight.DemiBold))
-        p.drawText(QRectF(self.width() - 140, 0, 140, self.height()),
+        p.drawText(QRectF(self.width() - self.VALUE_W, 0, self.VALUE_W, self.height()),
                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), self.text())
         p.end()
 
@@ -428,13 +556,19 @@ class TextControl(QPushButton):
 
 # -- choosing ---------------------------------------------------------------------------
 class ChoiceControl(QPushButton):
-    """Shows the choice; a tap opens a large list."""
+    """Shows the choice; a tap opens a large list.
+
+    As wide as its longest entry and no wider. Stretched over the page it
+    was one long empty box with a word at its left end.
+    """
 
     changed = Signal(str)
+    PAD, ARROW_W = 16, 46
+    MIN_W, MAX_W = 200, 520
 
     def __init__(self, chooser, title: str, options: list[tuple[str, str]], current: str) -> None:
         super().__init__()
-        self.setObjectName("input")
+        self.setObjectName("choice")
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.chooser = chooser
         self.title = title
@@ -455,7 +589,25 @@ class ChoiceControl(QPushButton):
 
     def _show(self) -> None:
         names = dict(self.options)
-        self.setText(amp(names.get(self.current) or "bitte wählen") + "   ⌄")
+        text = names.get(self.current) or "bitte wählen"
+        masse = QFontMetricsF(theme.font(16))
+        rand = self.PAD + self.ARROW_W + 4
+        breit = max(masse.horizontalAdvance(str(n)) for n in [text, *names.values()])
+        self.setFixedWidth(math.ceil(max(self.MIN_W, min(self.MAX_W, breit + rand))))
+        self.setText(amp(masse.elidedText(str(text), Qt.TextElideMode.ElideRight,
+                                          self.width() - rand)))
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        # The arrow is drawn and not part of the text, so that it always sits
+        # at the right end, whatever the name before it.
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(MUTED, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        x, y = self.width() - self.ARROW_W / 2 - 2, self.height() / 2
+        p.drawPolyline([QPointF(x - 6, y - 3), QPointF(x, y + 3), QPointF(x + 6, y - 3)])
+        p.end()
 
     def _chosen(self, value: str) -> None:
         if value != self.current:
@@ -855,12 +1007,17 @@ class ChoiceTile(QAbstractButton):
 
     The editor used to have two gestures on one tile, a tap to design it and
     a tick to release it, and nobody could tell them apart. Here there is
-    one: tapping releases the template and shows it in the preview at the
-    same time. Tapping again takes it back. What is released carries the
-    accent ring and a tick, what is not is quiet.
+    one: tapping shows the template in the preview and releases it. Tapping
+    the one in the preview again takes it back.
+
+    Two marks, for two different things. The amber ring is the template in
+    the preview, the same ring the guests see around the one they chose. The
+    number is its place in their row, so whatever has one is released.
     """
 
-    W, H = 185, 152
+    #: Four of them and three gaps of 14 are exactly as wide as the buttons
+    #: above the catalogue.
+    W, H = 200, 160
     NAME_H = 26
 
     def __init__(self, design: dict[str, Any], layout: dict[str, Any],
@@ -876,6 +1033,7 @@ class ChoiceTile(QAbstractButton):
         self.place = 0
         self.shown = False
         self.pixmap: QPixmap | None = None
+        self.tone = QColor(design.get("base", "#FFFFFF"))
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedSize(self.W, self.H)
 
@@ -903,6 +1061,8 @@ class ChoiceTile(QAbstractButton):
 
     def set_pixmap(self, pixmap: QPixmap) -> None:
         self.pixmap = pixmap
+        if not self.scene and not pixmap.isNull():
+            self.tone = theme.tone_of(pixmap)
         self.update()
 
     # -- painting ----------------------------------------------------------
@@ -910,16 +1070,11 @@ class ChoiceTile(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        p.setPen(QPen(ACCENT if self.released else LINE, 3 if self.released else 2))
+        rect = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        p.setPen(QPen(theme.AMBER, 4) if self.shown
+                 else QPen(ACCENT if self.released else LINE, 2))
         p.setBrush(theme.PRESSED if self.isDown() else CARD)
         p.drawRoundedRect(rect, 11, 11)
-        # A second, dashed ring for the one in the preview. It can be a
-        # template that is not released: looking is not releasing.
-        if self.shown and not self.released:
-            p.setPen(QPen(theme.with_alpha(theme.BONE, 0.45), 2, Qt.PenStyle.DashLine))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(rect.adjusted(4, 4, -4, -4), 8, 8)
 
         innen = rect.adjusted(10, 9, -10, -(self.NAME_H + 2))
         blatt = QRectF(innen.left(), innen.top(), innen.width(), innen.width() / 1.5)
@@ -935,7 +1090,7 @@ class ChoiceTile(QAbstractButton):
         weg.addRoundedRect(blatt, 4, 4)
         p.save()
         p.setClipPath(weg)
-        dunkel = self._dark()
+        dunkel = theme.is_dark(self.tone)
         if self.scene:
             # A scene has holes in it and the pictures go behind, so the tile
             # stacks them the same way round. Over the top, the placeholders
@@ -953,23 +1108,13 @@ class ChoiceTile(QAbstractButton):
         self._name(p, rect, blatt)
         p.end()
 
-    def _dark(self) -> bool:
-        if self.pixmap is not None and not self.pixmap.isNull() and not self.scene:
-            punkt = self.pixmap.toImage().scaled(
-                1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
-                Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
-        else:
-            punkt = QColor(self.design.get("base", "#FFFFFF"))
-        return (punkt.red() * 299 + punkt.green() * 587
-                + punkt.blue() * 114) / 1000 < 140
-
     def _artwork(self, p: QPainter, blatt: QRectF) -> None:
         if self.pixmap is not None and not self.pixmap.isNull():
             p.drawPixmap(blatt, self.pixmap, QRectF(self.pixmap.rect()))
 
     def _openings(self, p: QPainter, blatt: QRectF, dunkel: bool) -> None:
         """Where the pictures go, numbered and tilted as they will be."""
-        fuellung = QColor("#D7D1C6") if dunkel else QColor("#9A9183")
+        fuellung = theme.place_on(self.tone)
         winkel = self.layout_data.get("angles") or []
         for i, f in enumerate(self.layout_data.get("frames") or []):
             kasten = QRectF(blatt.left() + f[0] * blatt.width(),
@@ -1263,6 +1408,23 @@ class SchemeTile(QAbstractButton):
         p.drawText(QRectF(rect.left() + 14, rect.bottom() - 36, rect.width() - 28, 24),
                    Qt.AlignmentFlag.AlignVCenter, self.name)
         p.end()
+
+
+def tile_rows(tiles: list[QWidget], columns: int = 4, gap: int = 14) -> QWidget:
+    """Tiles of one fixed size, packed to the left, every group the same way.
+
+    grid() shares the width out among its columns and centres each tile in
+    its share. A group of three then had other gaps than a group of four,
+    and neither of them started where its heading does.
+    """
+    wrap = QWidget()
+    lay = QGridLayout(wrap)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(gap)
+    for i, tile in enumerate(tiles):
+        lay.addWidget(tile, *divmod(i, columns))
+    lay.setColumnStretch(columns, 1)
+    return wrap
 
 
 def grid(widgets: list[QWidget], columns: int, h_gap: int = 18, v_gap: int = 18) -> QWidget:

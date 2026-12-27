@@ -25,9 +25,10 @@ from booth.admin import apply_settings, read_settings
 from . import theme
 from .controls import (Card, ChoiceControl, ChoiceTile, ChooserOverlay, ColourDot,
                        ColourPickerOverlay, ConfirmOverlay,
-                       MenuRow, NumberControl, SchemeTile, SliderControl,
+                       MenuRow, NumberControl, SchemeTile, Segments, SliderControl,
                        TextControl, Toggle,
-                       button, field, grid, label, set_on, style, touch_scrolling)
+                       button, field, grid, label, set_on, setting_row, stacked, style,
+                       tile_rows, touch_scrolling)
 from .keyboard import KeyboardOverlay
 from .scan import ScanScreen
 from .shot import ShotScreen
@@ -399,10 +400,9 @@ class SettingsScreen(QWidget):
         """
         self.entries: list[dict[str, Any]] = [dict(e) for e in
                                               (self.data.get("guest_choices") or [])]
-        erste = self.entries[0] if self.entries else {}
         #: The template in the preview. Not a setting and not saved: looking
         #: at a sheet is not a decision about the evening.
-        self.shown_key = (str(erste.get("design", "")), str(erste.get("layout", "grid4")))
+        self.shown_key = self._first_shown()
         self.choice_tiles: list[ChoiceTile] = []
 
         wrap = QWidget()
@@ -435,6 +435,14 @@ class SettingsScreen(QWidget):
         row.addLayout(rechts, 1)
         self._show_choice()
         return wrap
+
+    def _first_shown(self) -> tuple[str, str]:
+        """What the preview opens with: the one chosen on the start screen."""
+        keys = [self._entry_key(e) for e in self.entries]
+        chosen = self.backend.session.choice_for(self.backend.session.chosen_layout)
+        if chosen is not None and self._entry_key(chosen.to_dict()) in keys:
+            return self._entry_key(chosen.to_dict())
+        return keys[0] if keys else ("", "grid4")
 
     TABS = ("Vorlagen", "Text", "Druck")
 
@@ -474,7 +482,7 @@ class SettingsScreen(QWidget):
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(12)
-        box.addWidget(label("Antippen gibt eine Vorlage frei und zeigt sie links. "
+        box.addWidget(label("Antippen zeigt eine Vorlage links und gibt sie frei. "
                             "Noch einmal antippen nimmt sie wieder weg. Die Zahl "
                             "auf der Kachel ist ihr Platz in der Leiste der Gäste.",
                             "help", wrap=True))
@@ -506,10 +514,31 @@ class SettingsScreen(QWidget):
         touch_scrolling(self.catalogue)
         box.addWidget(self.catalogue, 1)
 
-        self.shown_count = int(self._layout_of(self.shown_key[1]).get("shots", 1))
-        self.shown_layout = self.shown_key[1]
+        self.shown_count = self._shots_of(self.shown_key)
+        self.shown_layout = self._arrangement_for(self.shown_count)
         self._fill_catalogue()
         return wrap
+
+    def _shots_of(self, key: tuple[str, str]) -> int:
+        """How many pictures a template takes, a scene or a design."""
+        if key[0] == "scene":
+            return next((int(s.get("shots", 1)) for s in self.data.get("scenes") or []
+                         if s["id"] == key[1]), 1)
+        return int(self._layout_of(key[1]).get("shots", 1))
+
+    def _arrangement_for(self, shots: int) -> str:
+        """The arrangement to land on for this many pictures.
+
+        The one in the preview, then one that has something released. Going to
+        "1 Bild" and seeing an empty grid, when the single picture with a
+        caption is released under the next button along, reads as if the
+        release had been lost.
+        """
+        passend = [lay["id"] for lay in self._layouts_with(shots)]
+        if self.shown_key[1] in passend:
+            return self.shown_key[1]
+        frei = {str(e.get("layout", "")) for e in self.entries}
+        return ([lay for lay in passend if lay in frei] or passend or ["grid4"])[0]
 
     def _layout_of(self, layout_id: str) -> dict[str, Any]:
         for lay in self.data["layouts"]:
@@ -522,22 +551,31 @@ class SettingsScreen(QWidget):
 
     def _pick_count(self, shots: int) -> None:
         self.shown_count = shots
-        passend = self._layouts_with(shots)
-        if not passend or self.shown_layout in {lay["id"] for lay in passend}:
-            self._fill_catalogue()
-            return
-        # Land on the arrangement that already has something released. Going
-        # to "1 Bild" and seeing an empty grid, when the single picture with
-        # a caption is released under the next chip along, reads as if the
-        # release had been lost.
-        frei = {str(e.get("layout", "")) for e in self.entries}
-        bevorzugt = [lay for lay in passend if lay["id"] in frei]
-        self.shown_layout = (bevorzugt or passend)[0]["id"]
+        if self.shown_layout not in {lay["id"] for lay in self._layouts_with(shots)}:
+            self.shown_layout = self._arrangement_for(shots)
         self._fill_catalogue()
+        self._follow_catalogue()
 
     def _pick_arrangement(self, layout_id: str) -> None:
         self.shown_layout = layout_id
         self._fill_catalogue()
+        self._follow_catalogue()
+
+    def _follow_catalogue(self) -> None:
+        """Keep the preview on a template the catalogue is showing.
+
+        It used to stay where it was. The host tapped "3 Bilder", saw one
+        marked tile there, went on to change the text, and was looking at a
+        sheet with four pictures.
+        """
+        keys = [tile.key for tile in self.choice_tiles]
+        if not keys or self.shown_key in keys:
+            return
+        frei = [self._entry_key(e) for e in self.entries]
+        self.shown_key = next((k for k in frei if k in keys), keys[0])
+        self._sync_tiles()
+        QTimer.singleShot(0, self._reveal_shown)
+        self._compose_soon(0)
 
     def _fill_catalogue(self) -> None:
         """Rebuild the grid for the arrangement on show."""
@@ -572,12 +610,12 @@ class SettingsScreen(QWidget):
             fertig = self.swatch_cache.get(bg["id"])
             if fertig is not None:
                 tile.set_pixmap(fertig)
-            tile.clicked.connect(lambda _=False, k=tile: self._tap_tile(k))
+            tile.clicked.connect(lambda _=False, k=tile: self._tile_clicked(k))
             self.choice_tiles.append(tile)
             gruppen.setdefault(str(bg.get("group") or "Schlicht"), []).append(tile)
         inhalt = QWidget()
         spalte = QVBoxLayout(inhalt)
-        spalte.setContentsMargins(0, 0, 10, 0)
+        spalte.setContentsMargins(0, 0, 0, 0)
         spalte.setSpacing(6)
         # The scenes first. They are the ones where the picture sits inside
         # the artwork instead of on top of it, and that is what somebody
@@ -585,40 +623,49 @@ class SettingsScreen(QWidget):
         if self.scene_tiles:
             spalte.addSpacing(8)
             spalte.addWidget(label("MOTIVE, DAS BILD LIEGT IM BILD", "h3"))
-            spalte.addWidget(grid(self.scene_tiles, 4, 10, 10))
+            spalte.addWidget(tile_rows(self.scene_tiles))
         for name in (self.data.get("background_groups") or list(gruppen)):
             kacheln = gruppen.get(name)
             if not kacheln:
                 continue
             spalte.addSpacing(8)
             spalte.addWidget(label(name.upper(), "h3"))
-            spalte.addWidget(grid(kacheln, 4, 10, 10))
+            spalte.addWidget(tile_rows(kacheln))
         spalte.addStretch(1)
         inhalt.setObjectName("scrollContent")    # the page colour, not Qt's grey
         self.catalogue.setWidget(inhalt)
         self.catalogue.verticalScrollBar().setValue(0)
         self._load_swatches()
         self._sync_tiles()
+        # Once the new grid has its size: bring the marked tile into view.
+        QTimer.singleShot(0, self._reveal_shown)
+
+    def _reveal_shown(self) -> None:
+        """Scroll the catalogue to the template in the preview."""
+        for tile in self.choice_tiles:
+            if tile.shown:
+                self.catalogue.ensureWidgetVisible(tile, 0, 40)
+                return
 
     def _fill_single(self) -> None:
         """A borderless sheet is one template, not a catalogue of them."""
         lay = self._layout_of(self.shown_layout)
         kachel = ChoiceTile({"id": "", "name": "Randlos", "base": "#E9E4DA"}, lay)
-        kachel.clicked.connect(lambda _=False, k=kachel: self._tap_tile(k))
+        kachel.clicked.connect(lambda _=False, k=kachel: self._tile_clicked(k))
         self.choice_tiles = [kachel] + self.scene_tiles
         inhalt = QWidget()
         spalte = QVBoxLayout(inhalt)
-        spalte.setContentsMargins(0, 0, 10, 0)
+        spalte.setContentsMargins(0, 0, 0, 0)
         spalte.setSpacing(10)
         spalte.addSpacing(8)
         spalte.addWidget(label("Das Bild deckt das ganze Blatt. Es gibt hier keinen "
                                "Hintergrund zu wählen, weil keiner zu sehen wäre, und "
                                "auch keinen Text.", "help", wrap=True))
-        spalte.addWidget(grid([kachel], 4, 10, 10))
+        spalte.addWidget(tile_rows([kachel]))
         if self.scene_tiles:
             spalte.addSpacing(10)
             spalte.addWidget(label("MOTIVE, DAS BILD LIEGT IM BILD", "h3"))
-            spalte.addWidget(grid(self.scene_tiles, 4, 10, 10))
+            spalte.addWidget(tile_rows(self.scene_tiles))
         spalte.addStretch(1)
         inhalt.setObjectName("scrollContent")    # the page colour, not Qt's grey
         self.catalogue.setWidget(inhalt)
@@ -668,29 +715,40 @@ class SettingsScreen(QWidget):
                     self.swatch_cache[f"scene:{szene['id']}"] = bild
             if bild is not None:
                 kachel.set_pixmap(bild)
-            kachel.clicked.connect(lambda _=False, k=kachel: self._tap_tile(k))
+            kachel.clicked.connect(lambda _=False, k=kachel: self._tile_clicked(k))
             raus.append(kachel)
         return raus
 
+    def _tile_clicked(self, tile: ChoiceTile) -> None:
+        """A tap by a finger. The second half of a double tap does nothing.
+
+        On the start screen two quick taps show a template large, so people
+        try the same here, and the second one took the template away again.
+        """
+        jetzt = time.monotonic()
+        zuletzt, self._last_click = getattr(self, "_last_click", ("", 0.0)), (tile.key, jetzt)
+        if tile.key == zuletzt[0] and jetzt - zuletzt[1] < 0.4:
+            return
+        self._tap_tile(tile)
+
     def _tap_tile(self, tile: ChoiceTile) -> None:
-        """One tap: release this template, and show it. Again: take it back."""
-        self.shown_key = tile.key
-        if tile.scene:
-            neu = {"scene": tile.scene}
-            drin = [e for e in self.entries if str(e.get("scene", "")) == tile.scene]
-        else:
-            neu = {"design": tile.key[0], "layout": tile.key[1]}
-            drin = [e for e in self.entries
-                    if (str(e.get("design", "")), str(e.get("layout", ""))) == tile.key]
-        if drin:
+        """Show this template and release it. The one in the preview: take it back.
+
+        A released template that is not in the preview is only shown. It used
+        to be taken away by the very tap that was meant to select it.
+        """
+        gezeigt, self.shown_key = self.shown_key == tile.key, tile.key
+        drin = [e for e in self.entries if self._entry_key(e) == tile.key]
+        if not drin:
+            self.entries.append({"scene": tile.scene} if tile.scene
+                                else {"design": tile.key[0], "layout": tile.key[1]})
+            self._save({"guest_choices": self.entries})
+        elif gezeigt:
             if len(self.entries) == 1:
                 self.header.flash("Eine Vorlage muss den Gästen bleiben", bad=True)
             else:
                 self.entries = [e for e in self.entries if e not in drin]
                 self._save({"guest_choices": self.entries})
-        else:
-            self.entries.append(neu)
-            self._save({"guest_choices": self.entries})
         self._sync_tiles()
         self._show_choice()
         self._compose_soon(0)
@@ -709,15 +767,25 @@ class SettingsScreen(QWidget):
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(16)
-        schema = self.data["schema"]
-        # Two beside each other, not four. This tab is half a screen wide,
-        # and a quarter of that cut off the longer titles.
-        box.addWidget(self._group_card("Bilder und Druck",
-                                       schema.get("Bilder und Druck", []), title=False,
-                                       columns=2))
+        # One line each. In columns the longer names were cut off, and the
+        # slider for the copies had 24 pixels to move in.
+        card = Card()
+        card.box.setContentsMargins(24, 10, 24, 10)
+        self.print_rows = {spec["key"]: self._row(spec)
+                           for spec in self.data["schema"].get("Bilder und Druck", [])}
+        card.box.addWidget(stacked(list(self.print_rows.values())))
+        box.addWidget(card)
         box.addWidget(self._printer_card())
         box.addStretch(1)
+        self._show_print_rows()
         return wrap
+
+    def _show_print_rows(self) -> None:
+        """What only matters while something else is on goes grey without it."""
+        values = read_settings(self.backend.config)["values"]
+        for row, switch in (("print_max_copies", "booth.printing_enabled"),
+                            ("gallery_count", "booth.gallery_enabled")):
+            self.print_rows[row].setEnabled(bool(values.get(switch)))
 
     def _sheet_head(self) -> QWidget:
         """Over the sheet: which format this is, and whether the guests see it.
@@ -1064,7 +1132,6 @@ class SettingsScreen(QWidget):
         buttons.setSpacing(12)
         self.qr_btn = button("QR-Code scannen", "action", self._open_scan)
         buttons.addWidget(self.qr_btn)
-        buttons.addWidget(button("Vom USB-Stick lesen", "quiet", lambda: self._eventpics_task("usb")))
         buttons.addWidget(button("Eintippen", "quiet", self._type_key))
         buttons.addStretch(1)
         way_box.addLayout(buttons)
@@ -1137,7 +1204,7 @@ class SettingsScreen(QWidget):
             self._eventpics_task("status")
 
     def _eventpics_task(self, what: str) -> None:
-        texts = {"usb": "Stick wird gelesen …", "events": "Events werden geladen …",
+        texts = {"events": "Events werden geladen …",
                  "status": "Verbindung wird geprüft …"}
         self.ep_status.setText(texts[what])
         self.ep_status.setStyleSheet("")
@@ -1145,9 +1212,7 @@ class SettingsScreen(QWidget):
 
         def work() -> None:
             try:
-                if what == "usb":
-                    result = backend.eventpics_setup(what)
-                elif what == "events":
+                if what == "events":
                     result = backend.eventpics_events()
                 else:
                     result = {"ok": True, **backend.eventpics_status()}
@@ -1164,11 +1229,6 @@ class SettingsScreen(QWidget):
 
         if not result.get("ok"):
             status(result.get("error") or "Fehlgeschlagen", True)
-            return
-        if what == "usb":
-            status(f"Übernommen vom {result.get('quelle', what)}: "
-                   f"{', '.join(result.get('uebernommen') or [])}")
-            self.epevents = []
             return
         if what == "events":
             self.epevents = result.get("events") or []
@@ -1196,9 +1256,8 @@ class SettingsScreen(QWidget):
         self.qr_btn.setVisible(bool(result.get("qr_possible")))
         self.qr_hint.setText(
             "" if result.get("qr_possible") else
-            "QR-Erkennung fehlt. Mit „sudo apt install zbar-tools“ nachrüsten. "
-            "Sonst den Schlüssel in die Datei fotobox-eventpics.txt auf einem USB-Stick schreiben"
-            + (", Stick erkannt." if result.get("usb_present") else "."))
+            "QR-Erkennung fehlt. Mit „sudo apt install zbar-tools“ nachrüsten "
+            "oder den Schlüssel eintippen.")
         if not result.get("configured"):
             status("Es fehlt noch der Schlüssel oder das Event.", True)
             return
@@ -1643,6 +1702,21 @@ class SettingsScreen(QWidget):
         schirm.repaint()
 
     def _field(self, spec: dict[str, Any]) -> QWidget:
+        """One setting in a column: name, note, and the control under them."""
+        ctl = self._control(spec)
+        if isinstance(ctl, Toggle):
+            return ctl
+        return field(spec["label"], spec.get("help", ""), ctl)
+
+    def _row(self, spec: dict[str, Any]) -> QWidget:
+        """One setting on a line of its own, the control at its end."""
+        ctl = self._control(spec)
+        if isinstance(ctl, Toggle):
+            return ctl
+        return setting_row(spec["label"], spec.get("help", ""), ctl)
+
+    def _control(self, spec: dict[str, Any]) -> QWidget:
+        """The control for one setting, connected and with its value in it."""
         path = f"{spec['section']}.{spec['key']}"
         value = self.data["values"].get(path)
         # `type` is what the value means, `widget` what it is operated with.
@@ -1651,9 +1725,11 @@ class SettingsScreen(QWidget):
         if kind == "bool":
             ctl = Toggle(spec["label"], spec.get("help", ""), bool(value))
             ctl.toggled.connect(lambda on, p=path: self._value_changed(p, on))
-            self.controls[path] = ctl
-            return ctl
-        if kind in ("slider", "distance"):
+        elif kind == "segments":
+            ctl = Segments([(n, str(n)) for n in range(spec["min"], spec["max"] + 1)],
+                           int(value if value is not None else spec["min"]), width=48)
+            ctl.changed.connect(lambda v, p=path: self._value_changed(p, v))
+        elif kind in ("slider", "distance"):
             ctl = SliderControl(spec, value)
             ctl.changed.connect(lambda v, p=path: self._value_changed(p, v))
         elif kind in ("number", "percent"):
@@ -1675,7 +1751,7 @@ class SettingsScreen(QWidget):
             ctl = TextControl(self.keyboard, spec["label"], value or "")
             ctl.changed.connect(lambda v, p=path: self._value_changed(p, v))
         self.controls[path] = ctl
-        return field(spec["label"], spec.get("help", ""), ctl)
+        return ctl
 
     # -- saving ----------------------------------------------------------------------
     def _value_changed(self, path: str, value: Any) -> None:
@@ -1686,6 +1762,8 @@ class SettingsScreen(QWidget):
                 self._eventpics_task("status")
         if path == "eventpics.api_key":
             self._eventpics_task("status")
+        if path in ("booth.printing_enabled", "booth.gallery_enabled"):
+            self._show_print_rows()
         if path in ("gpio.light_idle_duty", "gpio.light_capture_duty"):
             # Camera and light share a page so that the lamp can be judged in
             # the live picture beside the slider. For that it has to follow the
