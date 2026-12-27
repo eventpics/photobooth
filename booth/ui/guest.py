@@ -900,9 +900,51 @@ class GuestScreen(QWidget):
         zwischen[stil] = (bild, dunkel)
         return bild, dunkel
 
+    #: How wide a sheet is kept for a tile. The tile draws it 214 pixels
+    #: across, so twice that is sharp on any edge the screen can show, and
+    #: a dozen of them cost seven megabytes instead of twenty-eight. The
+    #: box has a gigabyte in all.
+    TILE_PX = 2 * FORMAT_W
+
+    def _sheet_file(self, layout_id: str) -> tuple[Path | None, Path | None]:
+        """Where one entry's sheet and, for a scene, its artwork lie.
+
+        Looked up only, never drawn: a sheet costs about half a second and
+        the row holds a dozen. Whatever is missing is drawn by a worker,
+        and the refresh a moment later finds it.
+        """
+        try:
+            blatt = self.backend.sheet_base(layout_id, draw=False)
+            kunst = self.backend.scene_art(layout_id) if blatt else None
+        except Exception:  # noqa: BLE001 - a missing sheet must not stop the screen
+            log.exception("Looking for the sheet failed")
+            return None, None
+        if blatt is None or not Path(blatt).exists():
+            return None, None
+        return Path(blatt), (Path(kunst) if kunst else None)
+
+    @staticmethod
+    def _is_dark(bild: QPixmap) -> bool:
+        """Whether a sheet is dark enough to need pale places on it."""
+        # Smooth, or Qt picks one pixel instead of averaging: a disco sheet
+        # with a bright spark in the corner counted as pale, and its
+        # placeholders then came out light grey on black.
+        punkt = bild.toImage().scaled(
+            1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
+        return (punkt.red() * 299 + punkt.green() * 587
+                + punkt.blue() * 114) / 1000 < 140
+
+    def _small(self, bild: QPixmap) -> QPixmap:
+        """The same picture, no wider than a tile can show."""
+        if bild.isNull() or bild.width() <= self.TILE_PX:
+            return bild
+        return bild.scaledToWidth(self.TILE_PX,
+                                  Qt.TransformationMode.SmoothTransformation)
+
     def _sheet_base(self, layout_id: str,
                     draw: bool = True) -> tuple[QPixmap | None, bool]:
-        """The printed sheet without the pictures, and whether it is dark.
+        """The printed sheet without the pictures, at its full size.
 
         Kept until something about it changes. The backend draws it with the
         code that prints, so the names and the date stand where they will
@@ -910,19 +952,16 @@ class GuestScreen(QWidget):
         set. Drawing it again here would be a second caption that slowly
         stops matching the first.
 
-        One per arrangement, because the row shows all of them at once, and
-        each entry carries its own design and its own caption. The settings
-        are kept beside the picture rather than in the key, so that changing
-        the event title replaces the dozen entries instead of adding to
-        them. With draw off this only looks: see _tile_sheet.
+        One slot, because only one sheet is ever shown at this size: the one
+        a series is filling, or the one a guest is holding a tile down to
+        look at. The row has its own, smaller, in _tile_sheet.
         """
         s = self.session.settings
-        schluessel = (s.background_style, s.event_title, s.event_subtitle,
-                      s.caption_font, s.caption_colour, s.caption_size_mm)
-        zwischen = self.__dict__.setdefault("_basis_cache", {})
-        eintrag = zwischen.get(layout_id)
-        if eintrag is not None and eintrag[0] == schluessel:
-            return eintrag[1], eintrag[2]
+        schluessel = (layout_id, s.background_style, s.event_title,
+                      s.event_subtitle, s.caption_font, s.caption_colour,
+                      s.caption_size_mm)
+        if schluessel == getattr(self, "_basis_key", None):
+            return self._basis_pix, self._basis_dunkel
         try:
             pfad = self.backend.sheet_base(layout_id, draw=draw)
         except Exception:  # noqa: BLE001 - a missing sheet must not stop the screen
@@ -932,18 +971,12 @@ class GuestScreen(QWidget):
             return None, False
         bild = QPixmap(str(pfad))
         if bild.isNull():
-            # Unreadable, so not kept: an empty picture in the cache would
-            # leave that tile blank for the rest of the evening.
+            # Unreadable, so not kept: an empty picture in the slot would
+            # leave the sheet blank for the rest of the evening.
             return None, False
-        # Smooth, or Qt picks one pixel instead of averaging: a disco sheet
-        # with a bright spark in the corner counted as pale, and its
-        # placeholders then came out light grey on black.
-        punkt = bild.toImage().scaled(
-            1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
-        dunkel = (punkt.red() * 299 + punkt.green() * 587
-                  + punkt.blue() * 114) / 1000 < 140
-        zwischen[layout_id] = (schluessel, bild, dunkel)
+        dunkel = self._is_dark(bild)
+        self._basis_key = schluessel
+        self._basis_pix, self._basis_dunkel = bild, dunkel
         return bild, dunkel
 
     def _tile_sheet(self, lay: dict[str, Any]
@@ -961,40 +994,55 @@ class GuestScreen(QWidget):
         the third value says so: there the places go underneath, as the
         photographs will.
 
-        Looked up only, because a sheet costs about half a second to draw
-        and the row holds a dozen. Whatever is missing is drawn by a worker,
-        and the refresh a moment later finds it.
+        Kept at the size a tile shows, not at the size it was drawn: a dozen
+        full sheets are twenty-eight megabytes, which this box does not have
+        to spare.
+        """
+        kennung = str(lay.get("id") or "")
+        s = self.session.settings
+        schluessel = (s.background_style, s.event_title, s.event_subtitle,
+                      s.caption_font, s.caption_colour, s.caption_size_mm)
+        zwischen = self.__dict__.setdefault("_kachel_cache", {})
+        eintrag = zwischen.get(kennung)
+        if eintrag is not None and eintrag[0] == schluessel:
+            return eintrag[1], eintrag[2], eintrag[3]
+        ersatz = (*self._sheet_thumb(lay.get("design") or ""), False)
+        blatt, kunst = self._sheet_file(kennung)
+        if blatt is None:
+            self._draw_sheets_soon()
+            # The design on its own until then, which is at least the right
+            # colour, and for a scene the plain sheet.
+            return ersatz
+        voll = QPixmap(str(blatt))
+        if voll.isNull():
+            return ersatz
+        dunkel = self._is_dark(voll)
+        bild = self._small(voll if kunst is None else QPixmap(str(kunst)))
+        if bild.isNull():
+            return ersatz
+        zwischen[kennung] = (schluessel, bild, dunkel, kunst is not None)
+        return bild, dunkel, kunst is not None
+
+    def _zoom_sheet(self, lay: dict[str, Any]
+                    ) -> tuple[QPixmap | None, bool, bool]:
+        """The same sheet at full size, for the enlargement.
+
+        Read when the view opens and dropped when the next one does: at this
+        size one is worth two megabytes.
         """
         kennung = str(lay.get("id") or "")
         bild, dunkel = self._sheet_base(kennung, draw=False)
         if bild is None:
             self._draw_sheets_soon()
-            # The design on its own until then, which is at least the right
-            # colour, and for a scene the plain sheet.
-            muster, dunkel = self._sheet_thumb(lay.get("design") or "")
-            return muster, dunkel, False
-        kunst = self._scene_art(kennung)
-        if kunst is not None:
-            return kunst, dunkel, True
-        return bild, dunkel, False
-
-    def _scene_art(self, layout_id: str) -> QPixmap | None:
-        """A scene's artwork with the openings open, kept once it is read."""
-        zwischen = self.__dict__.setdefault("_kunst_cache", {})
-        if layout_id in zwischen:
-            return zwischen[layout_id]
-        try:
-            pfad = self.backend.scene_art(layout_id)
-        except Exception:  # noqa: BLE001 - a missing picture must not stop the screen
-            log.exception("Reading the scene artwork failed")
-            pfad = None
-        if pfad is None:
-            return None
-        bild = QPixmap(str(pfad))
-        if bild.isNull():
-            return None
-        zwischen[layout_id] = bild
-        return bild
+            return self._tile_sheet(lay)
+        _, kunst = self._sheet_file(kennung)
+        if kunst is None:
+            self._zoom_art = None
+            return bild, dunkel, False
+        self._zoom_art = QPixmap(str(kunst))
+        if self._zoom_art.isNull():
+            return bild, dunkel, False
+        return self._zoom_art, dunkel, True
 
     def _draw_sheets_soon(self) -> None:
         """Draw the missing sheets of the row, off the interface thread."""
@@ -1035,7 +1083,7 @@ class GuestScreen(QWidget):
         if lay is None:
             return
         self.format_zoom.show_one(lay, namen.get(layout_id, ""),
-                                  *self._tile_sheet(lay))
+                                  *self._zoom_sheet(lay))
 
     def _scroll_row(self, richtung: int) -> None:
         """One tile further along, for whoever would rather tap than push."""
