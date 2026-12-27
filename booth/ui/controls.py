@@ -873,6 +873,8 @@ class ChoiceTile(QAbstractButton):
         #: own, so it has no design to pair with.
         self.scene = scene
         self.released = False
+        #: Its place in the guest row, counted from one; 0 means none.
+        self.place = 0
         self.shown = False
         self.pixmap: QPixmap | None = None
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -887,6 +889,12 @@ class ChoiceTile(QAbstractButton):
     def set_released(self, on: bool) -> None:
         if on != self.released:
             self.released = on
+            self.update()
+
+    def set_place(self, n: int) -> None:
+        """Its place in the guest row, counted from one; 0 means none."""
+        if n != self.place:
+            self.place = n
             self.update()
 
     def set_shown(self, on: bool) -> None:
@@ -1002,19 +1010,29 @@ class ChoiceTile(QAbstractButton):
                                      feld.center().y() - 2.5 + i * 4.5, breit, 1.8), 1, 1)
 
     def _tick(self, p: QPainter, rect: QRectF) -> None:
-        """So that "released" survives a glance that misses the ring."""
+        """So that "released" survives a glance that misses the ring.
+
+        Released ones carry their place in the guest row instead of a
+        check: the catalogue is grouped by picture count, so the order the
+        guests see cannot be read off the layout and has to be written.
+        """
         if not self.released:
             return
-        haken = QRectF(rect.right() - 27, rect.top() + 7, 20, 20)
+        haken = QRectF(rect.right() - 29, rect.top() + 7, 22, 22)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(ACCENT)
         p.drawEllipse(haken)
+        if self.place:
+            p.setPen(QColor("#FFFFFF"))
+            p.setFont(theme.font(13, bold=True))
+            p.drawText(haken, int(Qt.AlignmentFlag.AlignCenter), str(self.place))
+            return
         p.setPen(QPen(QColor("#FFFFFF"), 2.4, Qt.PenStyle.SolidLine,
                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         weg = QPainterPath()
-        weg.moveTo(haken.left() + 5.2, haken.center().y())
-        weg.lineTo(haken.center().x() - 0.8, haken.bottom() - 6.0)
-        weg.lineTo(haken.right() - 4.6, haken.top() + 6.4)
+        weg.moveTo(haken.left() + 6.0, haken.center().y())
+        weg.lineTo(haken.center().x() - 0.8, haken.bottom() - 6.6)
+        weg.lineTo(haken.right() - 5.2, haken.top() + 7.0)
         p.drawPath(weg)
 
     def _name(self, p: QPainter, rect: QRectF, blatt: QRectF) -> None:

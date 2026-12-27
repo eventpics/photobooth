@@ -919,6 +919,20 @@ class GuestScreen(QWidget):
         self._basis_key, self._basis_pix, self._basis_dunkel = schluessel, bild, dunkel
         return bild, dunkel
 
+    def _hide_row(self) -> None:
+        """Everything belonging to the template row, gone in one go.
+
+        Hiding the tiles alone was not enough: the chevrons stayed behind
+        over the live picture during the countdown and the review, where
+        there is no row for them to scroll.
+        """
+        for kachel in self.format_btns:
+            kachel.hide()
+        self.format_row.hide()
+        self.row_left.hide()
+        self.row_right.hide()
+        self.format_zoom.hide()
+
     def _zoom_format(self, layout_id: str) -> None:
         """Hold a tile down and that one template fills the screen."""
         layouts, namen = self._format_data
@@ -1224,14 +1238,12 @@ class GuestScreen(QWidget):
             # Not while an enlarged picture is open: the tiles would float on
             # top of it, and nothing can be chosen there anyway.
             if any(o.isVisible() for o in self.overlays):
-                for kachel in self.format_btns:
-                    kachel.hide()
+                self._hide_row()
             else:
                 self._sync_formats()
             self._render_gallery()
         else:
-            for btn in self.format_btns:
-                btn.hide()
+            self._hide_row()
         if state in ("review", "done"):
             self._render_result(view)
             self._show_sheet(False)

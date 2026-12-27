@@ -182,6 +182,9 @@ class BoothSession:
                         "design": choice.design, "scene": choice.scene,
                         "design_name": choice.name(), "caption_font": font,
                         "caption_colour": colour, "caption_size_mm": size_mm})
+        # In the order they stand in the settings, and nothing sorts them
+        # here. The list is the order: the host arranges it on the picture
+        # page, and the guest row has to show exactly that.
         return out
 
     def _reset_choice(self, choice: Choice | None, choice_id: str,

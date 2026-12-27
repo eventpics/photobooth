@@ -55,6 +55,12 @@ def tippe(design="", scene=""):
     raise SystemExit(f"  FEHLER: keine Kachel {schluessel} im Katalog")
 
 
+def verschiebe(schritte):
+    """Move the template on show that many places along the guest row."""
+    for _ in range(abs(schritte)):
+        s._move_shown(1 if schritte > 0 else -1)
+
+
 def gespeichert():
     return json.loads(pfad.read_text(encoding="utf-8"))["booth"].get("guest_choices")
 
@@ -124,5 +130,27 @@ s.entries = [{"design": "creme", "layout": "grid4"}]
 s._pick_count(4); app.processEvents()
 tippe("creme"); app.processEvents()
 pruefe(len(s.entries) == 1, "die letzte Vorlage lässt sich nicht wegnehmen")
+
+
+# -- Die Reihenfolge der Gästeleiste ------------------------------------------
+# Frisch freigeben, egal wie die Schritte davor sie hinterlassen haben.
+kachel = tippe(design="christmas-fir")
+if not kachel.released:
+    tippe(design="christmas-fir")
+namen = [l["design_name"] for l in backend.session.available_layouts()]
+pruefe(namen[-1] == "Tannenzweige", "neu freigegeben steht hinten")
+pruefe(s.order_place.text() == f"Platz {len(s.entries)} von {len(s.entries)}",
+       "der Kopf nennt den Platz")
+pruefe(not s.order_fwd.isEnabled(), "ganz hinten geht nicht weiter nach hinten")
+
+verschiebe(-(len(s.entries) - 1))
+namen = [l["design_name"] for l in backend.session.available_layouts()]
+pruefe(namen[0] == "Tannenzweige", "nach vorn geschoben steht sie vorn")
+pruefe(gespeichert()[0].get("design") == "christmas-fir",
+       "die neue Reihenfolge ist gespeichert")
+pruefe(not s.order_back.isEnabled(), "ganz vorn geht nicht weiter nach vorn")
+nummern = {k.key: k.place for k in s.choice_tiles if k.place}
+pruefe(nummern.get(("christmas-fir", s.shown_layout)) == 1,
+       "die Kachel trägt die Eins")
 
 print(f"\n{ok} Prüfungen, alle bestanden.")

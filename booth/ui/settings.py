@@ -475,7 +475,9 @@ class SettingsScreen(QWidget):
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(12)
         box.addWidget(label("Antippen gibt eine Vorlage frei und zeigt sie links. "
-                            "Noch einmal antippen nimmt sie wieder weg.", "help", wrap=True))
+                            "Noch einmal antippen nimmt sie wieder weg. Die Zahl "
+                            "auf der Kachel ist ihr Platz in der Leiste der Gäste.",
+                            "help", wrap=True))
 
         zahlen = sorted({int(lay.get("shots", 1)) for lay in self.data["layouts"]})
         self.count_buttons = {}
@@ -621,12 +623,17 @@ class SettingsScreen(QWidget):
         self.catalogue.verticalScrollBar().setValue(0)
         self._sync_tiles()
 
+    @staticmethod
+    def _entry_key(entry: dict) -> tuple[str, str]:
+        if entry.get("scene"):
+            return "scene", str(entry["scene"])
+        return str(entry.get("design", "")), str(entry.get("layout", ""))
+
     def _sync_tiles(self) -> None:
-        frei = {("scene", str(e["scene"])) if e.get("scene")
-                else (str(e.get("design", "")), str(e.get("layout", "")))
-                for e in self.entries}
+        platz = {self._entry_key(e): i + 1 for i, e in enumerate(self.entries)}
         for tile in self.choice_tiles:
-            tile.set_released(tile.key in frei)
+            tile.set_released(tile.key in platz)
+            tile.set_place(platz.get(tile.key, 0))
             tile.set_shown(tile.key == self.shown_key)
         if hasattr(self, "sheet_name"):
             self._show_choice()
@@ -722,12 +729,57 @@ class SettingsScreen(QWidget):
         self.sheet_shots = label("", "sub")
         self.sheet_state = label("", "help")
         self.sheet_release = button("Freigeben", "quiet", self._release_shown)
+        # Where it stands in the guest row, and two buttons to move it. The
+        # catalogue is grouped by picture count, so the order the guests
+        # actually see is not visible anywhere else on this page.
+        # Words and not arrow glyphs: the house font has no triangles, so
+        # the buttons came out as two empty boxes.
+        self.order_back = button("nach vorn", "quiet", lambda: self._move_shown(-1))
+        self.order_place = label("", "sub")
+        self.order_fwd = button("nach hinten", "quiet", lambda: self._move_shown(1))
+        for b in (self.order_back, self.order_fwd):
+            # Held down they keep going. One step a tap is right for a
+            # nudge, but a template released last sits in thirteenth place,
+            # and nobody taps thirteen times to move it to the front.
+            b.setAutoRepeat(True)
+            b.setAutoRepeatDelay(500)
+            b.setAutoRepeatInterval(140)
+        self.order_place.setMinimumWidth(104)
+        self.order_place.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(self.sheet_name)
         row.addWidget(self.sheet_shots)
         row.addStretch(1)
+        row.addWidget(self.order_back)
+        row.addWidget(self.order_place)
+        row.addWidget(self.order_fwd)
         row.addWidget(self.sheet_state)
         row.addWidget(self.sheet_release)
         return wrap
+
+    def _move_shown(self, step: int) -> None:
+        """Move the template on show one place along the guest row."""
+        i = next((n for n, e in enumerate(self.entries)
+                  if self._entry_key(e) == self.shown_key), -1)
+        ziel = i + step
+        if i < 0 or not 0 <= ziel < len(self.entries):
+            return
+        self.entries[i], self.entries[ziel] = self.entries[ziel], self.entries[i]
+        self._save({"guest_choices": self.entries})
+        self._sync_tiles()
+
+    def _show_order(self) -> None:
+        """The place of the template on show, or nothing when it has none."""
+        if not hasattr(self, "order_place"):
+            return
+        i = next((n for n, e in enumerate(self.entries)
+                  if self._entry_key(e) == self.shown_key), -1)
+        offen = i >= 0
+        for teil in (self.order_back, self.order_place, self.order_fwd):
+            teil.setVisible(offen)
+        if offen:
+            self.order_place.setText(f"Platz {i + 1} von {len(self.entries)}")
+            self.order_back.setEnabled(i > 0)
+            self.order_fwd.setEnabled(i < len(self.entries) - 1)
 
     def _release_shown(self) -> None:
         """The button over the sheet: release exactly what is on display."""
@@ -757,6 +809,7 @@ class SettingsScreen(QWidget):
                 f"Freigegeben, {len(self.entries)} Vorlagen zur Wahl" if offen
                 else "Für die Gäste nicht freigegeben")
             self.sheet_release.setVisible(not offen)
+            self._show_order()
             if hasattr(self, "caption_note"):
                 self.caption_note.setText("Dieses Motiv trägt keinen Text.")
                 self.caption_note.setVisible(True)
@@ -776,6 +829,7 @@ class SettingsScreen(QWidget):
             f"Freigegeben, {len(self.entries)} Vorlagen zur Wahl" if offen
             else "Für die Gäste nicht freigegeben")
         self.sheet_release.setVisible(not offen)
+        self._show_order()
         # The borderless single picture carries no text at all.
         ohne_text = not lay.get("has_text")
         if hasattr(self, "caption_note"):
