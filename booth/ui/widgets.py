@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 import shutil
-from collections import OrderedDict
 import subprocess
+import time
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable
@@ -22,6 +23,16 @@ from PySide6.QtWidgets import QAbstractButton, QWidget
 from . import theme
 
 log = logging.getLogger(__name__)
+
+
+def finger_time(event) -> float:
+    """When the finger came down, in seconds, to tell two taps from a double one.
+
+    The touch screen's own time. A tap is looked at once the box gets to it,
+    and right after another tap, which redraws and saves, that can be half a
+    second later: two quick taps would count as two slow ones.
+    """
+    return event.timestamp() / 1000 or time.monotonic()
 
 
 @lru_cache(maxsize=32)

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from . import theme
+from .widgets import finger_time
 
 # The settings screen used to carry its own palette - a cool grey one, while
 # the guest screen was warm. Two palettes in one program means the second one
@@ -63,6 +64,10 @@ QLabel#rowTitle:disabled {{ color: {FAINT.name()}; }}
 QLabel#rowHelp {{ font-size: {ROW_HELP_PX}px; color: {MUTED.name()}; }}
 QLabel#rowHelp:disabled {{ color: {FAINT.name()}; }}
 QLabel#help {{ font-size: 13px; color: {MUTED.name()}; }}
+QLabel#stepNumber {{ font-size: 16px; font-weight: 700; color: {CARD.name()};
+                     background: {FG.name()}; border-radius: 16px; }}
+QLabel#stepTitle {{ font-size: 19px; font-weight: 600; }}
+QLabel#state {{ font-size: 15px; }}
 QLabel#sub {{ font-size: 14px; color: {MUTED.name()}; }}
 QLabel#measured {{ font-size: 13px; color: {MUTED.name()}; }}
 QPushButton {{ font-size: 16px; border-radius: 9px; padding: 13px 22px; }}
@@ -419,6 +424,9 @@ class SliderControl(QWidget):
     STEPS = 400
     #: What the figure at the end takes. The rest is the way the knob has.
     VALUE_W = 104
+    #: How long the finger has to rest before the value goes out. Given to
+    #: every start of the timer: a start with another time would stay.
+    REST_MS = 350
 
     def __init__(self, spec: dict[str, Any], value: float | None) -> None:
         super().__init__()
@@ -434,11 +442,11 @@ class SliderControl(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.emit_timer = QTimer(self)
         self.emit_timer.setSingleShot(True)
-        self.emit_timer.setInterval(350)
         self.emit_timer.timeout.connect(lambda: self.changed.emit(self.value))
 
     def set_value(self, value: float) -> None:
-        if self.dragging:
+        # Not under the finger, and not over a value still on its way out.
+        if self.dragging or self.emit_timer.isActive():
             return
         self.value = float(value)
         self.pos = self._to_pos(self.value)
@@ -491,7 +499,7 @@ class SliderControl(QWidget):
             self.pos = pos
             self.value = self._from_pos(pos)
             self.update()
-            self.emit_timer.start()
+            self.emit_timer.start(self.REST_MS)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -509,6 +517,199 @@ class SliderControl(QWidget):
         p.drawText(QRectF(self.width() - self.VALUE_W, 0, self.VALUE_W, self.height()),
                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), self.text())
         p.end()
+
+
+class LevelControl(SliderControl):
+    """A slider that says what is normal.
+
+    A bare slider asks for a number nobody knows. This one has a range
+    marked on its track, where the value usually lies or what the box
+    measured, and minus and plus at its ends for one step at a time.
+    """
+
+    NAME_H, HELP_H, ROW_H, HINT_H = 24, 20, 52, 20
+    STEP_W, VALUE_W = 54, 170
+
+    def __init__(self, spec: dict[str, Any], value: float | None,
+                 say: Callable[[float], str] | None = None) -> None:
+        super().__init__(spec, value)
+        #: The value in words, where the number would say nothing.
+        self.say = say
+        #: From, to, and the word for it. The same value twice is one mark.
+        self.hint: tuple[float, float, str] | None = None
+        if spec.get("normal"):
+            self.hint = (*spec["normal"], "normal")
+        self.help = str(spec.get("help", ""))
+        self.top = self.NAME_H + (self.HELP_H if self.help else 0) + 6
+        self.setFixedHeight(self.top + self.ROW_H + self.HINT_H)
+        self.minus = button("−", "step", lambda: self._nudge(-1))
+        self.plus = button("+", "step", lambda: self._nudge(1))
+        for b in (self.minus, self.plus):
+            b.setParent(self)
+            b.setAutoRepeat(True)
+            b.setAutoRepeatDelay(450)
+            b.setAutoRepeatInterval(110)
+
+    def set_hint(self, low: float, high: float, word: str) -> None:
+        if (low, high, word) != self.hint:
+            self.hint = (low, high, word)
+            self.update()
+
+    def text(self) -> str:
+        return self.say(self.value) if self.say else super().text()
+
+    def _nudge(self, direction: int) -> None:
+        if self.log:
+            # Shorter and longer by the same share, not by the same amount:
+            # one step at 1/30 s would be the whole way at 1/500 s.
+            value = self.value * 2.0 ** (direction / 3)
+        else:
+            step = float(self.spec.get("nudge", self.step))
+            value = round(self.value / step + direction) * step
+        value = max(self.minimum, min(self.maximum, value))
+        if value != self.value:
+            self.value = value
+            self.pos = self._to_pos(value)
+            self.update()
+            self.emit_timer.start(200)
+
+    # -- geometry --------------------------------------------------------------------
+    def resizeEvent(self, _event) -> None:  # noqa: N802
+        for b, x in ((self.minus, 0), (self.plus, self.width() - self.STEP_W)):
+            b.setGeometry(x, self.top, self.STEP_W, self.ROW_H)
+
+    def _track(self) -> QRectF:
+        side = self.STEP_W + 28
+        return QRectF(side, self.top + self.ROW_H / 2 - 4, self.width() - 2 * side, 8)
+
+    def _x(self, value: float) -> float:
+        track = self._track()
+        return track.left() + track.width() * self._to_pos(value) / self.STEPS
+
+    # -- the finger ------------------------------------------------------------------
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        # Only on the track. The name above it is there to be read, and a
+        # finger resting on it must not throw the value across the scale.
+        if abs(event.position().y() - self._track().center().y()) <= self.ROW_H / 2:
+            super().mousePressEvent(event)
+        else:
+            event.ignore()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.dragging:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.dragging:
+            super().mouseReleaseEvent(event)
+
+    # -- painting --------------------------------------------------------------------
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(FG)
+        p.setFont(theme.font(ROW_TITLE_PX))
+        p.drawText(QRectF(0, 0, self.width() - self.VALUE_W, self.NAME_H),
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                   self.spec["label"])
+        p.setFont(theme.font(ROW_TITLE_PX, weight=QFont.Weight.DemiBold))
+        p.drawText(QRectF(self.width() - self.VALUE_W, 0, self.VALUE_W, self.NAME_H),
+                   int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), self.text())
+        if self.help:
+            p.setPen(MUTED)
+            p.setFont(theme.font(ROW_HELP_PX))
+            p.drawText(QRectF(0, self.NAME_H, self.width(), self.HELP_H),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                       self.help)
+        track = self._track()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(LINE)
+        p.drawRoundedRect(track, 4, 4)
+        if self.hint is not None:
+            self._paint_hint(p, track)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(ACCENT)
+        p.drawEllipse(QPointF(self._x(self.value), track.center().y()), 16, 16)
+        p.end()
+
+    def _paint_hint(self, p: QPainter, track: QRectF) -> None:
+        """The usual range on the track, and its name underneath."""
+        low, high, word = self.hint
+        left, right = self._x(low), self._x(high)
+        p.setBrush(theme.SAGE)
+        if right - left < 6:
+            p.drawRoundedRect(QRectF((left + right) / 2 - 3, track.center().y() - 13, 6, 26),
+                              3, 3)
+        else:
+            p.drawRoundedRect(QRectF(left, track.top(), right - left, 8), 4, 4)
+        name = theme.font(13)
+        width = QFontMetricsF(name).horizontalAdvance(word) + 4
+        x = max(track.left(), min(track.right() - width, (left + right - width) / 2))
+        p.setPen(OK)
+        p.setFont(name)
+        p.drawText(QRectF(x, self.top + self.ROW_H - 2, width, self.HINT_H),
+                   int(Qt.AlignmentFlag.AlignCenter), word)
+
+
+# -- headings and states ----------------------------------------------------------------
+def step_head(number: int, title: str) -> QWidget:
+    """The head of one step of several, with its number in a circle."""
+    wrap = QWidget()
+    row = QHBoxLayout(wrap)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(12)
+    circle = label(str(number), "stepNumber")
+    circle.setFixedSize(32, 32)
+    circle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    row.addWidget(circle)
+    row.addWidget(label(title, "stepTitle"), 1)
+    return wrap
+
+
+class StateLine(QWidget):
+    """A coloured dot and one sentence about how things stand."""
+
+    DOT = 14
+
+    def __init__(self, text: str = "", colour: QColor | None = None) -> None:
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self.dot = QFrame()
+        self.dot.setFixedSize(self.DOT, self.DOT)
+        row.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.words = label("", "state", wrap=True)
+        row.addWidget(self.words, 1)
+        self.say(text, colour or FAINT)
+
+    def say(self, text: str, colour: QColor) -> None:
+        self.words.setText(text)
+        self.dot.setStyleSheet(f"background: {colour.name()}; border-radius: {self.DOT // 2}px;")
+
+
+class TabStrip(QWidget):
+    """A few words side by side, one for each part of a page."""
+
+    picked = Signal(int)
+
+    def __init__(self, names: tuple[str, ...]) -> None:
+        super().__init__()
+        self.setFixedHeight(54)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        self.buttons: list[QPushButton] = []
+        for i, name in enumerate(names):
+            b = button(name, "quiet", lambda k=i: self.picked.emit(k))
+            b.setFixedHeight(54)
+            self.buttons.append(b)
+            row.addWidget(b, 1)
+        self.set_index(0)
+
+    def set_index(self, index: int) -> None:
+        for i, b in enumerate(self.buttons):
+            set_on(b, i == index)
 
 
 # -- text -------------------------------------------------------------------------------
@@ -1012,7 +1213,7 @@ class ChoiceTile(QAbstractButton):
 
     Two marks, for two different things. The amber ring is the template in
     the preview, the same ring the guests see around the one they chose. The
-    number is its place in their row, so whatever has one is released.
+    check says that the guests have it in their row.
     """
 
     #: Four of them and three gaps of 14 are exactly as wide as the buttons
@@ -1029,13 +1230,17 @@ class ChoiceTile(QAbstractButton):
         #: own, so it has no design to pair with.
         self.scene = scene
         self.released = False
-        #: Its place in the guest row, counted from one; 0 means none.
-        self.place = 0
         self.shown = False
         self.pixmap: QPixmap | None = None
         self.tone = QColor(design.get("base", "#FFFFFF"))
+        #: When the finger came down on it last.
+        self.pressed_s = 0.0
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedSize(self.W, self.H)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        self.pressed_s = finger_time(event)
+        super().mousePressEvent(event)
 
     @property
     def key(self) -> tuple[str, str]:
@@ -1046,12 +1251,6 @@ class ChoiceTile(QAbstractButton):
     def set_released(self, on: bool) -> None:
         if on != self.released:
             self.released = on
-            self.update()
-
-    def set_place(self, n: int) -> None:
-        """Its place in the guest row, counted from one; 0 means none."""
-        if n != self.place:
-            self.place = n
             self.update()
 
     def set_shown(self, on: bool) -> None:
@@ -1154,24 +1353,14 @@ class ChoiceTile(QAbstractButton):
                                      feld.center().y() - 2.5 + i * 4.5, breit, 1.8), 1, 1)
 
     def _tick(self, p: QPainter, rect: QRectF) -> None:
-        """So that "released" survives a glance that misses the ring.
-
-        Released ones carry their place in the guest row instead of a
-        check: the catalogue is grouped by picture count, so the order the
-        guests see cannot be read off the layout and has to be written.
-        """
+        """So that "released" survives a glance that misses the ring."""
         if not self.released:
             return
         haken = QRectF(rect.right() - 29, rect.top() + 7, 22, 22)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(ACCENT)
         p.drawEllipse(haken)
-        if self.place:
-            p.setPen(QColor("#FFFFFF"))
-            p.setFont(theme.font(13, bold=True))
-            p.drawText(haken, int(Qt.AlignmentFlag.AlignCenter), str(self.place))
-            return
-        p.setPen(QPen(QColor("#FFFFFF"), 2.4, Qt.PenStyle.SolidLine,
+        p.setPen(QPen(CARD, 2.4, Qt.PenStyle.SolidLine,
                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         weg = QPainterPath()
         weg.moveTo(haken.left() + 6.0, haken.center().y())

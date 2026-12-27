@@ -206,10 +206,11 @@ The 15-pin cable fits a Pi 3 and Pi 4, the 15-to-22-pin cable a Pi 5. Cameras
 usually ship with both.
 
 **Calibrating.** Put somebody at the real standing distance, darken the room and
-tap **Automatisch einmessen** in the settings. It runs in three steps and takes
-about ten seconds. The box first finds the **capture light** by itself: not
-the brightest, but the dimmest that still freezes movement (target 1/125 s).
-Exposure, white balance and focus are then measured under it and pinned down.
+tap **Automatisch einmessen** under **Kamera und Licht** in the settings. It runs
+in three steps and takes about ten seconds. The box first finds the **capture
+light** by itself: not the brightest, but the dimmest that still freezes movement
+(target 1/125 s). Exposure, white balance and focus are then measured under it
+and pinned down.
 There is nothing to match afterwards: the photograph is a frame of the stream
 the guests are looking at, so it has the brightness of the preview by
 construction.
@@ -218,13 +219,18 @@ Because an exposure only fits the brightness it was measured under, light and
 exposure are taken together — the result screen shows what it found and offers
 to keep the old light, which puts the previous value back and measures again.
 
-Two fields decide where the measurement aims. **Bildhelligkeit**
-(`exposure_bias_ev`) shifts the target in quarter stops: minus makes the
-pictures darker, plus brighter, a whole stop is twice or half the light. How
-bright the pictures should be is taste, not a measurement, and this is the
-place for it. **Aufnahmelicht selbst suchen** (`light_auto_search`) can be
-switched off when the configured brightness is to stay. The measurement then
-happens under your value, and the result at most suggests giving more light.
+How bright the pictures should be is taste, not a measurement. That is what
+**Helligkeit der Fotos** (`exposure_bias_ev`) is for: minus makes them darker,
+plus brighter, and four steps are twice or half the light. It takes effect at
+once, without calibrating again, and the live image shows how the photograph
+will turn out.
+
+The box keeps what it measured. Under **Feineinstellung** a green mark on every
+slider shows where those values are, and **Zurück zum Gemessenen** brings them
+back if somebody has changed them by hand. **Licht beim Foto selbst suchen**
+(`light_auto_search`) is there as well. It switches itself off as soon as you
+move the capture light yourself. The measurement then happens under your value,
+and the result at most suggests giving more light.
 
 `LensPosition` is in dioptres, that is 1 divided by the distance in metres —
 2.0 m is 0.5, and 2.5 m is 0.4.
@@ -250,7 +256,7 @@ The countdown is large on the screen, and the flash says the shutter fired.
 ### What the lamp hangs off
 
 The box knows four kinds of light, set under `light.kind` or in the settings
-under "Erweitert":
+under "Kamera und Licht", tab "Feineinstellung":
 
 | `kind` | Lamp | Dimming |
 |---|---|---|
@@ -260,7 +266,8 @@ under "Erweitert":
 | `none` | a bought lamp with no remote control | not at all |
 
 If the box cannot change the brightness, the light buttons on the guest screen
-and the light card in the settings disappear. If it cannot change the colour
+disappear, and in the settings a sentence saying so takes the place of the
+sliders. If it cannot change the colour
 temperature — everything except `godox` — that field disappears. A control that
 does nothing confuses more than it helps.
 

@@ -25,8 +25,9 @@ from booth.session import MAX_COPIES, BoothSession, BoothSettings
 from . import theme
 from .preview import create_preview
 from .sheets import LightCard, NoteOverlay, Overlay, PictureCard, StatusCard, overall
+from .templates import BARE_PLACE, BARE_SHEET, paint_template
 from .widgets import (Banner, Button, CountdownText, Flash, Label, Panel, Picture,
-                      RoundedCorners, SvgView, TimeBar, Toast, load_picture,
+                      RoundedCorners, SvgView, TimeBar, Toast, finger_time, load_picture,
                       paint_shadow, place, put, put_centered, qr_svg)
 
 log = logging.getLogger(__name__)
@@ -144,13 +145,6 @@ ONLY_PICTURE = ("ready", "countdown", "capturing")
 #: abort button only appears there - review and result already have labelled
 #: buttons that say the same thing more plainly.
 ABBRECHBAR = ("ready", "await", "countdown", "capturing", "composing")
-
-
-#: Paper with nothing drawn on it yet, and what a place on it looks like. As
-#: soon as the sheet is there, its places take their tint from it: see
-#: theme.place_on.
-BARE_SHEET = QColor("#EFEBE1")
-BARE_PLACE = theme.place_on(BARE_SHEET)
 
 
 class SheetProgress(QWidget):
@@ -285,8 +279,9 @@ class FormatTile(QAbstractButton):
         self._was_held = False
         self._from = 0.0
         self._moved = 0.0
-        #: Where on the screen the finger came down last.
+        #: Where on the screen the finger came down last, and when.
         self.pressed_at = QPointF()
+        self.pressed_s = 0.0
         self.pressed.connect(self._hold.start)
         self.released.connect(self._hold.stop)
 
@@ -301,6 +296,7 @@ class FormatTile(QAbstractButton):
         self._from = event.position().x()
         self._moved = 0.0
         self.pressed_at = event.globalPosition()
+        self.pressed_s = finger_time(event)
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
@@ -365,72 +361,18 @@ class FormatTile(QAbstractButton):
         # card turned the name under the sheet into grey on near black.
         p.setBrush(theme.INK_2)
         p.drawRoundedRect(rect, 14, 14)
-        # Only the contents are held back, not the card: that is enough,
-        # because the chosen tile is also larger and carries the ring.
-        if not self.selected:
-            p.setOpacity(0.62)
-        # The sheet itself, in the proportions it is printed in.
+        # The sheet itself, in the proportions it is printed in. On a tile
+        # that is not chosen it is held back, and only it, not the card: that
+        # is enough, because the chosen one is also larger and has the ring.
         innen = rect.adjusted(11, 10, -11, -(FORMAT_NAME_H + 4))
         blatt = QRectF(innen.left(), innen.top(), innen.width(), innen.width() / 1.5)
         if blatt.height() > innen.height():
             blatt.setHeight(innen.height())
             blatt.setWidth(blatt.height() * 1.5)
         blatt.moveCenter(innen.center())
-        p.setPen(QPen(theme.with_alpha(theme.BONE, 0.25), 1))
-        p.setBrush(BARE_SHEET)
-        p.drawRoundedRect(blatt, 5, 5)
-
-        def blatt_malen() -> None:
-            if self.sheet is None or self.sheet.isNull():
-                return
-            weg = QPainterPath()
-            weg.addRoundedRect(blatt, 5, 5)
-            p.save()
-            p.setClipPath(weg)
-            p.drawPixmap(blatt.toRect(), self.sheet)
-            p.restore()
-
-        if not self.sheet_over:
-            blatt_malen()
-        p.setPen(Qt.PenStyle.NoPen)
-        # Opaque, and at full strength even on a tile that is not chosen.
-        # A photograph is opaque: letting the motif show through promised a
-        # sheet where it runs on behind the pictures, and it does not, there
-        # will be a face there. The dimming of an unchosen tile has to stop
-        # at these four boxes, because dimming is done against what is
-        # already painted, which here is the motif itself.
-        p.save()
-        p.setOpacity(1.0)
-        fuellung = self.place
-        winkel = self.layout_data.get("angles") or []
-        for i, f in enumerate(self.layout_data.get("frames") or []):
-            kasten = QRectF(blatt.left() + f[0] * blatt.width(),
-                            blatt.top() + f[1] * blatt.height(),
-                            f[2] * blatt.width(), f[3] * blatt.height())
-            dreh = float(winkel[i]) if i < len(winkel) else 0.0
-            p.save()
-            if dreh:
-                p.translate(kasten.center())
-                p.rotate(-dreh)
-                kasten = QRectF(-kasten.width() / 2, -kasten.height() / 2,
-                                kasten.width(), kasten.height())
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(fuellung)
-            p.drawRoundedRect(kasten, 2, 2)
-            # Numbered, because a guest standing in front of a four picture
-            # sheet wants to know which box the next shot goes into, and a
-            # row of identical grey rectangles does not say.
-            if min(kasten.width(), kasten.height()) >= 16:
-                p.setPen(QColor("#3C372F"))
-                p.setFont(theme.font(min(15.0, kasten.height() * 0.5), bold=True))
-                p.drawText(kasten, int(Qt.AlignmentFlag.AlignCenter), str(i + 1))
-            p.restore()
-        p.restore()
-        if self.sheet_over:
-            blatt_malen()
-        p.setPen(Qt.PenStyle.NoPen)
+        paint_template(p, blatt, self.layout_data, self.sheet, self.place,
+                       self.sheet_over, dim=1.0 if self.selected else 0.62)
         if self.tile_name:
-            p.setOpacity(1.0)
             schild = QRectF(rect.left(), blatt.bottom() + 3,
                             rect.width(), rect.bottom() - blatt.bottom() - 5)
             p.setPen(theme.BONE if self.selected else theme.DIM)
@@ -562,42 +504,8 @@ class FormatZoom(Overlay):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         blatt = QRectF(0, 0, self.SHEET_W, self.SHEET_H)
         blatt.moveCenter(QRectF(self.rect()).center() + QPointF(0, 10))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(BARE_SHEET)
-        p.drawRoundedRect(blatt, 14, 14)
-        def blatt_malen() -> None:
-            if self.sheet is None or self.sheet.isNull():
-                return
-            weg = QPainterPath()
-            weg.addRoundedRect(blatt, 14, 14)
-            p.save()
-            p.setClipPath(weg)
-            p.drawPixmap(blatt, self.sheet, QRectF(self.sheet.rect()))
-            p.restore()
-
-        if not self.sheet_over:
-            blatt_malen()
-        winkel = self.data.get("angles") or []
-        for i, f in enumerate(self.data.get("frames") or []):
-            kasten = QRectF(blatt.left() + f[0] * blatt.width(),
-                            blatt.top() + f[1] * blatt.height(),
-                            f[2] * blatt.width(), f[3] * blatt.height())
-            dreh = float(winkel[i]) if i < len(winkel) else 0.0
-            p.save()
-            if dreh:
-                p.translate(kasten.center())
-                p.rotate(-dreh)
-                kasten = QRectF(-kasten.width() / 2, -kasten.height() / 2,
-                                kasten.width(), kasten.height())
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(self.place)
-            p.drawRoundedRect(kasten, 6, 6)
-            p.setPen(QColor("#3C372F"))
-            p.setFont(theme.font(min(84.0, kasten.height() * 0.46), bold=True))
-            p.drawText(kasten, int(Qt.AlignmentFlag.AlignCenter), str(i + 1))
-            p.restore()
-        if self.sheet_over:
-            blatt_malen()
+        paint_template(p, blatt, self.data, self.sheet, self.place, self.sheet_over,
+                       radius=14, corner=6, figure=84, share=0.46, edge=False)
         p.setPen(QColor("#FAF3E4"))
         p.setFont(theme.font(40, bold=True))
         p.drawText(QRectF(0, blatt.top() - 76, self.width(), 54),
@@ -641,6 +549,11 @@ class GuestScreen(QWidget):
         self.buttons_key: tuple = ()
         self.blink_on = True
         self._aspects: dict[Path, float] = {}
+        #: Sheets of the tiles still to be drawn, in the order they were asked
+        #: for, and those that could not be drawn at all.
+        self._sheets_lock = threading.Lock()
+        self._sheets_missing: dict[str, None] = {}
+        self._sheets_failed: set[str] = set()
 
         self.bridge = _Bridge()
         self.bridge.toast.connect(self._toast)
@@ -966,7 +879,16 @@ class GuestScreen(QWidget):
 
     def _tile_sheet(self, lay: dict[str, Any]
                     ) -> tuple[QPixmap | None, QColor, bool]:
+        """The sheet behind one tile, or its paper until the sheet is drawn."""
+        return self.finished_sheet(lay) or (*self._sheet_thumb(lay.get("design") or ""), False)
+
+    def finished_sheet(self, lay: dict[str, Any]
+                       ) -> tuple[QPixmap | None, QColor, bool] | None:
         """The sheet behind one tile of the row, and which way round it goes.
+
+        None while there is none yet. It is then being drawn, and whoever
+        asked asks again a moment later. The settings ask too, for the same
+        tiles in small.
 
         The tile used to get the background pattern alone, so a guest saw a
         cream rectangle with grey boxes on it and no sign of what they were
@@ -991,20 +913,20 @@ class GuestScreen(QWidget):
         eintrag = zwischen.get(kennung)
         if eintrag is not None and eintrag[0] == schluessel:
             return eintrag[1], eintrag[2], eintrag[3]
-        ersatz = (*self._sheet_thumb(lay.get("design") or ""), False)
+        if lay.get("full_bleed"):
+            # The photograph covers all of it, so there is no sheet to draw.
+            return None, BARE_PLACE, False
         blatt, kunst = self._sheet_file(kennung)
         if blatt is None:
-            self._draw_sheets_soon()
-            # The design on its own until then, which is at least the right
-            # colour, and for a scene the plain sheet.
-            return ersatz
+            self._draw_sheet_soon(kennung)
+            return None
         voll = QPixmap(str(blatt))
         if voll.isNull():
-            return ersatz
+            return None
         platz = self._place_on(voll)
         bild = self._small(voll if kunst is None else QPixmap(str(kunst)))
         if bild.isNull():
-            return ersatz
+            return None
         zwischen[kennung] = (schluessel, bild, platz, kunst is not None)
         return bild, platz, kunst is not None
 
@@ -1018,7 +940,6 @@ class GuestScreen(QWidget):
         kennung = str(lay.get("id") or "")
         bild, platz = self._sheet_base(kennung, draw=False)
         if bild is None:
-            self._draw_sheets_soon()
             return self._tile_sheet(lay)
         _, kunst = self._sheet_file(kennung)
         if kunst is None:
@@ -1029,21 +950,38 @@ class GuestScreen(QWidget):
             return bild, platz, False
         return self._zoom_art, platz, True
 
-    def _draw_sheets_soon(self) -> None:
-        """Draw the missing sheets of the row, off the interface thread."""
-        if getattr(self, "_blaetter_laeuft", False):
-            return
-        self._blaetter_laeuft = True
-        layouts = [str(x.get("id") or "") for x in self._format_data[0]]
+    def _draw_sheet_soon(self, kennung: str) -> None:
+        """Have a missing sheet drawn, off the interface thread.
+
+        One worker for all of them, one sheet after the other. What it could
+        not draw is not asked for again until the settings have been open:
+        the row asks ten times a second.
+        """
+        with self._sheets_lock:
+            if kennung in self._sheets_failed or kennung in self._sheets_missing:
+                return
+            laeuft = bool(self._sheets_missing)
+            self._sheets_missing[kennung] = None
+        if laeuft:
+            return              # the worker gets to it by itself
 
         def arbeit() -> None:
-            try:
-                for kennung in layouts:
-                    self.backend.sheet_base(kennung)
-            except Exception:  # noqa: BLE001 - a cold cache must never stop the booth
-                log.exception("Drawing the tile sheets failed")
-            finally:
-                self._blaetter_laeuft = False
+            while True:
+                with self._sheets_lock:
+                    offen = next(iter(self._sheets_missing), None)
+                if offen is None:
+                    return
+                blatt = None
+                try:
+                    blatt = self.backend.sheet_base(offen)
+                except Exception:  # noqa: BLE001 - a cold cache must never stop the booth
+                    log.exception("Drawing the sheet %s failed", offen)
+                with self._sheets_lock:
+                    del self._sheets_missing[offen]
+                    if blatt is None:
+                        self._sheets_failed.add(offen)
+                    if not self._sheets_missing:
+                        return
 
         threading.Thread(target=arbeit, name="tile-sheets", daemon=True).start()
 
@@ -1068,7 +1006,7 @@ class GuestScreen(QWidget):
 
     def _tap_format(self, kachel: FormatTile) -> None:
         """One tap chooses a template, two in a row show it large."""
-        jetzt, vorher = time.monotonic(), self._last_tap
+        jetzt, vorher = kachel.pressed_s, self._last_tap
         self._last_tap = (jetzt, kachel.pressed_at, kachel.layout_id)
         if vorher is not None and jetzt - vorher[0] < self.DOUBLE_TAP_S:
             weg = kachel.pressed_at - vorher[1]
@@ -1141,6 +1079,11 @@ class GuestScreen(QWidget):
         gone the moment only one format is enabled.
         """
         layouts = self.session.available_layouts()
+        kept = self.__dict__.get("_kachel_cache") or {}
+        if len(kept) > len(layouts) + 6:
+            # Every text a template ever had is a sheet of its own.
+            offered = {lay["id"] for lay in layouts}
+            self._kachel_cache = {k: v for k, v in kept.items() if k in offered}
         # One design released: the tiles differ by arrangement, so that is what
         # is written. Several: the design is what tells them apart.
         viele = len({lay.get("design") for lay in layouts}) > 1
@@ -1983,6 +1926,7 @@ class GuestScreen(QWidget):
 
     def refresh_after_settings(self) -> None:
         """Back from the settings: re-read everything that may have changed."""
+        self._sheets_failed.clear()
         self.settings = BoothSettings.from_config(self.backend.config)
         self.gallery_key = ()
         self.buttons_key = ()

@@ -65,8 +65,8 @@ class BoothSettings:
     #: an arrangement, or a scene that brings its own. Empty on a box that
     #: has not been touched since the update, and then derived from
     #: enabled_layouts and background_style above, which it replaces. The
-    #: three caption settings stay as the default an entry inherits when it
-    #: says nothing about its own font, colour or size.
+    #: title and the caption settings stay as what an entry takes over when
+    #: it says nothing of its own.
     guest_choices: list[dict] = field(default_factory=list)
     #: Printing straight from the guest screen.
     printing_enabled: bool = True
@@ -894,9 +894,11 @@ class BoothSession:
         choice = self.choice_for(self.choice_id)
         if choice is not None:
             font, colour, size_mm = choice.style(settings)
+            title, subtitle = choice.words(settings)
             design = choice.design
         else:
             font, colour = settings.caption_font, settings.caption_colour
+            title, subtitle = settings.event_title, settings.event_subtitle
             size_mm, design = float(settings.caption_size_mm), settings.background_style
         szene = build_scenes().get(self.layout_id or "")
         layout = szene or build_layouts(size_mm)[self.layout_id]
@@ -909,6 +911,6 @@ class BoothSession:
             layout, self.shot_paths,
             background_path=background,
             overlay_path=overlay_path(self.layout_id or "") if szene else None,
-            title=settings.event_title, subtitle=settings.event_subtitle,
+            title=title, subtitle=subtitle,
             caption_font=font, caption_colour=colour, caption_size_mm=size_mm,
             output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")

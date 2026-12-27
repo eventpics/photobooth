@@ -13,6 +13,8 @@ can be seen and the geometry checked.
 from __future__ import annotations
 
 import logging
+import os
+import threading
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -210,6 +212,24 @@ def _font(size: int, bold: bool = False):
         return ImageFont.load_default()
 
 
+def save_atomic(image, target: Path, **options) -> None:
+    """Write the picture beside its place, then move it there.
+
+    Saved straight to its name, a sheet is readable while it is still being
+    written, and whoever looked for it a tenth of a second later got half a
+    file: an empty picture on the guest screen, or a photograph that could
+    not be put together. A move within one directory cannot be seen half
+    done. The thread is part of the name, because two of them may well draw
+    the same sheet at the same time.
+    """
+    part = target.with_name(f".{target.stem}.{threading.get_ident():x}.part{target.suffix}")
+    try:
+        image.save(part, **options)
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def build_background(size: tuple[int, int], style: str, target: Path) -> Path:
     """The sheet behind the pictures: a plain colour, or a watercolour design.
 
@@ -265,7 +285,7 @@ def build_background(size: tuple[int, int], style: str, target: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     # This PNG is an intermediate step, not a result: hunting for the smallest
     # possible file costs more time here than it saves on reading later.
-    image.save(target, "PNG", compress_level=1)
+    save_atomic(image, target, compress_level=1)
     return target
 
 

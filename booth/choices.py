@@ -19,17 +19,18 @@ picture, the instant photos with four, a Christmas design with four and a
 plain one with one, all at the same time. Three different three-picture
 strips with three different backgrounds are no special case either.
 
-Each choice may also carry its own caption style. A script face suits the
-hanging frames and would look wrong on the television, and before this the
-font was one setting for the whole event. What a choice does not say, it
-inherits from the event, so a host who does not care sets it once.
+Each choice may also carry a caption of its own: other words, another face,
+colour or size. A script face suits a wedding sheet and looks wrong on the
+disco, and the Christmas sheet may say something the birthday one does not.
+What a choice does not say, it takes from the event, so a host who does not
+care writes the text once.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 from .layouts import build_layouts
@@ -45,21 +46,22 @@ _FALLBACK_LAYOUT = "grid4"
 
 @dataclass(frozen=True)
 class Caption:
-    """A caption style. An empty field means "whatever the event says"."""
+    """What one entry says for itself. None means "whatever the event says".
 
-    font: str = ""
-    colour: str = ""
+    An empty title is not the same as none: it is a sheet that carries no
+    title, whatever stands on the others. The same goes for the colour,
+    where empty means that it follows the background.
+    """
+
+    font: str | None = None
+    colour: str | None = None
     size_mm: float | None = None
+    title: str | None = None
+    subtitle: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        if self.font:
-            out["font"] = self.font
-        if self.colour:
-            out["colour"] = self.colour
-        if self.size_mm is not None:
-            out["size_mm"] = self.size_mm
-        return out
+        return {f.name: getattr(self, f.name) for f in fields(self)
+                if getattr(self, f.name) is not None}
 
     @classmethod
     def from_dict(cls, raw: Any) -> "Caption":
@@ -70,9 +72,13 @@ class Caption:
             size = float(size) if size not in (None, "") else None
         except (TypeError, ValueError):
             size = None
-        return cls(font=str(raw.get("font") or ""),
-                   colour=str(raw.get("colour") or ""),
-                   size_mm=size)
+
+        def words(name: str) -> str | None:
+            return None if raw.get(name) is None else str(raw[name])
+
+        # There is no such thing as an empty font, so that one means none.
+        return cls(font=words("font") or None, colour=words("colour"), size_mm=size,
+                   title=words("title"), subtitle=words("subtitle"))
 
 
 @dataclass(frozen=True)
@@ -114,10 +120,16 @@ class Choice:
 
     def style(self, settings) -> tuple[str, str, float]:
         """Font, colour and size for this entry, event values where it is silent."""
-        return (self.caption.font or settings.caption_font,
-                self.caption.colour or settings.caption_colour,
-                self.caption.size_mm if self.caption.size_mm is not None
-                else float(settings.caption_size_mm))
+        own = self.caption
+        return (own.font or settings.caption_font,
+                settings.caption_colour if own.colour is None else own.colour,
+                float(settings.caption_size_mm if own.size_mm is None else own.size_mm))
+
+    def words(self, settings) -> tuple[str, str]:
+        """Title and second line of this entry, the event's where it has none."""
+        own = self.caption
+        return (settings.event_title if own.title is None else own.title,
+                settings.event_subtitle if own.subtitle is None else own.subtitle)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}

@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QFontInfo, QFontMetrics, QFontMetricsF,
-                           QImage, QPainter, QRawFont)
+                           QImage, QPainter, QPixmap, QRawFont)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QPushButton,
                                QStyle, QStyleOptionButton, QWidget)
 
@@ -100,7 +100,7 @@ def borrowed(font: QFont, text: str) -> None:
         fault(text, f"{' '.join(foreign)} gibt es in Inter nicht")
 
 
-def drawn(p: QPainter, widget: QWidget, where, *rest) -> None:
+def drawn(p: QPainter, widget: QWidget | QPixmap, where, *rest) -> None:
     """One text the booth has just painted itself."""
     text = str(rest[-1])
     if not text.strip():
@@ -145,7 +145,8 @@ class Watcher(QPainter):
         self.target = target[0] if target else None
 
     def drawText(self, *args):  # noqa: N802 - Qt name
-        if isinstance(self.target, QWidget):
+        # A tile that slides is drawn into a picture first, and only moved.
+        if isinstance(self.target, (QWidget, QPixmap)):
             drawn(self, self.target, *args)
         return super().drawText(*args)
 
@@ -188,7 +189,7 @@ def standard_widgets(window: QWidget) -> None:
             w.initStyleOption(option)
             box = QRectF(w.style().subElementRect(
                 QStyle.SubElement.SE_PushButtonContents, option, w))
-            left = w.objectName() in ("row", "input")
+            left = w.objectName() in ("row", "input", "choice")
             flags = int(Qt.AlignmentFlag.AlignVCenter) | int(Qt.TextFlag.TextShowMnemonic)
             flags |= int(Qt.AlignmentFlag.AlignLeft if left else Qt.AlignmentFlag.AlignHCenter)
         cut = missing(w.font(), box, flags, text)
@@ -199,14 +200,14 @@ def standard_widgets(window: QWidget) -> None:
 
 # -- the booth, without its hardware and without its files ---------------------
 import booth.backend as backend_module
-from booth.ui import controls, guest, keyboard, log, pin, scan, settings, sheets, shot
-from booth.ui import splash, widgets, window
+from booth.ui import controls, figures, guest, keyboard, log, pin, scan, settings, sheets
+from booth.ui import shot, splash, templates, widgets, window
 from booth.admin import all_fields
 from booth.overlays import BACKGROUNDS
 from booth.scenes import build_scenes
 
-for module in (controls, guest, keyboard, pin, scan, settings, sheets, shot, splash,
-               widgets, window):
+for module in (controls, figures, guest, keyboard, log, pin, scan, settings, sheets, shot,
+               splash, templates, widgets, window):
     for name, stand_in in (("QPainter", Watcher),
                            ("QFontMetrics", watch_shortening(QFontMetrics)),
                            ("QFontMetricsF", watch_shortening(QFontMetricsF))):
@@ -469,7 +470,7 @@ win.pin.close_screen()
 s.open()
 look("einstellungen")
 for text in ("Gespeichert", "Eine Vorlage muss den Gästen bleiben",
-             "Farbtemperatur gesetzt, bitte neu einmessen"):
+             "Leuchte nicht umgestellt: Bluetooth-Adresse fehlt"):
     s.header.flash(text, bad=True)
     look(f"einstellungen {text}", picture=False)
 s._power_ask()
@@ -497,24 +498,61 @@ for entry in s.entries:                  # the head over the sheet, with every n
 s.shown_key = ("botanical-sides", "single_caption")
 s._show_choice()
 look("bild nicht freigegeben")
-s._pick_tab(1)
-look("bild text")
+s._pick_tab(s.TAB_ORDER)
+look("bild reihenfolge")
+s._pick_tab(s.TAB_TEXT)
+look("bild text nicht freigegeben")
 for control in s.tab_stack.currentWidget().findChildren(controls.ChoiceControl):
     control.click()
     look(f"auswahl {control.title}")
     s.chooser._pick(None)
-s._pick_tab(2)
+released = [s._entry_key(e) for e in s.entries]
+for key in released:                     # the note under the switch, with every name
+    s._show_template(key)
+    look("bild text", picture=key == released[0])
+    s._pick_scope("one")
+    s._caption_changed("title", "Maximiliane & Christopher")
+    look("bild text eigener", picture=key == released[-2])
+    s._pick_scope("all")
+    look("bild text alle", picture=key == released[-2])
+s._pick_tab(s.TAB_PRINT)
 s._printer_done({"ok": False, "text": long_print})
 look("bild druck")
 
+# Every lamp there is, and every state the measuring can be in.
+lamp = backend.light
+record = {"at": time.time() - 9e5, "light": backend._photo_light(), "exposure_bias_ev": -0.25,
+          "exposure_time_us": 33000, "analogue_gain": 7.75, "colour_gain_red": 2.35,
+          "colour_gain_blue": 2.15, "lens_position": 0.541}
+camera_cfg = backend.config.section("camera")
+type(lamp).tunable = True                # like the lamp of the first booth
+for i, (found, lux, light) in enumerate((
+        (None, None, "Leuchte nicht erreichbar: Bluetooth-Adresse fehlt"), (None, 123.4, ""),
+        (record, 123.4, ""), ({**record, "light": {"kind": "other"}}, 123.4, ""))):
+    camera_cfg["measured"], camera_cfg["controls"]["calibrated_lux"] = found, lux
+    lamp.note = light
+    s.go("capture")
+    look(f"kamera {i + 1}")
+for value in (-2, -1.75, 0, 1):
+    s.controls["camera.exposure_bias_ev"].set_value(value)
+    look("kamera helligkeit", picture=False)
+s._use_light("capture")
+look("kamera licht beim foto")
+s.camera_tabs.buttons[1].click()
+look("kamera feineinstellung")
+for path, spec in all_fields().items():
+    level = s.controls.get(path)
+    if isinstance(level, controls.LevelControl):
+        for value in (level.minimum, level.maximum):
+            level.set_value(value)
+            look("kamera regler", picture=False)
+type(lamp).tunable = False
+type(lamp).dimmable = False
 s.go("capture")
-s.measured.setText("Helligkeit 123.4 lx · Verschlusszeit 1/125 s · Verstärkung 12.75 · "
-                   "Weißabgleich R 2.35 / B 2.15 · Scharf auf 1.85 m · "
-                   "Aufnahmelicht 100 → 35 %")
-look("kamera")
-s._toggle_capture_light()
-look("kamera aufnahmelicht")
-s._toggle_capture_light()
+look("kamera leuchte ohne regelung")
+type(lamp).dimmable = True
+s.go("capture")
+s.camera_tabs.buttons[1].click()
 for control in s.findChildren(controls.ChoiceControl):
     if control.isVisible():
         control.click()
@@ -526,16 +564,28 @@ s.go("eventpics")
 long_title = "Hochzeit von Maximiliane und Christopher im Schlosshotel"
 events = [{"linkId": f"e{i}", "title": t, "albums": [{"id": "a", "title": "Fotobox"}]}
           for i, t in enumerate(("Emma & Liam's Wedding", long_title, "Sommerfest 2026"))]
+key = {"ok": True, "configured": True, "qr_possible": True, "api_key_masked": "epk_" + "*" * 28}
+backend.config.section("eventpics")["link_id"] = "e1"
 for i, (what, answer) in enumerate((
-        ("events", {"ok": True, "events": events}),
-        ("status", {"ok": True, "configured": True, "qr_possible": True,
-                    "event_title": long_title, "api_key_masked": "epk_" + "*" * 28,
-                    "queue": {"done": 1234, "pending": 12,
-                              "last_error": "Keine Verbindung zu event.pics"}}),
-        ("status", {"ok": True, "configured": False, "qr_possible": False,
-                    "usb_present": True}))):
+        ("status", key), ("events", {"ok": True, "events": events}),
+        ("events", {"ok": True, "events": []}),
+        ("events", {"ok": True, "events": events[2:]}),
+        ("events", {"ok": False, "error": "event.pics antwortet nicht, bitte später noch "
+                                          "einmal versuchen"}),
+        ("status", {"ok": True, "configured": False, "qr_possible": False}))):
     s._eventpics_result(what, answer)
-    look(f"galerie {i + 1}", picture=i > 0)
+    look(f"galerie konto {i + 1}")
+some = {"done": 1234, "pending": 12, "failed": 0, "last_done_at": time.time() - 9e5,
+        "last_error": None, "online": True, "configured": True}
+for i, more in enumerate(({"pending": 0}, {}, {"online": False}, {"configured": False},
+                          {"done": 0, "pending": 0, "last_done_at": None},
+                          {"done": 0, "pending": 1}, {"done": 1, "pending": 0},
+                          {"failed": 1}, {"failed": 123, "last_error":
+                           "event.pics hat das Bild abgelehnt: Die Datei ist größer als "
+                           "erlaubt, höchstens 25 MB"})):
+    s._uploads_counted({**some, **more})
+    look(f"galerie stand {i + 1}")
+s._eventpics_result("events", {"ok": True, "events": events})
 s.event_ctl.click()
 look("auswahl event")
 s.chooser._pick(None)
@@ -569,6 +619,9 @@ for level, text in (("", "Fotobox gestartet"), ("good", "Leuchte verbunden"),
     backend.events.add(text, level)
 s.go("log")
 look("meldungen")
+for level in s.log_page.filter.buttons:
+    s.log_page._filter(level)
+    look(f"meldungen {level or 'alle'}", picture=level == "error")
 s.go("advanced")
 look("erweitert")
 

@@ -87,6 +87,22 @@ def main() -> None:
     pruefe(eigen.style(rahmen) == ("script", "", 6.0),
            "eigene Schrift und Größe stechen, die Farbe wird weiter geerbt")
 
+    # 5a. The words of its own, and an empty text that is meant to be empty
+    rahmen.event_title, rahmen.event_subtitle = "Emma & Liam", "Am See"
+    pruefe(schlicht.words(rahmen) == ("Emma & Liam", "Am See"),
+           "ein Eintrag ohne eigenen Text trägt den vom Event")
+    lisa = Choice(layout="single_caption", design="creme",
+                  caption=Caption(title="Lisa wird 30", subtitle=""))
+    pruefe(lisa.words(rahmen) == ("Lisa wird 30", ""),
+           "ein eigener Titel sticht, ein leerer Untertitel bleibt leer")
+    rahmen.caption_colour = "#5E7A5A"
+    pruefe(Choice(layout="grid4", design="creme",
+                  caption=Caption(colour="")).style(rahmen)[1] == ""
+           and schlicht.style(rahmen)[1] == "#5E7A5A",
+           "„Automatisch“ geht auch nur für eine, obwohl das Event eine Farbe hat")
+    pruefe(resolve_from([lisa.to_dict()], bekannt)[0] == lisa,
+           "der leere Untertitel übersteht Speichern und Lesen")
+
     # 5b. The same design twice, styled differently, stays two entries
     zwei = resolve_from([{"design": "creme", "layout": "grid4"},
                         {"design": "creme", "layout": "grid4",

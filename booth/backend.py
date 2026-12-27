@@ -7,6 +7,7 @@ calls what is in this module - it knows nothing of GPIO pins or queues.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -16,7 +17,7 @@ from typing import Any, Callable
 
 from booth.hardware import printer as printer_mod
 from booth.hardware import printer_setup
-from booth.hardware.camera import create_camera
+from booth.hardware.camera import create_camera, exposure_bias
 from booth.hardware.config import Config
 from booth.hardware.gpio import create_gpio
 from booth.hardware.leds import create_leds
@@ -91,20 +92,23 @@ def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, ti
                    output_path=out_dir / f"{layout_id}-vorschau.jpg")
 
 
-def _save_atomic(image, target: Path) -> None:
-    """Write the picture beside its place, then move it there.
+def drop_old_sheets(capture_dir: Path, wanted: set[Path]) -> int:
+    """Delete the sheets of texts nobody uses any more. Returns how many.
 
-    Saved straight to its name, a sheet is readable while it is still being
-    written, and the guest screen looking for it a tenth of a second later
-    got half a file: Qt logged a read error and cached an empty picture for
-    the rest of the evening. A move within one directory cannot be seen
-    half done.
+    Every change of a text leaves up to one sheet per template behind. They
+    are only a cache, so whatever is not wanted now can go.
     """
-    import os  # noqa: PLC0415
-
-    neben = target.with_name(f".{target.stem}.part{target.suffix}")
-    image.save(neben)
-    os.replace(neben, target)
+    gone = 0
+    # Halves of pictures from a box that was unplugged while it was drawing.
+    for path in (capture_dir / "layouts").glob(".*.part.*"):
+        with contextlib.suppress(OSError):       # finished by its writer just now
+            if time.time() - path.stat().st_mtime > 600:
+                path.unlink()
+    for path in (capture_dir / "layouts").glob("base-*.png"):
+        if path not in wanted and not path.name.startswith("base-scene-"):
+            path.unlink(missing_ok=True)
+            gone += 1
+    return gone
 
 
 def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
@@ -131,7 +135,7 @@ def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
 
     from booth.layouts import PAPER_MM  # noqa: PLC0415
     from booth.overlays import (BACKGROUNDS, build_background,  # noqa: PLC0415
-                                draw_caption)
+                                draw_caption, save_atomic)
 
     from booth.scenes import build_scenes, overlay_path  # noqa: PLC0415
 
@@ -165,10 +169,10 @@ def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
             # of came back as pink fringes around every one of them.
             art = (roh.convert("RGBA").convert("RGBa")
                    .resize(canvas, Image.LANCZOS).convert("RGBA"))
-        _save_atomic(art, durchsicht)
+        save_atomic(art, durchsicht)
         blatt = Image.new("RGB", canvas, "#FFFFFF")
         blatt.paste(art, (0, 0), art)
-        _save_atomic(blatt, ziel)
+        save_atomic(blatt, ziel)
         log.info("Sheet base scene %s %s -> %s", layout_id, canvas, ziel.name)
         return ziel
 
@@ -196,7 +200,7 @@ def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
     draw_caption(blatt, gross.text_area.px(canvas), title, subtitle,
                  font_style=font, colour=colour, size_mm=float(size_mm),
                  dpi=canvas[0] / (PAPER_MM[0] / 25.4))
-    _save_atomic(blatt, ziel)
+    save_atomic(blatt, ziel)
     log.info("Sheet base %s %s -> %s", layout_id, canvas, ziel.name)
     return ziel
 
@@ -552,6 +556,84 @@ class Backend:
         return {"duty": gewaehlt, "steps": messungen,
                 "note": "" if taugt else "reicht nicht"}
 
+    #: What a calibration finds, and what the way back to it restores.
+    MEASURED = ("exposure_time_us", "analogue_gain", "colour_gain_red",
+                "colour_gain_blue", "lens_position")
+
+    def _photo_light(self) -> dict[str, Any]:
+        """The light the photographs are taken in, as far as the box sets it."""
+        light_cfg = self.config.section("light")
+        return {"kind": str(light_cfg.get("kind", "pwm")),
+                "duty": round(float(self.config.section("gpio")
+                                    .get("light_capture_duty", 1.0)), 3),
+                "cct": light_cfg.get("cct") if getattr(self.light, "tunable", False)
+                else None}
+
+    def measured(self) -> dict[str, Any] | None:
+        """What the last calibration found, at the brightness set now.
+
+        `changed` says whether the light has been set differently since: an
+        exposure fits only the light it was measured in. None when this box
+        has never been calibrated, or only by a version that kept no record.
+        """
+        camera_cfg = self.config.section("camera")
+        found = camera_cfg.get("measured")
+        if not found:
+            return None
+        stops = exposure_bias(camera_cfg.get("controls", {})) - found["exposure_bias_ev"]
+        exposure, gain = self.camera.shifted(found["exposure_time_us"],
+                                             found["analogue_gain"], stops)
+        return {**found, "exposure_time_us": exposure, "analogue_gain": gain,
+                "changed": found["light"] != self._photo_light()}
+
+    def by_hand(self, *keys: str) -> bool:
+        """Whether one of these stands somewhere else than the calibration left it."""
+        found = self.measured() or {}
+        controls = self.config.section("camera").get("controls", {})
+        for key in keys or self.MEASURED:
+            measured, now = found.get(key), controls.get(key)
+            if measured is not None and now is not None \
+                    and abs(float(now) - measured) > 0.02 * abs(measured):
+                return True
+        return False
+
+    def restore_measured(self) -> None:
+        """Back to what was measured, whatever has been tried by hand since."""
+        found = self.measured()
+        if found is not None:
+            self._use_controls({key: found[key] for key in self.MEASURED
+                                if found.get(key) is not None})
+
+    def set_brightness(self, bias: float) -> None:
+        """Lighter or darker photographs, at once.
+
+        What was measured stays as it is, only what is made of it moves. It
+        used to take another calibration, with somebody standing at the mark,
+        to find out what one step does.
+        """
+        camera_cfg = self.config.section("camera")
+        controls = camera_cfg.setdefault("controls", {})
+        base = camera_cfg.get("measured")
+        if not base or self.by_hand("exposure_time_us", "analogue_gain"):
+            base = {"exposure_time_us": controls.get("exposure_time_us", 8000),
+                    "analogue_gain": controls.get("analogue_gain", 2.0),
+                    "exposure_bias_ev": exposure_bias(controls)}
+        # From the measurement itself where there is one, not from the last
+        # step. In a dim room the camera reaches the end of what it can do and
+        # a step is cut short: counted from there, one up and one down would
+        # end darker than it began.
+        exposure, gain = self.camera.shifted(float(base["exposure_time_us"]),
+                                             float(base["analogue_gain"]),
+                                             bias - base["exposure_bias_ev"])
+        self._use_controls({"exposure_bias_ev": bias, "exposure_time_us": exposure,
+                            "analogue_gain": gain})
+
+    def _use_controls(self, values: dict[str, Any]) -> None:
+        controls = self.config.section("camera").setdefault("controls", {})
+        controls.update(values)
+        self.camera.apply_controls(controls)
+        self.config.save()
+
     def calibrate(self, tune_light: bool = True) -> dict[str, Any]:
         """Measure exposure, white balance and focus, and pin them down.
 
@@ -623,7 +705,15 @@ class Backend:
             gpio_cfg["light_capture_duty"] = licht["after"]
             self.events.add("Aufnahmelicht eingestellt: {} % statt {} %".format(
                 round(licht["after"] * 100), round(licht["before"] * 100)), "good")
-        # The measured values are in the configuration now.
+        if exposure.get("settled"):
+            # Kept beside the values in use, so that the settings can say
+            # what is normal for this room, and find the way back to it.
+            camera_cfg = self.config.section("camera")
+            controls = camera_cfg.get("controls", {})
+            camera_cfg["measured"] = {
+                "at": round(time.time()), "light": self._photo_light(),
+                "exposure_bias_ev": exposure_bias(controls),
+                **{key: controls.get(key) for key in self.MEASURED}}
         self.config.save()
         return {"ok": True, **result}
 
@@ -832,10 +922,8 @@ class Backend:
             return sheet_base(self.capture_dir, choice_id, s.background_style,
                               s.event_title, s.event_subtitle, s.caption_font,
                               s.caption_colour, s.caption_size_mm, draw=draw)
-        font, colour, size_mm = choice.style(s)
         return sheet_base(self.capture_dir, choice.scene or choice.layout,
-                          choice.design, s.event_title, s.event_subtitle,
-                          font, colour, size_mm, draw=draw)
+                          choice.design, *choice.words(s), *choice.style(s), draw=draw)
 
     def scene_art(self, choice_id: str,
                   width: int = PREVIEW_W) -> Path | None:
@@ -1060,43 +1148,40 @@ def build_backend(config_path: Path | None = None) -> Backend:
         pictures, the decoded background. Doing it here costs nobody any
         waiting; doing it on the host's first tap costs a second.
 
-        Every format the guests can choose gets drawn, not just the first.
-        They are what the host taps through while setting the caption.
+        One released template of every arrangement, with its own caption. They
+        are what the host taps through while setting the text. The sheets on
+        the guests' tiles are not drawn here: the guest screen asks for them
+        itself, first thing.
         """
         try:
-            booth_cfg = config.section("booth")
-            stil = str(booth_cfg.get("background_style", "creme"))
-            titel = str(booth_cfg.get("event_title", ""))
-            unter = str(booth_cfg.get("event_subtitle", ""))
-            schrift = str(booth_cfg.get("caption_font", "serif"))
-            farbe = str(booth_cfg.get("caption_colour", ""))
-            mm = float(booth_cfg.get("caption_size_mm", 4.5))
-            for layout_id in (booth_cfg.get("enabled_layouts") or ["grid4"]):
-                pfad = compose_sheet_preview(capture_dir, str(layout_id), stil, titel,
-                                             unter, schrift, farbe, mm)
-                if pfad is not None:
-                    vorschau_schluessel[str(layout_id)] = (stil, titel, unter, schrift,
-                                                           farbe, round(mm, 2))
-            log.info("Blattvorschau vorgerechnet: %s", list(vorschau_schluessel))
-            # The same sheet without the pictures, for the screen between two
-            # shots of a series. A fifth of a second, and without this the
-            # first group of the evening waits it out after their first shot.
-            for layout_id in (booth_cfg.get("enabled_layouts") or ["grid4"]):
-                sheet_base(capture_dir, str(layout_id), stil, titel, unter,
-                           schrift, farbe, mm)
+            from booth.choices import resolve  # noqa: PLC0415
+            from booth.overlays import build_background  # noqa: PLC0415
+            from booth.session import BoothSettings  # noqa: PLC0415
+
+            settings = BoothSettings.from_config(config)
+            choices = resolve(settings)
+            mm = float(settings.caption_size_mm)
+            for choice in choices:
+                layout_id = choice.scene or choice.layout
+                if layout_id in vorschau_schluessel:
+                    continue
+                design = "scene" if choice.is_scene else choice.design
+                words, looks = choice.words(settings), choice.style(settings)
+                if compose_sheet_preview(capture_dir, layout_id, design, *words,
+                                         *looks) is not None:
+                    vorschau_schluessel[layout_id] = (design, *words, *looks[:2],
+                                                      round(looks[2], 2))
+            log.info("Sheet previews drawn: %s", list(vorschau_schluessel))
             # The sheet the guests will actually print, at its full size.
             # That one costs the booth two and a half seconds the first time,
             # and without this the first group of the evening waits for it
             # while standing in front of the camera. The path and the canvas
             # are the ones Session._compose asks for, or this warms nothing.
-            from booth.overlays import build_background  # noqa: PLC0415
-
-            for layout_id in (booth_cfg.get("enabled_layouts") or ["grid4"]):
-                voll = build_layouts(mm).get(str(layout_id))
-                if voll is not None and not voll.full_bleed:
-                    build_background(voll.canvas, stil,
-                                     capture_dir / "sessions" / f"bg-{stil}.png")
-                    break
+            for choice in choices:
+                voll = None if choice.is_scene else build_layouts(mm).get(choice.layout)
+                if voll is not None and not voll.full_bleed and choice.design:
+                    build_background(voll.canvas, choice.design,
+                                     capture_dir / "sessions" / f"bg-{choice.design}.png")
             # Only now, with the sheets that get used already drawn: the rest
             # is for taps that may never come.
             # Every format, not only the released ones: the host designs
@@ -1104,6 +1189,10 @@ def build_backend(config_path: Path | None = None) -> Backend:
             # because the formats share their proportions.
             anzahl = warm_backgrounds(capture_dir, list(build_layouts(mm)), mm)
             log.info("Hintergründe vorgezeichnet: %d", anzahl)
+            wanted = {sheet_base(capture_dir, c.scene or c.layout, c.design,
+                                 *c.words(settings), *c.style(settings), draw=False)
+                      for c in choices}
+            log.info("Old sheets deleted: %d", drop_old_sheets(capture_dir, wanted))
         except Exception:  # noqa: BLE001 - a cold cache must never stop the booth
             log.debug("Preview warm-up failed", exc_info=True)
 

@@ -17,21 +17,23 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
-                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from booth import palette
 from booth.admin import apply_settings, read_settings
 
 from . import theme
 from .controls import (Card, ChoiceControl, ChoiceTile, ChooserOverlay, ColourDot,
-                       ColourPickerOverlay, ConfirmOverlay,
+                       ColourPickerOverlay, ConfirmOverlay, LevelControl,
                        MenuRow, NumberControl, SchemeTile, Segments, SliderControl,
-                       TextControl, Toggle,
-                       button, field, grid, label, set_on, setting_row, stacked, style,
-                       tile_rows, touch_scrolling)
+                       StateLine, TabStrip, TextControl, Toggle,
+                       button, field, grid, hairline, label, set_on, setting_row, stacked,
+                       step_head, style, tile_rows, touch_scrolling)
 from .keyboard import KeyboardOverlay
 from .scan import ScanScreen
-from .shot import ShotScreen
+from .figures import StepArrow, StepScreen, UploadFigure
+from .shot import ShotScreen, fraction
+from .templates import BARE_PLACE, Item, TemplateGrid
 
 log = logging.getLogger(__name__)
 
@@ -59,9 +61,9 @@ CAPTION_COLOURS = [("#1E1B18", "Schwarz"), ("#3C3129", "Dunkelbraun"), ("#4A5568
 #: glance, and each page is then short enough to need no scrolling at all.
 PAGES: list[tuple[str, str, str]] = [
     ("picture", "Bild und Druck",
-     "Beschriftung, Aufteilung, Hintergrund und Drucken"),
+     "Vorlagen, ihre Reihenfolge, Text und Drucken"),
     ("capture", "Kamera und Licht",
-     "Einmessen, Testfoto, Belichtung, Fokus und die Leuchte"),
+     "Licht stellen, einmessen und die Helligkeit der Fotos"),
     ("eventpics", "EventPics-Galerie",
      "Zugang, Event und was hochgeladen wird"),
     ("wlan", "WLAN",
@@ -79,11 +81,19 @@ PAGES: list[tuple[str, str, str]] = [
 PAGE_TITLES = {key: title for key, title, _ in PAGES}
 
 
+def clock(at: float) -> str:
+    """A moment in words: "heute um 22:05 Uhr", "am 24.12. um 18:30 Uhr"."""
+    moment = time.localtime(at)
+    day = "heute" if moment[:3] == time.localtime()[:3] else time.strftime("am %d.%m.", moment)
+    return f"{day} um {time.strftime('%H:%M', moment)} Uhr"
+
+
 class _Bridge(QObject):
     preview = Signal(object)
     wlan = Signal(dict)
     printer = Signal(dict)
     swatch = Signal(str, object)
+    uploads = Signal(dict)
     eventpics = Signal(str, dict)
 
 
@@ -193,6 +203,7 @@ class SettingsScreen(QWidget):
         self.bridge.preview.connect(self._preview_ready)
         self.bridge.swatch.connect(self._swatch_ready)
         self.bridge.eventpics.connect(self._eventpics_result)
+        self.bridge.uploads.connect(self._uploads_counted)
         self.bridge.wlan.connect(self._wlan_ready)
         self.bridge.printer.connect(self._printer_done)
         self.preview_timer = QTimer(self)
@@ -201,6 +212,16 @@ class SettingsScreen(QWidget):
         self.preview_timer.timeout.connect(self._compose_preview)
         self.preview_busy = False
         self.preview_again = False
+        #: Counts the uploads again while their page is open.
+        self.upload_timer = QTimer(self)
+        self.upload_timer.setSingleShot(True)
+        self.upload_timer.setInterval(2500)
+        self.upload_timer.timeout.connect(self._ask_uploads)
+        #: Asks again for the small sheets while some are still being drawn.
+        self.grid_timer = QTimer(self)
+        self.grid_timer.setSingleShot(True)
+        self.grid_timer.setInterval(400)
+        self.grid_timer.timeout.connect(self._grids_again)
         self.epevents: list[dict[str, Any]] = []
 
         outer = QVBoxLayout(self)
@@ -248,7 +269,7 @@ class SettingsScreen(QWidget):
     def go(self, page: str) -> None:
         """Switch to a sub-page, or back to the list with an empty key."""
         if self.capture_light and page != "capture":
-            self._toggle_capture_light()
+            self._use_light("idle")
         self._stop_log()
         self.page = page
         # Fresh values on every switch: a sub-page may have changed something
@@ -267,7 +288,7 @@ class SettingsScreen(QWidget):
 
     def close_screen(self) -> None:
         if self.capture_light:
-            self._toggle_capture_light()
+            self._use_light("idle")
         self._stop_log()
         self.keyboard.hide()
         self.chooser.hide()
@@ -296,10 +317,11 @@ class SettingsScreen(QWidget):
         page.setContentsMargins(0, 24, 0, 80)
         column_host = QWidget()
         column_host.setFixedWidth(MENU_W if not self.page else CONTENT_W)
-        if self.page == "picture":
-            # The sheet has to stay put. Scrolling the whole page meant the
-            # host scrolled the preview away to reach the thing they were
-            # changing, and then could not see what it did.
+        if self.page in ("picture", "capture"):
+            # The sheet has to stay put, and so has the live picture.
+            # Scrolling the whole page meant the host scrolled the preview
+            # away to reach the thing they were changing, and then could not
+            # see what it did.
             column_host.setFixedWidth(PICTURE_W)
             page.setContentsMargins(0, 16, 0, 16)
         column = QVBoxLayout(column_host)
@@ -315,15 +337,13 @@ class SettingsScreen(QWidget):
         elif self.page == "picture":
             column.addWidget(self._picture_page())
         elif self.page == "capture":
-            column.addWidget(self._camera_card(schema.get("Licht", [])))
+            column.addWidget(self._camera_page())
         elif self.page == "eventpics":
-            self.ep_card = self._eventpics_card(schema.get("EventPics-Galerie", []))
-            column.addWidget(self.ep_card)
+            column.addWidget(self._eventpics_page(schema.get("EventPics-Galerie", [])))
         elif self.page == "wlan":
             column.addWidget(self._wlan_card())
         elif self.page == "flow":
-            column.addWidget(self._group_card("Ablauf", schema.get("Ablauf", []),
-                                              title=False))
+            column.addWidget(self._flow_page(schema.get("Ablauf", [])))
         elif self.page == "colours":
             column.addWidget(self._colours_card())
         elif self.page == "log":
@@ -337,7 +357,7 @@ class SettingsScreen(QWidget):
         self.scroll.verticalScrollBar().setValue(0)
         self.header.show_page(PAGE_TITLES.get(self.page, "Einstellungen"), not self.page)
         if self.page == "eventpics":
-            self._show_eventpics_card()
+            self._show_eventpics()
         # Only the camera page gets the live image, and only once its slot
         # exists - which is the moment the page has been built.
         if self.page == "capture" and self.camera_slot is not None \
@@ -404,6 +424,13 @@ class SettingsScreen(QWidget):
         #: at a sheet is not a decision about the evening.
         self.shown_key = self._first_shown()
         self.choice_tiles: list[ChoiceTile] = []
+        #: The tile tapped last, and when.
+        self.last_tile: tuple[Any, float] = (None, 0.0)
+        #: Whom the next change on the text tab is for: "all" or "one".
+        self.text_scope = "all"
+        #: Only once all four tabs stand may anything write into them. Until
+        #: then the names still point at the widgets of the page before.
+        self.picture_built = False
 
         wrap = QWidget()
         wrap.setFixedHeight(self.PAGE_H)
@@ -426,13 +453,17 @@ class SettingsScreen(QWidget):
 
         rechts = QVBoxLayout()
         rechts.setSpacing(14)
-        rechts.addWidget(self._tab_strip())
+        self.tabs = TabStrip(self.TABS)
+        self.tabs.picked.connect(self._pick_tab)
+        rechts.addWidget(self.tabs)
         self.tab_stack = QStackedWidget()
         self.tab_stack.addWidget(self._template_tab())
+        self.tab_stack.addWidget(self._order_tab())
         self.tab_stack.addWidget(self._text_tab())
         self.tab_stack.addWidget(self._print_tab())
         rechts.addWidget(self.tab_stack, 1)
         row.addLayout(rechts, 1)
+        self.picture_built = True
         self._show_choice()
         return wrap
 
@@ -444,29 +475,15 @@ class SettingsScreen(QWidget):
             return self._entry_key(chosen.to_dict())
         return keys[0] if keys else ("", "grid4")
 
-    TABS = ("Vorlagen", "Text", "Druck")
-
-    def _tab_strip(self) -> QWidget:
-        """Three words instead of three cards stacked down a scrolling page."""
-        wrap = QWidget()
-        wrap.setFixedHeight(54)
-        reihe = QHBoxLayout(wrap)
-        reihe.setContentsMargins(0, 0, 0, 0)
-        reihe.setSpacing(10)
-        self.tab_buttons = []
-        for i, name in enumerate(self.TABS):
-            b = button(name, "quiet")
-            b.setFixedHeight(54)
-            set_on(b, i == 0)
-            b.clicked.connect(lambda _=False, k=i: self._pick_tab(k))
-            self.tab_buttons.append(b)
-            reihe.addWidget(b, 1)
-        return wrap
+    TABS = ("Vorlagen", "Reihenfolge", "Text", "Druck")
+    TAB_TEMPLATES, TAB_ORDER, TAB_TEXT, TAB_PRINT = range(4)
 
     def _pick_tab(self, index: int) -> None:
+        if index == self.TAB_TEMPLATES and self.catalogue_stale:
+            self._fill_catalogue()
         self.tab_stack.setCurrentIndex(index)
-        for i, b in enumerate(self.tab_buttons):
-            set_on(b, i == index)
+        self.tabs.set_index(index)
+        self._fill_grids()
 
     # -- the catalogue ---------------------------------------------------------------
     def _template_tab(self) -> QWidget:
@@ -482,10 +499,9 @@ class SettingsScreen(QWidget):
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(12)
-        box.addWidget(label("Antippen zeigt eine Vorlage links und gibt sie frei. "
-                            "Noch einmal antippen nimmt sie wieder weg. Die Zahl "
-                            "auf der Kachel ist ihr Platz in der Leiste der Gäste.",
-                            "help", wrap=True))
+        box.addWidget(label("Antippen zeigt eine Vorlage links und gibt sie frei, noch "
+                            "einmal antippen nimmt sie wieder weg. Die Gäste sehen alle, "
+                            "die einen Haken haben.", "help", wrap=True))
 
         zahlen = sorted({int(lay.get("shots", 1)) for lay in self.data["layouts"]})
         self.count_buttons = {}
@@ -579,6 +595,7 @@ class SettingsScreen(QWidget):
 
     def _fill_catalogue(self) -> None:
         """Rebuild the grid for the arrangement on show."""
+        self.catalogue_stale = False
         for n, b in self.count_buttons.items():
             set_on(b, n == self.shown_count)
         while self.arr_row.count():
@@ -679,12 +696,11 @@ class SettingsScreen(QWidget):
         return str(entry.get("design", "")), str(entry.get("layout", ""))
 
     def _sync_tiles(self) -> None:
-        platz = {self._entry_key(e): i + 1 for i, e in enumerate(self.entries)}
+        frei = {self._entry_key(e) for e in self.entries}
         for tile in self.choice_tiles:
-            tile.set_released(tile.key in platz)
-            tile.set_place(platz.get(tile.key, 0))
+            tile.set_released(tile.key in frei)
             tile.set_shown(tile.key == self.shown_key)
-        if hasattr(self, "sheet_name"):
+        if self.picture_built:
             self._show_choice()
 
     def _scene_tiles(self) -> list[ChoiceTile]:
@@ -725,9 +741,8 @@ class SettingsScreen(QWidget):
         On the start screen two quick taps show a template large, so people
         try the same here, and the second one took the template away again.
         """
-        jetzt = time.monotonic()
-        zuletzt, self._last_click = getattr(self, "_last_click", ("", 0.0)), (tile.key, jetzt)
-        if tile.key == zuletzt[0] and jetzt - zuletzt[1] < 0.4:
+        zuletzt, self.last_tile = self.last_tile, (tile.key, tile.pressed_s)
+        if tile.key == zuletzt[0] and tile.pressed_s - zuletzt[1] < 0.4:
             return
         self._tap_tile(tile)
 
@@ -742,24 +757,86 @@ class SettingsScreen(QWidget):
         if not drin:
             self.entries.append({"scene": tile.scene} if tile.scene
                                 else {"design": tile.key[0], "layout": tile.key[1]})
-            self._save({"guest_choices": self.entries})
+            self._save_entries()
         elif gezeigt:
             if len(self.entries) == 1:
                 self.header.flash("Eine Vorlage muss den Gästen bleiben", bad=True)
             else:
                 self.entries = [e for e in self.entries if e not in drin]
-                self._save({"guest_choices": self.entries})
+                self._save_entries()
         self._sync_tiles()
-        self._show_choice()
         self._compose_soon(0)
 
-    def _text_tab(self) -> QWidget:
+    # -- the order of the guests' row ------------------------------------------------
+    def _order_tab(self) -> QWidget:
+        """The guests' row, to be put in order with a finger."""
         wrap = QWidget()
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(16)
+        box.setSpacing(12)
+        box.addWidget(label("In dieser Reihenfolge stehen die Vorlagen bei den Gästen. "
+                            "Zieh eine mit dem Finger an ihren Platz, die anderen rücken "
+                            "nach.", "help", wrap=True))
+        self.order_grid = TemplateGrid(movable=True)
+        self.order_grid.tapped.connect(self._show_template)
+        self.order_grid.arranged.connect(self._arranged)
+        box.addWidget(self.order_grid, 1)
+        return wrap
+
+    def _arranged(self, keys: list[tuple[str, str]]) -> None:
+        """A tile was put down somewhere else in the row."""
+        self.entries.sort(key=lambda e: keys.index(self._entry_key(e)))
+        self._save_entries()
+
+    def _show_template(self, key: tuple[str, str]) -> None:
+        """Put a released template into the preview, and change nothing."""
+        self.shown_key = key
+        self.shown_count = self._shots_of(key)
+        self.shown_layout = self._arrangement_for(self.shown_count)
+        self.catalogue_stale = True
+        self._show_choice()
+        self._compose_soon(0)
+
+    def _fill_grids(self) -> None:
+        """The released templates as small sheets, on the two tabs showing them."""
+        tab = self.tab_stack.currentIndex()
+        kacheln = {self.TAB_ORDER: self.order_grid, self.TAB_TEXT: self.pick_grid}.get(tab)
+        if kacheln is None:
+            return
+        # The guest screen has these sheets already, and draws what is missing.
+        gast = getattr(self.window(), "guest", None)
+        eintraege = {self._entry_key(e): e for e in self.entries}
+        items, fehlt = [], False
+        for lay in self.backend.session.available_layouts():
+            key = self._entry_key(lay)
+            fertig = gast.finished_sheet(lay) if gast is not None else None
+            fehlt = fehlt or fertig is None
+            bild, platz, darueber = fertig or (None, BARE_PLACE, False)
+            eigen = tab == self.TAB_TEXT and (eintraege.get(key) or {}).get("caption")
+            items.append(Item(key, self._describe(key)[0], lay, bild, platz, darueber,
+                              "eigen" if eigen else ""))
+        kacheln.set_items(items)
+        kacheln.set_shown(self.shown_key)
+        if fehlt:
+            self.grid_timer.start()
+
+    def _grids_again(self) -> None:
+        if self.page == "picture" and self.isVisible():
+            self._fill_grids()
+
+    # -- the text --------------------------------------------------------------------
+    def _text_tab(self) -> QWidget:
+        """What stands on the sheet, for all templates or for one of them."""
+        wrap = QWidget()
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(12)
         box.addWidget(self._caption_card())
-        box.addStretch(1)
+        self.pick_help = label("", "help", wrap=True)
+        box.addWidget(self.pick_help)
+        self.pick_grid = TemplateGrid(movable=False)
+        self.pick_grid.tapped.connect(self._show_template)
+        box.addWidget(self.pick_grid, 1)
         return wrap
 
     def _print_tab(self) -> QWidget:
@@ -802,57 +879,12 @@ class SettingsScreen(QWidget):
         self.sheet_shots = label("", "sub")
         self.sheet_state = label("", "help")
         self.sheet_release = button("Freigeben", "quiet", self._release_shown)
-        # Where it stands in the guest row, and two buttons to move it. The
-        # catalogue is grouped by picture count, so the order the guests
-        # actually see is not visible anywhere else on this page.
-        # Words and not arrow glyphs: the house font has no triangles, so
-        # the buttons came out as two empty boxes.
-        self.order_back = button("nach vorn", "quiet", lambda: self._move_shown(-1))
-        self.order_place = label("", "sub")
-        self.order_fwd = button("nach hinten", "quiet", lambda: self._move_shown(1))
-        for b in (self.order_back, self.order_fwd):
-            # Held down they keep going. One step a tap is right for a
-            # nudge, but a template released last sits in thirteenth place,
-            # and nobody taps thirteen times to move it to the front.
-            b.setAutoRepeat(True)
-            b.setAutoRepeatDelay(500)
-            b.setAutoRepeatInterval(140)
-        self.order_place.setMinimumWidth(104)
-        self.order_place.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(self.sheet_name)
         row.addWidget(self.sheet_shots)
         row.addStretch(1)
-        row.addWidget(self.order_back)
-        row.addWidget(self.order_place)
-        row.addWidget(self.order_fwd)
         row.addWidget(self.sheet_state)
         row.addWidget(self.sheet_release)
         return wrap
-
-    def _move_shown(self, step: int) -> None:
-        """Move the template on show one place along the guest row."""
-        i = next((n for n, e in enumerate(self.entries)
-                  if self._entry_key(e) == self.shown_key), -1)
-        ziel = i + step
-        if i < 0 or not 0 <= ziel < len(self.entries):
-            return
-        self.entries[i], self.entries[ziel] = self.entries[ziel], self.entries[i]
-        self._save({"guest_choices": self.entries})
-        self._sync_tiles()
-
-    def _show_order(self) -> None:
-        """The place of the template on show, or nothing when it has none."""
-        if not hasattr(self, "order_place"):
-            return
-        i = next((n for n, e in enumerate(self.entries)
-                  if self._entry_key(e) == self.shown_key), -1)
-        offen = i >= 0
-        for teil in (self.order_back, self.order_place, self.order_fwd):
-            teil.setVisible(offen)
-        if offen:
-            self.order_place.setText(f"Platz {i + 1} von {len(self.entries)}")
-            self.order_back.setEnabled(i > 0)
-            self.order_fwd.setEnabled(i < len(self.entries) - 1)
 
     def _release_shown(self) -> None:
         """The button over the sheet: release exactly what is on display."""
@@ -867,118 +899,206 @@ class SettingsScreen(QWidget):
                 return str(bg.get("name") or design_id)
         return design_id or "Ohne Hintergrund"
 
-    def _show_choice(self) -> None:
-        """Bring the head over the sheet in line with the template on show."""
-        design_id, layout_id = self.shown_key
-        if design_id == "scene":
-            szene = next((s for s in (self.data.get("scenes") or [])
-                          if s["id"] == layout_id), {})
-            self.sheet_name.setText(str(szene.get("name") or layout_id))
-            anzahl = int(szene.get("shots", 1))
-            self.sheet_shots.setText(f"{anzahl} Bild" if anzahl == 1 else f"{anzahl} Bilder")
-            frei = {str(e.get("scene", "")) for e in self.entries}
-            offen = layout_id in frei
-            self.sheet_state.setText(
-                "Freigegeben" if offen
-                else "Für die Gäste nicht freigegeben")
-            self.sheet_release.setVisible(not offen)
-            self._show_order()
-            if hasattr(self, "caption_note"):
-                self.caption_note.setText("Dieses Motiv trägt keinen Text.")
-                self.caption_note.setVisible(True)
-            return
-        lay = self._layout_of(layout_id)
-        shots = int(lay.get("shots", 1))
-        self.sheet_name.setText(self._design_name(design_id))
+    def _describe(self, key: tuple[str, str]) -> tuple[str, str]:
+        """A template in words: its name, and how many pictures it takes."""
+        shots = self._shots_of(key)
         zahl = "1 Bild" if shots == 1 else f"{shots} Bilder"
+        if key[0] == "scene":
+            szene = next((s for s in (self.data.get("scenes") or [])
+                          if s["id"] == key[1]), {})
+            return str(szene.get("name") or key[1]), zahl
         # The arrangement is only worth naming where there is more than one
         # for this count: "4 Bilder, Vier Bilder" says the same thing twice.
         if len(self._layouts_with(shots)) > 1:
-            zahl = f"{zahl}, {lay.get('name', '')}"
+            zahl = f"{zahl}, {self._layout_of(key[1]).get('name', '')}"
+        return self._design_name(key[0]), zahl
+
+    def _has_text(self, key: tuple[str, str]) -> bool:
+        """The scenes and the borderless picture carry no text at all."""
+        return key[0] != "scene" and bool(self._layout_of(key[1]).get("has_text"))
+
+    def _entry_of(self, key: tuple[str, str]) -> dict[str, Any] | None:
+        """The guests' entry for a template, or None while it is not released."""
+        return next((e for e in self.entries if self._entry_key(e) == key), None)
+
+    def _show_choice(self) -> None:
+        """Bring everything in line with the template in the preview."""
+        name, zahl = self._describe(self.shown_key)
+        self.sheet_name.setText(name)
         self.sheet_shots.setText(zahl)
-        frei = {(str(e.get("design", "")), str(e.get("layout", ""))) for e in self.entries}
-        offen = self.shown_key in frei
-        self.sheet_state.setText(
-            "Freigegeben" if offen
-            else "Für die Gäste nicht freigegeben")
+        offen = self._entry_of(self.shown_key) is not None
+        self.sheet_state.setText("Freigegeben" if offen
+                                 else "Für die Gäste nicht freigegeben")
         self.sheet_release.setVisible(not offen)
-        self._show_order()
-        # The borderless single picture carries no text at all.
-        ohne_text = not lay.get("has_text")
-        if hasattr(self, "caption_note"):
-            self.caption_note.setText(
-                "Auf dem randlosen Einzelbild steht kein Text." if ohne_text else "")
-            self.caption_note.setVisible(ohne_text)
+        self._show_caption()
+        self._fill_grids()
 
     def _caption_card(self) -> Card:
-        card = Card("Beschriftung")
+        card = Card()
+        card.box.setContentsMargins(24, 18, 24, 20)
+        # First of all, whom the change is for. Without this the title went
+        # onto every sheet at once, and nothing on the page said so.
+        reihe = QHBoxLayout()
+        reihe.setSpacing(8)
+        self.scope_ctl = Segments([("all", "Alle Vorlagen"), ("one", "Nur diese Vorlage")],
+                                  "all")
+        self.scope_ctl.changed.connect(self._pick_scope)
+        reihe.addWidget(self.scope_ctl)
+        reihe.addStretch(1)
+        self.scope_back = button("Wieder wie alle anderen", "quiet", self._drop_own)
+        self.scope_back.setFixedHeight(50)
+        reihe.addWidget(self.scope_back)
+        card.box.addLayout(reihe)
+        card.box.addSpacing(8)
         self.caption_note = label("", "help", wrap=True)
-        self.caption_note.setContentsMargins(0, 0, 0, 14)
-        self.caption_note.setVisible(False)
         card.box.addWidget(self.caption_note)
-        event = self.data["event"]
-        caption = self.data["caption"]
-        self.title_ctl = TextControl(self.keyboard, "Titel", event.get("title", ""), "Anna & Michael")
-        self.title_ctl.changed.connect(lambda v: self._save({"event": {"title": v}}, preview=True))
-        self.subtitle_ctl = TextControl(self.keyboard, "Untertitel", event.get("subtitle", ""),
-                                        "12.07.2026")
-        self.subtitle_ctl.changed.connect(lambda v: self._save({"event": {"subtitle": v}},
-                                                               preview=True))
+        card.box.addSpacing(14)
+
+        self.title_ctl = TextControl(self.keyboard, "Titel", "", "Anna & Michael")
+        self.title_ctl.changed.connect(lambda v: self._caption_changed("title", v))
+        self.subtitle_ctl = TextControl(self.keyboard, "Untertitel", "", "12.07.2026")
+        self.subtitle_ctl.changed.connect(lambda v: self._caption_changed("subtitle", v))
         fonts = [(f["id"], f["name"]) for f in self.data["fonts"]]
-        self.font_ctl = ChoiceControl(self.chooser, "Schrift", fonts, caption.get("font", "serif"))
-        self.font_ctl.changed.connect(lambda v: self._save({"caption": {"font": v}}, preview=True))
-        self.size_ctl = NumberControl(self.keyboard, "Größe", float(caption.get("size_mm", 4.5)),
-                                      2, 16, step=0.5, unit="mm", decimals=1)
-        self.size_ctl.changed.connect(self._size_changed)
-
-        colours = QWidget()
-        colour_row = QHBoxLayout(colours)
-        colour_row.setContentsMargins(0, 0, 0, 0)
-        colour_row.setSpacing(6)
-        self.auto_colour = button("Automatisch", "quiet", lambda: self._pick_colour(""))
-        colour_row.addWidget(self.auto_colour)
-        self.colour_dots: list[ColourDot] = []
-        for code, name in CAPTION_COLOURS:
-            dot = ColourDot(code, name)
-            dot.clicked.connect(lambda _=False, c=code: self._pick_colour(c))
-            self.colour_dots.append(dot)
-            colour_row.addWidget(dot)
-        colour_row.addStretch(1)
-        self.colour_hint = label("", "help")
-        self._show_colour(caption.get("colour", ""))
-
+        self.font_ctl = ChoiceControl(self.chooser, "Schrift", fonts, "serif")
+        self.font_ctl.changed.connect(lambda v: self._caption_changed("font", v))
+        self.size_ctl = NumberControl(self.keyboard, "Größe", 4.5, 2, 16, step=0.5,
+                                      unit="mm", decimals=1)
+        self.size_ctl.changed.connect(lambda v: self._caption_changed("size_mm", v))
         card.box.addWidget(grid([
             field("Titel", "", self.title_ctl),
             field("Untertitel", "", self.subtitle_ctl),
             field("Schrift", "", self.font_ctl),
-            field("Größe", "Höhe der Großbuchstaben auf dem 10 × 15 cm Abzug. Das Textfeld "
-                  "wächst mit, die Bilder werden entsprechend kleiner.", self.size_ctl),
-        ], 2))
-        card.box.addSpacing(18)
-        card.box.addWidget(label("Farbe"))
-        card.box.addSpacing(6)
-        card.box.addWidget(colours)
+            field("Größe", "", self.size_ctl),
+        ], 2, v_gap=12))
         card.box.addSpacing(4)
+        card.box.addWidget(label("Die Größe ist die Höhe der Großbuchstaben auf dem Abzug. "
+                                 "Größerer Text macht die Bilder etwas kleiner.", "help",
+                                 wrap=True))
+        card.box.addSpacing(14)
+
+        self.colour_hint = label("")
         card.box.addWidget(self.colour_hint)
+        card.box.addSpacing(6)
+        colour_row = QHBoxLayout()
+        colour_row.setSpacing(6)
+        self.auto_colour = button("Automatisch", "quiet",
+                                  lambda: self._caption_changed("colour", ""))
+        colour_row.addWidget(self.auto_colour)
+        self.colour_dots: list[ColourDot] = []
+        for code, name in CAPTION_COLOURS:
+            dot = ColourDot(code, name)
+            dot.clicked.connect(lambda _=False, c=code: self._caption_changed("colour", c))
+            self.colour_dots.append(dot)
+            colour_row.addWidget(dot)
+        colour_row.addStretch(1)
+        card.box.addLayout(colour_row)
         return card
 
+    def _shared_caption(self) -> dict[str, Any]:
+        """The caption of the event, for every template without one of its own."""
+        booth = self.backend.config.section("booth")
+        return {"title": str(booth.get("event_title", "")),
+                "subtitle": str(booth.get("event_subtitle", "")),
+                "font": str(booth.get("caption_font", "serif")),
+                "colour": str(booth.get("caption_colour", "")),
+                "size_mm": float(booth.get("caption_size_mm", 4.5))}
+
+    def _shown_caption(self) -> dict[str, Any]:
+        """What stands on the sheet in the preview."""
+        return {**self._shared_caption(),
+                **((self._entry_of(self.shown_key) or {}).get("caption") or {})}
+
+    def _scope(self) -> str:
+        """Whom a change is for. A template that cannot differ: always all."""
+        kann = self._has_text(self.shown_key) and self._entry_of(self.shown_key) is not None
+        return self.text_scope if kann else "all"
+
+    def _pick_scope(self, scope: str) -> None:
+        self.text_scope = scope
+        self._show_caption()
+
+    def _caption_changed(self, name: str, value: Any) -> None:
+        """One field of the caption, for the template in the preview or for all.
+
+        For all really means all: whatever a template had of its own in this
+        field goes with it.
+        """
+        eintrag = self._entry_of(self.shown_key)
+        gemeinsam: dict[str, Any] = {}
+        if self._scope() == "one" and eintrag is not None:
+            eigen = {**(eintrag.get("caption") or {}), name: value}
+            if value == self._shared_caption()[name]:
+                del eigen[name]
+            self._set_own(eintrag, eigen)
+        else:
+            for e in self.entries:
+                self._set_own(e, {k: v for k, v in (e.get("caption") or {}).items()
+                                  if k != name})
+            gruppe = "event" if name in ("title", "subtitle") else "caption"
+            gemeinsam = {gruppe: {name: value}}
+        self._save_entries(gemeinsam)
+        if name == "size_mm":
+            # A taller caption band leaves less room for the pictures, and
+            # the tiles in the catalogue have to show that.
+            self.data["layouts"] = read_settings(self.backend.config)["layouts"]
+            self.catalogue_stale = True
+        self._show_choice()
+        self._compose_soon()
+
+    @staticmethod
+    def _set_own(entry: dict[str, Any], caption: dict[str, Any]) -> None:
+        entry.pop("caption", None)
+        if caption:
+            entry["caption"] = caption
+
+    def _drop_own(self) -> None:
+        """The template in the preview goes back to what all the others say."""
+        eintrag = self._entry_of(self.shown_key)
+        if eintrag is None:
+            return
+        self._set_own(eintrag, {})
+        self._save_entries()
+        self._show_choice()
+        self._compose_soon(0)
+
+    def _show_caption(self) -> None:
+        """Bring the text tab in line with the template in the preview."""
+        name, _ = self._describe(self.shown_key)
+        eintrag = self._entry_of(self.shown_key)
+        eigen = [e for e in self.entries if e.get("caption")]
+        scope, traegt = self._scope(), self._has_text(self.shown_key)
+        self.scope_ctl.set_value(scope)
+        self.scope_ctl.buttons["one"].setEnabled(traegt and eintrag is not None)
+        self.scope_back.setVisible(bool((eintrag or {}).get("caption")))
+        alle = "Gilt für alle Vorlagen"
+        if eigen:
+            alle += (", auch für die eine mit eigenem Text" if len(eigen) == 1
+                     else f", auch für die {len(eigen)} mit eigenem Text")
+        if not traegt:
+            note = f"Auf „{name}“ steht kein Text. {alle}."
+        elif eintrag is None:
+            note = f"{alle}. Ein eigener Text geht, sobald „{name}“ freigegeben ist."
+        elif scope == "one":
+            note = f"Gilt nur für „{name}“, die anderen Vorlagen bleiben, wie sie sind."
+        else:
+            note = f"{alle}."
+        self.caption_note.setText(note)
+        self.pick_help.setText("Hier wählst du die Vorlage für die Vorschau. „eigen“ heißt: "
+                               "Sie hat einen eigenen Text." if eigen
+                               else "Hier wählst du die Vorlage für die Vorschau.")
+        werte = self._shown_caption()
+        self.title_ctl.set_value(werte["title"])
+        self.subtitle_ctl.set_value(werte["subtitle"])
+        self.font_ctl.set_options(self.font_ctl.options, werte["font"])
+        self.size_ctl.set_value(werte["size_mm"])
+        self._show_colour(werte["colour"])
+
     def _show_colour(self, colour: str) -> None:
-        self.data["caption"]["colour"] = colour
         set_on(self.auto_colour, not colour)
         for dot in self.colour_dots:
-            dot.set_selected(dot.colour.lower() == (colour or "").lower())
-        self.colour_hint.setText("Feste Farbe" if colour else "Passt sich dem Hintergrund an")
-
-    def _pick_colour(self, colour: str) -> None:
-        self._show_colour(colour)
-        self._save({"caption": {"colour": colour}}, preview=True)
-
-    def _size_changed(self, value: float) -> None:
-        self._save({"caption": {"size_mm": value}}, preview=True)
-        # A taller caption band leaves less room for the pictures, and the
-        # tiles in the catalogue have to show that.
-        self.data["layouts"] = read_settings(self.backend.config)["layouts"]
-        self._fill_catalogue()
+            dot.set_selected(dot.colour.lower() == colour.lower())
+        self.colour_hint.setText("Farbe" if colour
+                                 else "Farbe, passt sich dem Hintergrund an")
 
     def _load_swatches(self) -> None:
         art = [bg["id"] for bg in self.data["backgrounds"]
@@ -1001,88 +1121,248 @@ class SettingsScreen(QWidget):
         # every tap on "3 Bilder" wait for the disk.
         bild = QPixmap(str(path))
         self.swatch_cache[style] = bild
-        for tile in getattr(self, "choice_tiles", []):
+        if self.page != "picture":
+            return
+        for tile in self.choice_tiles:
             if tile.design["id"] == style:
                 tile.set_pixmap(bild)
 
     # -- camera ----------------------------------------------------------------------
-    def _camera_card(self, light_fields: list[dict[str, Any]]) -> Card:
-        """Camera and light together, because nobody sets one without the other.
+    def _camera_page(self) -> QWidget:
+        """The live picture, and beside it the three steps to a good one.
 
-        The lamp sits directly under the live picture: its sliders change the
-        light at once, and the effect is in view while the finger is still on
-        the slider. The camera's own values go beside it, so that everything
-        fits on the screen without scrolling the picture out of sight.
+        This page used to be a list of nine sliders with nothing to say which
+        of them mattered. Three steps are left, in the order they build on
+        each other: the light, the measuring, the taste. What the measuring
+        sets by itself is on the second tab, with a mark where it was set.
         """
-        card = Card()
-        row = QHBoxLayout()
+        self.specs = {spec["key"]: spec for name in ("Kamera", "Licht")
+                      for spec in self.data["schema"].get(name, [])}
+        wrap = QWidget()
+        row = QHBoxLayout(wrap)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(22)
+        links = self._live_card()
+        links.setFixedWidth(944)
+        row.addWidget(links, 0, Qt.AlignmentFlag.AlignTop)
 
-        left = QVBoxLayout()
-        left.setSpacing(0)
+        rechts = QVBoxLayout()
+        rechts.setSpacing(14)
+        self.camera_tabs = TabStrip(("Einstellen", "Feineinstellung"))
+        rechts.addWidget(self.camera_tabs)
+        self.camera_stack = QStackedWidget()
+        self.camera_stack.addWidget(self._steps_tab())
+        self.camera_stack.addWidget(self._fine_tab())
+        self.camera_tabs.picked.connect(self.camera_stack.setCurrentIndex)
+        self.camera_tabs.picked.connect(self.camera_tabs.set_index)
+        rechts.addWidget(self.camera_stack)
+        rechts.addStretch(1)
+        row.addLayout(rechts, 1)
+        self._show_camera()
+        return wrap
+
+    def _live_card(self) -> Card:
+        """What the camera sees, in the light the host wants to judge."""
+        card = Card("Livebild")
         self.camera_slot = QWidget()
         # Exactly 3:2, like the preview on the guest screen. Anything else and
         # the widget letterboxes the sensor's frame, which shows up as a bright
         # line along one edge.
-        self.camera_slot.setFixedSize(576, 384)
-        left.addWidget(self.camera_slot, 0, Qt.AlignmentFlag.AlignTop)
-        left.addSpacing(22)
-        trenner = QFrame()
-        trenner.setFixedHeight(1)
-        trenner.setStyleSheet(f"background: {theme.LINE.name()};")
-        left.addWidget(trenner)
-        left.addSpacing(16)
-        self.light_fields = light_fields
-        self.light_body = QVBoxLayout()
-        self.light_body.setContentsMargins(0, 0, 0, 0)
-        self.light_body.setSpacing(18)
-        left.addLayout(self.light_body)
-        self._fill_light()
-        left.addStretch(1)
-        row.addLayout(left, 0)
-
-        side = QVBoxLayout()
-        side.setSpacing(0)
-        side.addWidget(label("Stell jemanden auf den späteren Standabstand und lass die Box "
-                             "einmessen. Belichtung, Weißabgleich und Fokus werden festgehalten "
-                             "und gelten dann den ganzen Abend.", "sub", wrap=True))
-        side.addSpacing(14)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(12)
-        buttons.addWidget(button("Automatisch einmessen", "action", lambda: self._open_shot("calibrate")))
-        buttons.addWidget(button("Testfoto", "quiet", lambda: self._open_shot("photo")))
-        self.light_btn = button("Aufnahmelicht", "quiet", self._toggle_capture_light)
-        buttons.addWidget(self.light_btn)
-        buttons.addStretch(1)
-        side.addLayout(buttons)
-        side.addSpacing(10)
-        self.measured = label("", "measured", wrap=True)
-        side.addWidget(self.measured)
-        line = QFrame()
-        line.setFixedHeight(1)
-        line.setStyleSheet(f"background: {theme.LINE.name()};")
-        side.addSpacing(8)
-        side.addWidget(line)
-        side.addSpacing(18)
-        for spec in self.data["schema"].get("Kamera", []):
-            side.addWidget(self._field(spec))
-            side.addSpacing(20)
-        side.addStretch(1)
-        row.addLayout(side, 1)
-        card.box.addLayout(row)
+        self.camera_slot.setFixedSize(894, 596)
+        card.box.addWidget(self.camera_slot)
+        card.box.addSpacing(18)
+        reihe = QHBoxLayout()
+        reihe.setSpacing(16)
+        # The photograph is a frame of this very stream. In the light of the
+        # photograph, what stands here is what comes out of the printer.
+        self.light_ctl = Segments([("idle", "Vor dem Foto"), ("capture", "Beim Foto")],
+                                  "idle")
+        self.light_ctl.changed.connect(self._use_light)
+        reihe.addWidget(self.light_ctl)
+        self.light_says = label("", "sub", wrap=True)
+        reihe.addWidget(self.light_says, 1)
+        reihe.addWidget(button("Testfoto", "quiet", lambda: self._open_shot("photo")))
+        card.box.addLayout(reihe)
         return card
 
-    def _toggle_capture_light(self) -> None:
-        """While aiming, see what it will look like at the moment of the shot.
+    def _steps_tab(self) -> QWidget:
+        wrap = QWidget()
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(14)
 
-        Only sets the light, not the stored value: once closed, the modelling
-        light applies again.
+        licht = Card()
+        licht.box.addWidget(step_head(1, "Licht"))
+        licht.box.addSpacing(14)
+        self.light_body = QVBoxLayout()
+        self.light_body.setSpacing(12)
+        licht.box.addLayout(self.light_body)
+        self._fill_light()
+        box.addWidget(licht)
+
+        messen = Card()
+        messen.box.addWidget(step_head(2, "Einmessen"))
+        messen.box.addSpacing(10)
+        reihe = QHBoxLayout()
+        reihe.setSpacing(28)
+        reihe.addWidget(label("Stell jemanden dorthin, wo später die Gäste stehen. Die Box "
+                              "stellt dann Belichtung, Farben und Schärfe ein, das gilt für "
+                              "den ganzen Abend.", "sub", wrap=True), 1)
+        reihe.addWidget(button("Automatisch einmessen", "action",
+                               lambda: self._open_shot("calibrate")))
+        messen.box.addLayout(reihe)
+        messen.box.addSpacing(14)
+        self.measured_line = StateLine()
+        messen.box.addWidget(self.measured_line)
+        box.addWidget(messen)
+
+        geschmack = Card()
+        geschmack.box.addWidget(step_head(3, "Nach Geschmack"))
+        geschmack.box.addSpacing(14)
+        geschmack.box.addWidget(self._level("exposure_bias_ev", self._steps_in_words))
+        box.addWidget(geschmack)
+        box.addStretch(1)
+        return wrap
+
+    def _fine_tab(self) -> QWidget:
+        """What the measuring sets. Here to look at, and for the odd exception."""
+        card = Card()
+        kopf = QHBoxLayout()
+        kopf.setSpacing(28)
+        kopf.addWidget(label("Hier musst du normalerweise nichts tun, das Einmessen stellt "
+                             "alles ein. Die grüne Marke zeigt, was normal ist oder was "
+                             "gemessen wurde.", "sub", wrap=True), 1)
+        self.back_to_measured = button("Zurück zum Gemessenen", "quiet", self._restore_measured)
+        kopf.addWidget(self.back_to_measured)
+        card.box.addLayout(kopf)
+        card.box.addSpacing(18)
+        for key, say in (("exposure_time_us", fraction), ("analogue_gain", None)):
+            card.box.addWidget(self._level(key, say))
+            card.box.addSpacing(8)
+        farben = QHBoxLayout()
+        farben.setSpacing(36)
+        farben.addWidget(self._level("colour_gain_red"))
+        farben.addWidget(self._level("colour_gain_blue"))
+        card.box.addLayout(farben)
+        card.box.addSpacing(8)
+        card.box.addWidget(self._level("lens_position"))
+        card.box.addSpacing(6)
+        card.box.addWidget(hairline())
+        card.box.addWidget(stacked([self._row(self.specs[key]) for key in
+                                    ("noise_reduction", "light_auto_search", "kind")]))
+        card.box.setContentsMargins(24, 20, 24, 8)
+        return card
+
+    def _level(self, key: str, say: Callable[[float], str] | None = None) -> LevelControl:
+        """A slider with its name, and with a mark where the value usually lies."""
+        spec = self.specs[key]
+        path = f"{spec['section']}.{key}"
+        ctl = LevelControl(spec, self.data["values"].get(path), say)
+        ctl.changed.connect(lambda v, p=path: self._value_changed(p, v))
+        self.controls[path] = ctl
+        return ctl
+
+    def _steps_in_words(self, value: float) -> str:
+        """The brightness as steps from the normal one, not in stops."""
+        spec = self.specs["exposure_bias_ev"]
+        stufen = round((value - spec["normal"][0]) / spec["step"])
+        if not stufen:
+            return "normal"
+        wort = "Stufe" if abs(stufen) == 1 else "Stufen"
+        return f"{abs(stufen)} {wort} {'heller' if stufen > 0 else 'dunkler'}"
+
+    #: How strong the lamp of the first booth is when its pictures come out
+    #: right. The other kinds are too different from each other for a figure.
+    NORMAL_PHOTO_LIGHT = {"godox": (30, 40)}
+
+    def _fill_light(self) -> None:
+        """Refill the light step: after a change of lamp it looks different."""
+        while self.light_body.count():
+            item = self.light_body.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for path in ("gpio.light_idle_duty", "gpio.light_capture_duty", "light.cct"):
+            self.controls.pop(path, None)
+        lampe = self.backend.light
+        self.light_ctl.setVisible(bool(getattr(lampe, "dimmable", True)))
+        note = (getattr(lampe, "note", "") or "").strip()
+        if note:
+            hinweis = label(note, "sub", wrap=True)
+            hinweis.setStyleSheet(f"color: {theme.ERR_INK.name()};")
+            self.light_body.addWidget(hinweis)
+        if not getattr(lampe, "dimmable", True):
+            self.light_body.addWidget(label(
+                "Diese Leuchte regelt die Box nicht. Sie brennt den ganzen Abend mit der "
+                "Helligkeit, die du an ihr eingestellt hast, auch die drei Lichtknöpfe "
+                "auf der Gästeseite sind dann weg.", "sub", wrap=True))
+            return
+        self.light_body.addWidget(self._level("light_idle_duty"))
+        foto = self._level("light_capture_duty")
+        art = str(self.backend.config.section("light").get("kind", ""))
+        if art in self.NORMAL_PHOTO_LIGHT:
+            foto.set_hint(*self.NORMAL_PHOTO_LIGHT[art], "normal")
+        self.light_body.addWidget(foto)
+        # A home-built panel on a MOSFET is the white it was bought as. A
+        # kelvin field for it would be a setting without an effect.
+        if getattr(lampe, "tunable", False):
+            self.light_body.addWidget(self._row(self.specs["cct"]))
+
+    def _use_light(self, which: str) -> None:
+        """Which of its two lights the lamp shows while this page is open.
+
+        Nothing is stored: once the page closes, the one before the
+        photograph applies again.
         """
-        self.capture_light = not self.capture_light
-        self.backend.set_light_preset("capture" if self.capture_light else "idle")
-        if self.light_btn is not None:
-            set_on(self.light_btn, self.capture_light)
-            self.light_btn.setText("Aufnahmelicht aus" if self.capture_light else "Aufnahmelicht")
+        self.capture_light = which == "capture"
+        self.backend.set_light_preset(which)
+        self.light_ctl.set_value(which)
+        # A lamp the booth cannot dim burns the same before and during.
+        gleich = not getattr(self.backend.light, "dimmable", True)
+        self.light_says.setText("So wird das Foto." if self.capture_light or gleich
+                                else "So sehen sich die Gäste, bevor es losgeht.")
+
+    def _show_camera(self) -> None:
+        """Bring the page in line with what is set and with what was measured."""
+        self.data["values"] = read_settings(self.backend.config)["values"]
+        gemessen = self.backend.measured()
+        controls = self.backend.config.section("camera").get("controls", {})
+        for path, ctl in self.controls.items():
+            wert = self.data["values"].get(path)
+            if isinstance(ctl, LevelControl) and wert is not None:
+                ctl.set_value(float(wert))
+        for key in self.backend.MEASURED:
+            wert = (gemessen or {}).get(key)
+            ctl = self.controls.get(f"camera.{key}")
+            if ctl is None or not wert:
+                continue
+            zeigt = round(1 / wert, 2) if key == "lens_position" else wert
+            ctl.set_hint(zeigt, zeigt, "gemessen")
+        self.back_to_measured.setEnabled(self.backend.by_hand())
+        such = self.controls.get("gpio.light_auto_search")
+        if such is not None:
+            such.setChecked(bool(self.data["values"].get("gpio.light_auto_search")))
+        self.measured_line.say(*self._measured_in_words(gemessen, controls))
+        self._use_light("capture" if self.capture_light else "idle")
+
+    @staticmethod
+    def _measured_in_words(found: dict[str, Any] | None,
+                           controls: dict[str, Any]) -> tuple[str, QColor]:
+        if found is None:
+            if controls.get("calibrated_lux") is None:
+                return "Noch nicht eingemessen.", theme.WARN
+            return ("Eingemessen, aber die Box weiß nicht mehr, wann. Im Zweifel neu "
+                    "einmessen.", theme.FAINT)
+        wann = clock(found["at"])
+        if found["changed"]:
+            return (f"Eingemessen {wann}, seitdem ist das Licht beim Foto verstellt. "
+                    "Bitte neu einmessen.", theme.WARN)
+        return f"Passt. Eingemessen {wann}.", theme.SAGE
+
+    def _restore_measured(self) -> None:
+        self.backend.restore_measured()
+        self.header.flash()
+        self._use_light("capture")
+        self._show_camera()
 
     def _open_shot(self, mode: str) -> None:
         self.shot.open(mode)
@@ -1092,79 +1372,131 @@ class SettingsScreen(QWidget):
         if self.capture_light:
             self.backend.set_light_preset("capture")
 
-    def _calibrated(self, values: str) -> None:
-        self.measured.setText(values.replace("\n", " · "))
+    def _calibrated(self, _values: str) -> None:
+        """The measured values are in the configuration now, so show them."""
+        self._show_camera()
         self.header.flash("Eingemessen")
-        # The measured values are in the configuration now; the sliders
-        # should show them.
-        fresh = read_settings(self.backend.config)["values"]
-        for path, ctl in self.controls.items():
-            if isinstance(ctl, SliderControl) and fresh.get(path) is not None:
-                ctl.set_value(float(fresh[path]))
-        self.data["values"] = fresh
 
     # -- EventPics -------------------------------------------------------------------
-    def _eventpics_card(self, fields: list[dict[str, Any]]) -> Card:
-        """Everything about the gallery on one card.
+    def _eventpics_page(self, fields: list[dict[str, Any]]) -> QWidget:
+        """How far the upload has come, and beside it where it goes.
 
-        The switch is always there, everything under it only when the switch is
-        on - otherwise half the page would be buttons that lead nowhere.
+        The switch is always there, everything else only when it is on:
+        otherwise half the page would be buttons that lead nowhere.
         """
         specs = {spec["key"]: spec for spec in fields}
-        card = Card("EventPics-Galerie")
-        card.box.addWidget(self._field(specs["enabled"]))
-        self.ep_body = QWidget()
-        box = QVBoxLayout(self.ep_body)
-        box.setContentsMargins(0, 20, 0, 0)
-        box.setSpacing(0)
-        card.box.addWidget(self.ep_body)
+        wrap = QWidget()
+        row = QHBoxLayout(wrap)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(22)
 
-        self.ep_status = label("", "sub", wrap=True)
-        box.addWidget(self.ep_status)
-        box.addSpacing(14)
-        way = QFrame()
-        way.setObjectName("keyway")
-        way_box = QVBoxLayout(way)
-        way_box.setContentsMargins(16, 16, 16, 16)
-        way_box.setSpacing(12)
-        way_box.addWidget(label("API-Schlüssel", "label"))
-        buttons = QHBoxLayout()
-        buttons.setSpacing(12)
-        self.qr_btn = button("QR-Code scannen", "action", self._open_scan)
-        buttons.addWidget(self.qr_btn)
-        buttons.addWidget(button("Eintippen", "quiet", self._type_key))
-        buttons.addStretch(1)
-        way_box.addLayout(buttons)
-        self.qr_hint = label("", "help", wrap=True)
-        way_box.addWidget(self.qr_hint)
-        box.addWidget(way)
-        box.addSpacing(16)
-        actions = QHBoxLayout()
-        actions.setSpacing(12)
-        actions.addWidget(button("Events laden", "action", lambda: self._eventpics_task("events")))
-        actions.addWidget(button("Verbindung prüfen", "quiet", lambda: self._eventpics_task("status")))
-        actions.addStretch(1)
-        box.addLayout(actions)
-        box.addSpacing(16)
+        links = Card()
+        links.box.setContentsMargins(24, 10, 24, 10)
+        links.box.addWidget(self._row(specs["enabled"]))
+        self.ep_uploads = QWidget()
+        box = QVBoxLayout(self.ep_uploads)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(0)
+        box.addWidget(hairline())
+        box.addSpacing(24)
+        self.upload_figure = UploadFigure()
+        box.addWidget(self.upload_figure)
+        box.addSpacing(8)
+        self.upload_line = StateLine()
+        box.addWidget(self.upload_line)
+        box.addSpacing(22)
+        box.addWidget(hairline())
+        box.addWidget(self._row(specs["upload_shots"]))
+        links.box.addWidget(self.ep_uploads)
+        row.addWidget(links, 1, Qt.AlignmentFlag.AlignTop)
+
+        self.ep_access = Card()
+        self.ep_access.box.setContentsMargins(24, 10, 24, 22)
         ep = self.data["eventpics"]
+        knoepfe = QWidget()
+        reihe = QHBoxLayout(knoepfe)
+        reihe.setContentsMargins(0, 0, 0, 0)
+        reihe.setSpacing(12)
+        self.qr_btn = button("QR-Code scannen", "action", self._open_scan)
+        reihe.addWidget(self.qr_btn)
+        reihe.addWidget(button("Eintippen", "quiet", self._type_key))
+        schluessel = setting_row("API-Schlüssel", "Aus deinem EventPics-Konto", knoepfe)
+        self.key_help = schluessel.findChild(QLabel, "rowHelp")
         self.event_ctl = ChoiceControl(self.chooser, "Event",
                                        [(ep["link_id"], ep["event_title"] or ep["link_id"])]
                                        if ep["link_id"] else [], ep["link_id"])
         self.event_ctl.changed.connect(self._event_chosen)
         self.album_ctl = ChoiceControl(self.chooser, "Album", [("", "Kein Album")], ep["album_id"])
         self.album_ctl.changed.connect(lambda _v: self._save_event())
-        self.ep_choice = grid([field("Event", "", self.event_ctl),
-                               field("Album", "", self.album_ctl)], 2)
-        box.addWidget(self.ep_choice)
-        box.addSpacing(18)
-        box.addWidget(self._field(specs["upload_shots"]))
+        self.ep_access.box.addWidget(stacked([
+            schluessel,
+            setting_row("Event", "Hierhin kommen die Bilder.", self.event_ctl),
+            setting_row("Album", "", self.album_ctl)]))
+        self.ep_access.box.addWidget(hairline())
+        self.ep_access.box.addSpacing(16)
+        stand = QHBoxLayout()
+        stand.setSpacing(20)
+        self.ep_status = StateLine()
+        stand.addWidget(self.ep_status, 1)
+        stand.addWidget(button("Neu laden", "quiet", lambda: self._eventpics_task("events")))
+        self.ep_access.box.addLayout(stand)
+        self.qr_hint = label("", "help", wrap=True)
+        self.ep_access.box.addWidget(self.qr_hint)
+        row.addWidget(self.ep_access, 1, Qt.AlignmentFlag.AlignTop)
         self._eventpics_task("status")
-        return card
+        self._ask_uploads()
+        return wrap
 
-    def _show_eventpics_card(self) -> None:
-        values = read_settings(self.backend.config)["values"]
-        self.ep_body.setVisible(bool(values.get("eventpics.enabled")))
+    def _show_eventpics(self) -> None:
+        an = bool(read_settings(self.backend.config)["values"].get("eventpics.enabled"))
+        self.ep_uploads.setVisible(an)
+        self.ep_access.setVisible(an)
 
+    # -- how far the upload has come -------------------------------------------------
+    def _ask_uploads(self) -> None:
+        """Count again, off this thread, and once more a moment later."""
+        if self.page != "eventpics" or not self.isVisible():
+            return
+
+        def work() -> None:
+            try:
+                stats = self.backend.journal.stats("eventpics")
+                stats["online"] = self.backend.eventpics_reachable()
+                stats["configured"] = self.backend.eventpics.status()["configured"]
+            except Exception:  # noqa: BLE001 - a count, nothing more
+                log.debug("Counting the uploads failed", exc_info=True)
+                return
+            self.bridge.uploads.emit(stats)
+
+        threading.Thread(target=work, name="ui-uploads", daemon=True).start()
+        self.upload_timer.start()
+
+    def _uploads_counted(self, stats: dict) -> None:
+        if self.page == "eventpics":
+            self.upload_figure.set_counts(stats)
+            self.upload_line.say(*self._uploads_in_words(stats))
+
+    @staticmethod
+    def _uploads_in_words(stats: dict[str, Any]) -> tuple[str, QColor]:
+        if stats.get("failed"):
+            wer = ("1 Bild ließ sich" if stats["failed"] == 1
+                   else f"{stats['failed']} Bilder ließen sich")
+            return (f"{wer} nicht hochladen. {stats.get('last_error') or ''}".strip(),
+                    theme.ERR)
+        if stats.get("pending"):
+            if not stats.get("configured", True):
+                return ("Die Bilder warten, bis Schlüssel und Event eingetragen sind.",
+                        theme.WARN)
+            if stats.get("online", True):
+                return "Wird gerade hochgeladen.", theme.WARN
+            return ("Keine Verbindung zu event.pics. Die Bilder bleiben auf der Box und gehen "
+                    "von selbst hoch, sobald das Netz wieder da ist.", theme.WARN)
+        if stats.get("done"):
+            return (f"Alles oben. Das letzte Bild ging {clock(stats['last_done_at'])} hoch.",
+                    theme.SAGE)
+        return "Noch nichts hochgeladen.", theme.FAINT
+
+    # -- the way into the account ----------------------------------------------------
     def _type_key(self) -> None:
         self.keyboard.ask_text("API-Schlüssel", "", self._key_typed,
                                hint="Aus deinem EventPics-Konto", secret=True)
@@ -1173,7 +1505,6 @@ class SettingsScreen(QWidget):
         text = text.strip()
         if text:
             self._save({"values": {"eventpics.api_key": text}})
-            self._ep_autoload = True
             self._eventpics_task("status")
 
     def _open_scan(self) -> None:
@@ -1195,19 +1526,13 @@ class SettingsScreen(QWidget):
             self._scan_hit = False
             # Rebuilt rather than patched: the key is shown masked, the
             # connection notice and the event list all hang off it.
-            # And straight on to the events: a key is never the goal, the
-            # event is, and whoever has just held up a code does not want to
-            # hunt for a second button afterwards.
-            self._ep_autoload = True
             self.go("eventpics")
         else:
             self._eventpics_task("status")
 
     def _eventpics_task(self, what: str) -> None:
-        texts = {"events": "Events werden geladen …",
-                 "status": "Verbindung wird geprüft …"}
-        self.ep_status.setText(texts[what])
-        self.ep_status.setStyleSheet("")
+        self.ep_status.say("Events werden geladen …" if what == "events"
+                           else "Wird geprüft …", theme.FAINT)
         backend = self.backend
 
         def work() -> None:
@@ -1223,50 +1548,54 @@ class SettingsScreen(QWidget):
         threading.Thread(target=work, name=f"ui-eventpics-{what}", daemon=True).start()
 
     def _eventpics_result(self, what: str, result: dict) -> None:
-        def status(text: str, bad: bool = False) -> None:
-            self.ep_status.setText(text)
-            self.ep_status.setStyleSheet(f"color: {theme.ERR_INK.name()};" if bad else "")
-
+        if self.page != "eventpics":
+            return
         if not result.get("ok"):
-            status(result.get("error") or "Fehlgeschlagen", True)
+            self.ep_status.say(result.get("error") or "Fehlgeschlagen", theme.ERR)
             return
         if what == "events":
-            self.epevents = result.get("events") or []
-            if not self.epevents:
-                status("Keine Events im Konto gefunden.", True)
-                return
-            active = self.backend.config.section("eventpics").get("link_id", "")
-            known = any(e["linkId"] == active for e in self.epevents)
-            # If the stored event is not in the list, nothing is preselected:
-            # otherwise the evening's pictures would quietly go to a different
-            # gallery.
-            self.event_ctl.set_options([(e["linkId"], e["title"] or e["linkId"])
-                                        for e in self.epevents], active if known else "")
-            self._fill_albums()
-            if known or not active:
-                status(f"{len(self.epevents)} Event(s) geladen.")
-            else:
-                status(f"Das gespeicherte Event ({active}) ist im Konto nicht mehr da. "
-                       "Bitte neu wählen.", True)
+            self._events_loaded(result.get("events") or [])
             return
-        if getattr(self, "_ep_autoload", False):
-            self._ep_autoload = False
-            if result.get("configured"):
-                QTimer.singleShot(0, lambda: self._eventpics_task("events"))
         self.qr_btn.setVisible(bool(result.get("qr_possible")))
-        self.qr_hint.setText(
-            "" if result.get("qr_possible") else
-            "QR-Erkennung fehlt. Mit „sudo apt install zbar-tools“ nachrüsten "
-            "oder den Schlüssel eintippen.")
-        if not result.get("configured"):
-            status("Es fehlt noch der Schlüssel oder das Event.", True)
+        self.qr_hint.setVisible(not result.get("qr_possible"))
+        self.qr_hint.setText("QR-Erkennung fehlt. Mit „sudo apt install zbar-tools“ nachrüsten "
+                             "oder den Schlüssel eintippen.")
+        maske = result.get("api_key_masked")
+        self.key_help.setText(maske or "Aus deinem EventPics-Konto")
+        if not maske:
+            self.ep_status.say("Es fehlt noch der Schlüssel.", theme.WARN)
             return
-        queue = result.get("queue") or {}
-        status(f"Eingerichtet für {result.get('event_title') or result.get('link_id')} · "
-               f"Schlüssel {result.get('api_key_masked')} · {queue.get('done', 0)} geladen, "
-               f"{queue.get('pending', 0)} offen"
-               + (f" · zuletzt: {queue['last_error']}" if queue.get("last_error") else ""),
-               bool(queue.get("last_error")))
+        # Straight on to the events. A key is never the goal, the event is,
+        # and only the account itself can say whether the way there is open.
+        QTimer.singleShot(0, lambda: self._eventpics_task("events"))
+
+    def _events_loaded(self, events: list[dict[str, Any]]) -> None:
+        self.epevents = events
+        if not events:
+            self.ep_status.say("Verbunden, aber im Konto gibt es noch kein Event.", theme.WARN)
+            return
+        active = self.backend.config.section("eventpics").get("link_id", "")
+        known = any(e["linkId"] == active for e in events)
+        # If the stored event is not in the list, nothing is preselected:
+        # otherwise the evening's pictures would quietly go to a different
+        # gallery.
+        self.event_ctl.set_options([(e["linkId"], e["title"] or e["linkId"])
+                                    for e in events], active if known else "")
+        self._fill_albums()
+        self._show_goal()
+
+    def _show_goal(self) -> None:
+        """Whether the pictures have a gallery to go to."""
+        event = self._selected_event()
+        active = self.backend.config.section("eventpics").get("link_id", "")
+        if event is not None:
+            self.ep_status.say(f"Verbunden mit „{event['title'] or event['linkId']}“.",
+                               theme.SAGE)
+        elif active:
+            self.ep_status.say(f"Das gespeicherte Event ({active}) ist im Konto nicht mehr da. "
+                               "Bitte neu wählen.", theme.ERR)
+        else:
+            self.ep_status.say("Verbunden. Jetzt noch ein Event wählen.", theme.WARN)
 
     def _selected_event(self) -> dict[str, Any] | None:
         for ev in self.epevents:
@@ -1288,10 +1617,11 @@ class SettingsScreen(QWidget):
     def _save_event(self) -> None:
         ev = self._selected_event()
         if ev is None:
-            self.ep_status.setText("Bitte zuerst Events laden und ein Event wählen.")
+            self.ep_status.say("Bitte zuerst ein Event wählen.", theme.WARN)
             return
         self._save({"eventpics": {"link_id": ev["linkId"], "album_id": self.album_ctl.current,
                                   "event_title": ev.get("title", "")}})
+        self._show_goal()
 
     # -- groups ----------------------------------------------------------------------
     def _colours_card(self) -> Card:
@@ -1617,44 +1947,43 @@ class SettingsScreen(QWidget):
             return
         self.printer_state.setStyleSheet("" if antwort.get("ok") else f"color: {theme.ERR_INK.name()};")
 
+    def _flow_page(self, fields: list[dict[str, Any]]) -> QWidget:
+        """What happens with a photograph, step by step, and how long each takes."""
+        wrap = QWidget()
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(18)
+        box.addWidget(label("So läuft ein Foto ab, von links nach rechts. Wenn die Gäste "
+                            "selbst tippen, geht es schneller.", "sub", wrap=True))
+        row = QHBoxLayout()
+        row.setSpacing(9)
+        for i, spec in enumerate(fields):
+            if i:
+                row.addWidget(StepArrow())
+            card = Card()
+            card.box.addWidget(step_head(i + 1, spec["label"]))
+            card.box.addSpacing(16)
+            card.box.addWidget(StepScreen(spec["key"]), 0, Qt.AlignmentFlag.AlignHCenter)
+            card.box.addSpacing(16)
+            text = label(spec["help"], "sub", wrap=True)
+            text.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+            card.box.addWidget(text, 1)
+            card.box.addSpacing(18)
+            card.box.addWidget(self._control(spec), 0, Qt.AlignmentFlag.AlignHCenter)
+            card.box.addSpacing(8)
+            normal = label(f"normal sind {spec['normal']} {spec['unit']}", "help")
+            normal.setStyleSheet(f"color: {theme.OK_INK.name()};")
+            card.box.addWidget(normal, 0, Qt.AlignmentFlag.AlignHCenter)
+            row.addWidget(card, 1)
+        box.addLayout(row)
+        return wrap
+
     def _group_card(self, name: str, fields: list[dict[str, Any]], title: bool = True,
                     columns: int = 4) -> QWidget:
         card = Card(name if title else "")
         widgets = [self._field(spec) for spec in fields]
         card.box.addWidget(grid(widgets, max(1, min(len(widgets), columns))))
         return card
-
-    def _fill_light(self) -> None:
-        """Refill the light block: after a change of kind it looks different.
-
-        The choice of lamp is always there, even for one with no remote
-        control. Otherwise the block would vanish the moment somebody picked
-        "no control", and with it the only way back.
-        """
-        while self.light_body.count():
-            item = self.light_body.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        art = [spec for spec in self.light_fields if spec["key"] == "kind"]
-        regler = [spec for spec in self.light_fields if spec["key"] != "kind"]
-        # A home-built panel on a MOSFET is the white it was bought as. A
-        # kelvin field for it would be a setting without an effect.
-        if not getattr(self.backend.light, "tunable", False):
-            regler = [spec for spec in regler if spec["key"] != "cct"]
-        if art:
-            self.light_body.addWidget(grid([self._field(art[0])], 1))
-        note = (getattr(self.backend.light, "note", "") or "").strip()
-        if note:
-            hinweis = label(note, "help", wrap=True)
-            hinweis.setStyleSheet(f"font-size: 13px; color: {theme.ERR.name()};")
-            self.light_body.addWidget(hinweis)
-        if getattr(self.backend.light, "dimmable", True):
-            self.light_body.addWidget(grid([self._field(spec) for spec in regler], 1))
-        else:
-            self.light_body.addWidget(label(
-                "Diese Leuchte regelt die Box nicht. Sie brennt den ganzen Abend mit der "
-                "Helligkeit, die du an ihr eingestellt hast, auch die drei Lichtknöpfe "
-                "auf der Gästeseite sind dann weg.", "help", wrap=True))
 
     def _power_ask(self) -> None:
         """The question before powering off.
@@ -1755,27 +2084,38 @@ class SettingsScreen(QWidget):
 
     # -- saving ----------------------------------------------------------------------
     def _value_changed(self, path: str, value: Any) -> None:
-        self._save({"values": {path: value}})
+        if path == "camera.exposure_bias_ev":
+            # Not a value like the others: it moves the exposure with it.
+            self.backend.set_brightness(value)
+            self.header.flash()
+        else:
+            self._save({"values": {path: value}})
+        if path == "gpio.light_capture_duty" and \
+                self.data["values"].get("gpio.light_auto_search"):
+            # Whoever sets this light by hand wants it so. The next measuring
+            # would search for its own and throw the choice away.
+            self._save({"values": {"gpio.light_auto_search": False}})
+        if self.page == "capture" and path in self.controls \
+                and isinstance(self.controls[path], LevelControl):
+            # The lamp goes to the light this slider is about, so that its
+            # effect stands in the live picture while the finger is on it.
+            self._use_light("idle" if path == "gpio.light_idle_duty" else "capture")
+            self._show_camera()
         if path == "eventpics.enabled":
-            self._show_eventpics_card()
+            self._show_eventpics()
             if value:
                 self._eventpics_task("status")
         if path == "eventpics.api_key":
             self._eventpics_task("status")
         if path in ("booth.printing_enabled", "booth.gallery_enabled"):
             self._show_print_rows()
-        if path in ("gpio.light_idle_duty", "gpio.light_capture_duty"):
-            # Camera and light share a page so that the lamp can be judged in
-            # the live picture beside the slider. For that it has to follow the
-            # slider at once, not on the next shot.
-            self.backend.set_light_preset("capture" if self.capture_light else "idle")
         if path == "light.cct":
             # The brightness has not moved, so the lamp's thread would see
             # nothing to do. Push the new colour temperature at it.
             stupsen = getattr(self.backend.light, "nudge", None)
             if stupsen is not None:
                 stupsen()
-            self.header.flash("Farbtemperatur gesetzt, bitte neu einmessen")
+            self._show_camera()
         if path == "light.kind":
             # Without this the change would only take effect on the next start.
             try:
@@ -1784,6 +2124,7 @@ class SettingsScreen(QWidget):
                 log.exception("Switching the light failed")
                 self.header.flash(f"Leuchte nicht umgestellt: {fehler}", bad=True)
             self._fill_light()
+            self._show_camera()
 
     def _save(self, payload: dict[str, Any], preview: bool = False) -> None:
         try:
@@ -1799,6 +2140,23 @@ class SettingsScreen(QWidget):
         if preview:
             self._compose_soon()
 
+    def _save_entries(self, more: dict[str, Any] | None = None) -> None:
+        """Save the guests' templates, and whatever changed together with them.
+
+        The one chosen on the start screen stays chosen. Its id carries its
+        text, so with a new text it has a new id.
+        """
+        session = self.backend.session
+        gewaehlt = session.choice_for(session.chosen_layout)
+        self._save({"guest_choices": self.entries, **(more or {})})
+        if gewaehlt is None:
+            return
+        key = self._entry_key(gewaehlt.to_dict())
+        for choice in session.available_choices():
+            if self._entry_key(choice.to_dict()) == key:
+                session.choose_layout(choice.id)
+                return
+
     # -- preview ---------------------------------------------------------------------
     def _compose_soon(self, delay: int = 300) -> None:
         self.preview_timer.start(delay)
@@ -1808,17 +2166,10 @@ class SettingsScreen(QWidget):
             self.preview_again = True
             return
         self.preview_busy = True
-        booth = self.backend.config.section("booth")
-        # The format the host is designing, not the first released one: those
-        # two were the same thing until the formats became several.
-        gezeigt = getattr(self, "shown_key", None)
-        layout_id = gezeigt[1] if gezeigt else \
-            (booth.get("enabled_layouts") or ["grid4"])[0]
-        design = gezeigt[0] if gezeigt else str(booth.get("background_style", "creme"))
-        args = (layout_id, design,
-                str(booth.get("event_title", "")), str(booth.get("event_subtitle", "")),
-                str(booth.get("caption_font", "serif")), str(booth.get("caption_colour", "")),
-                float(booth.get("caption_size_mm", 4.5)))
+        design, layout_id = self.shown_key
+        werte = self._shown_caption()
+        args = (layout_id, design, werte["title"], werte["subtitle"], werte["font"],
+                werte["colour"], werte["size_mm"])
 
         def work() -> None:
             started = time.monotonic()
@@ -1834,6 +2185,10 @@ class SettingsScreen(QWidget):
 
     def _preview_ready(self, path) -> None:
         self.preview_busy = False
+        if self.page != "picture":
+            # The page was left while the sheet was still being drawn.
+            self.preview_again = False
+            return
         self.preview_image.set_path(Path(path) if path else None)
         if self.preview_again:
             self.preview_again = False

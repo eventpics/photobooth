@@ -364,9 +364,11 @@ Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.
    des CP1300 passt und druckt richtig. Danach steht der Drucker in den
    Einstellungen zur Auswahl.
 3. **Einmessen.** Stell jemanden dorthin, wo später die Gäste stehen, mach das
-   Licht wie am Abend und tippe auf „Automatisch einmessen". Die Box sucht sich
-   das Aufnahmelicht und misst darunter Belichtung, Weißabgleich und Fokus.
-   Das dauert etwa zehn Sekunden.
+   Licht wie am Abend und tippe unter „Kamera und Licht" auf „Automatisch
+   einmessen". Die Box sucht sich das Licht für das Foto und misst darunter
+   Belichtung, Weißabgleich und Fokus. Das dauert etwa zehn Sekunden. Sind dir
+   die Fotos danach zu hell oder zu dunkel, stellst du das gleich darunter bei
+   „Nach Geschmack" ein, es wirkt sofort.
 4. **EventPics.** Den API-Schlüssel des Events als QR-Code vor die Kamera
    halten. Danach Event und Album auswählen.
 5. **USB-Stick.** Einen Stick anstecken, die Box legt dort jede Aufnahme ab.

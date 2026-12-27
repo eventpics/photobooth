@@ -97,27 +97,29 @@ def _bool(section, key, label, help_="", **kw):
 #: picture is kept, and whether a frame is drawn follows from the layout.
 SCHEMA: dict[str, list[dict[str, Any]]] = {
     "Kamera": [
-        # First, because it decides what all the measured values below mean.
-        # In stops, the unit every camera uses for this: one step is twice or
-        # half the light. Named for what it does to the picture, not for the
-        # control it moves.
-        _slider("camera", "exposure_bias_ev", "Bildhelligkeit",
-                "Wie hell die Box beim Einmessen zielt. Minus macht die Fotos "
-                "dunkler, plus heller; eine Stufe ist doppelt oder halb so viel "
-                "Licht. Danach neu einmessen.", min=-2, max=1, step=0.25,
-                default=-0.25, nested="controls"),
-        _slider("camera", "exposure_time_us", "Belichtungszeit",
-                "Länger heißt heller, aber auch verwackelter", min=1000, max=120000,
-                step=500, unit="µs", log=True, nested="controls"),
-        _slider("camera", "analogue_gain", "Verstärkung",
-                "Höher heißt heller, aber körniger", min=1, max=16, step=0.1,
+        # `normal` is where the value usually lies, in the units on screen.
+        # The page marks it on the slider: a bare slider asks for a number
+        # that nobody but a photographer knows.
+        # In stops, the unit every camera uses for this, a quarter at a time.
+        # On screen it is counted in steps from the normal one.
+        _slider("camera", "exposure_bias_ev", "Helligkeit der Fotos",
+                "Wirkt sofort. Im Livebild siehst du, wie das Foto wird.",
+                min=-2, max=1, step=0.25, default=-0.25, normal=(-0.25, -0.25),
                 nested="controls"),
-        _slider("camera", "colour_gain_red", "Farbe Rot", "", min=0.5, max=4,
-                step=0.05, nested="controls"),
-        _slider("camera", "colour_gain_blue", "Farbe Blau", "", min=0.5, max=4,
-                step=0.05, nested="controls"),
-        _distance("camera", "lens_position", "Fokus",
-                  "Entfernung, in der scharf gestellt wird", nested="controls"),
+        _slider("camera", "exposure_time_us", "Belichtungszeit",
+                "Kurz friert Bewegung ein, lang macht das Foto heller.",
+                min=1000, max=120000, step=500, unit="µs", log=True,
+                normal=(4000, 33000), nested="controls"),
+        _slider("camera", "analogue_gain", "Verstärkung",
+                "Mehr macht das Foto heller, aber auch körniger.",
+                min=1, max=16, step=0.1, normal=(1, 8), nested="controls"),
+        _slider("camera", "colour_gain_red", "Rot", "Mehr wirkt wärmer.",
+                min=0.5, max=4, step=0.05, nested="controls"),
+        _slider("camera", "colour_gain_blue", "Blau", "Mehr wirkt kühler.",
+                min=0.5, max=4, step=0.05, nested="controls"),
+        _distance("camera", "lens_position", "Schärfe",
+                  "So weit stehen die Gäste von der Kamera weg.",
+                  normal=(1.5, 2.5), nested="controls"),
         _choice("camera", "noise_reduction", "Körnung glätten", [
             ("fast", "Wenig (normal)"),
             ("high", "Stark, Haut wird weich"),
@@ -130,12 +132,22 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
            default="fast"),
     ],
     "Ablauf": [
-        _num("booth", "countdown_s", "Countdown je Bild", "", min=1, max=15, unit="s"),
-        _num("booth", "await_s", "Warten auf den Auslöser",
-             "Danach wird die Sitzung verworfen.", min=10, max=300, unit="s"),
-        _num("booth", "review_s", "Bild zur Prüfung zeigen",
-             "Die Gäste können jederzeit selbst weiter.", min=5, max=180, unit="s"),
-        _num("booth", "done_s", "Ergebnis zeigen", "", min=5, max=180, unit="s"),
+        # In the order the guests go through them: the page shows them as a
+        # row of steps, each with what is normal under it.
+        _num("booth", "countdown_s", "Countdown",
+             "So lange zählt die Box vor jedem Bild herunter.",
+             min=1, max=15, unit="s", normal=5),
+        _num("booth", "await_s", "Nächstes Bild",
+             "Nur bei einer Serie: So lange wartet die Box, bis jemand das "
+             "nächste Bild auslöst. Danach verwirft sie die Serie.",
+             min=10, max=300, step=5, unit="s", normal=120),
+        _num("booth", "review_s", "Behalten oder löschen",
+             "So lange steht die Frage da. Ohne Antwort behält die Box das Bild.",
+             min=5, max=180, step=5, unit="s", normal=60),
+        _num("booth", "done_s", "Fertiges Bild",
+             "So lange bleibt es stehen, zum Drucken und für das Handy. Danach "
+             "kommt die Startseite.",
+             min=5, max=180, step=5, unit="s", normal=60),
     ],
     "Bilder und Druck": [
         _bool("booth", "printing_enabled", "Drucken erlauben",
@@ -153,15 +165,15 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
         # so every series is shown complete.
         _num("booth", "gallery_count", "Bilder je Seite",
              "So viele stehen links und so viele rechts vom Livebild.",
-             min=1, max=6, widget="segments"),
+             min=1, max=6, default=6, widget="segments"),
     ],
     "EventPics-Galerie": [
         _bool("eventpics", "enabled", "Bilder in die Galerie laden",
-              "Nach dem Behalten, eines nach dem anderen und in der Reihenfolge der Aufnahme"),
+              "Sobald die Gäste ein Bild behalten, geht es von selbst hoch."),
         _secret("eventpics", "api_key", "API-Schlüssel",
                 "Aus deinem EventPics-Konto. Sichtbar bleiben nur die ersten vier Zeichen."),
         _bool("eventpics", "upload_shots", "Auch die Einzelaufnahmen laden",
-              "Sonst kommt nur das fertige Blatt in die Galerie"),
+              "Sonst kommt nur das fertige Blatt in die Galerie."),
     ],
     "Licht": [
         _choice("light", "kind", "Art der Leuchte", [
@@ -176,23 +188,23 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
         # same page as the camera preview for exactly that reason.
         # Step of one, not the five the other percentages use: between 20 and
         # 25 per cent there is a visible difference in the picture, and the
-        # live view next to the slider is what the value is judged by.
-        _pct("gpio", "light_idle_duty", "Einstelllicht",
-             "Brennt dauerhaft. Auch auf der Gästeseite oben rechts verstellbar.",
-             widget="slider", step=1),
-        _pct("gpio", "light_capture_duty", "Aufnahmelicht",
-             "Nur im Moment der Aufnahme", widget="slider", step=1),
-        _bool("gpio", "light_auto_search", "Aufnahmelicht selbst suchen",
-              "Beim Einmessen sucht die Box die Helligkeit, bei der Bewegung "
-              "nicht verwischt, und stellt das Aufnahmelicht darauf. Aus: dein "
-              "Wert bleibt stehen.", default=True),
+        # live view next to the slider is what the value is judged by. Minus
+        # and plus take five at a time.
+        _pct("gpio", "light_idle_duty", "Licht vor dem Foto",
+             "Brennt dauerhaft. Die Gäste können es oben rechts selbst verstellen.",
+             widget="slider", step=1, nudge=5, normal=(0, 30)),
+        _pct("gpio", "light_capture_duty", "Licht beim Foto",
+             "Geht nur für den Moment der Aufnahme an.",
+             widget="slider", step=1, nudge=5),
+        _bool("gpio", "light_auto_search", "Licht beim Foto selbst suchen",
+              "Beim Einmessen stellt die Box das Licht so, dass Bewegung nicht "
+              "verwischt. Geht aus, sobald du es selbst verstellst.", default=True),
         # Buttons and a number pad rather than a slider: here one exact value
         # matters, 4000 and not somewhere between 3900 and 4100, and a finger
         # does not hit that on a slider.
         _num("light", "cct", "Farbtemperatur",
-             "Nur bei Leuchten, die sie können. Wärmer passt besser zu einem "
-             "Saal am Abend; 5600 K ist Tageslicht und wirkt drinnen kalt. "
-             "Nach jeder Änderung neu einmessen, der Weißabgleich steht fest.",
+             "Normal für drinnen sind 3000 bis 4500 K. 5600 K ist Tageslicht "
+             "und wirkt am Abend kalt.",
              min=2800, max=6500, step=100, unit="K"),
     ],
 }

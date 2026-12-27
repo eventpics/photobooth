@@ -104,6 +104,25 @@ geworden. Was es kostet: Bilder je Sekunde im Livebild (12 statt 30) und
 zusammenhängenden Speicher, weshalb in `/boot/firmware/config.txt`
 `cma-384` steht.
 
+## Nachtrag 27.12.2026: Drei Schritte, und die Helligkeit wirkt sofort
+
+Die Kameraseite war eine Liste aus neun Reglern, und keiner sagte, was normal
+ist. Übrig sind drei Schritte, die aufeinander aufbauen: Licht, Einmessen,
+Geschmack. Was das Einmessen von selbst stellt, steht im Reiter
+„Feineinstellung“, jeder Regler mit einer grünen Marke für den üblichen oder
+den gemessenen Wert.
+
+- **Helligkeit der Fotos** (früher „Bildhelligkeit“) verschiebt Belichtung und
+  Verstärkung sofort, nicht erst das Ziel der nächsten Messung. Gerechnet wird
+  vom gemessenen Wert aus und nicht vom letzten Schritt: In einem dunklen Raum
+  stößt die Kamera an ihre Grenze, und einmal heller und wieder dunkler endete
+  sonst dunkler als vorher.
+- Was gemessen wurde, bleibt gespeichert (`camera.measured`). „Zurück zum
+  Gemessenen“ stellt es wieder her.
+- **Licht beim Foto selbst suchen** (früher „Aufnahmelicht selbst suchen“)
+  schaltet sich ab, sobald jemand das Licht beim Foto von Hand verstellt. Wer
+  es selbst wählt, soll es nicht beim nächsten Einmessen wieder verlieren.
+
 ## Für die Anleitung
 
 Der Ablauf vor jeder Veranstaltung, in dieser Reihenfolge:

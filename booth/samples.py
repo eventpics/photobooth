@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .overlays import save_atomic
+
 log = logging.getLogger(__name__)
 
 SIZE = (2304, 1296)          # same shape as a real capture
@@ -53,7 +55,7 @@ def _draw_one(spec: dict, target: Path, size: tuple[int, int] = SIZE) -> Path:
 
     image = image.filter(ImageFilter.GaussianBlur(radius=height * .004))
     target.parent.mkdir(parents=True, exist_ok=True)
-    image.save(target, "JPEG", quality=86)
+    save_atomic(image, target, quality=86)
     return target
 
 

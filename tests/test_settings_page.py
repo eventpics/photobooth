@@ -55,12 +55,6 @@ def tippe(design="", scene=""):
     raise SystemExit(f"  FEHLER: keine Kachel {schluessel} im Katalog")
 
 
-def verschiebe(schritte):
-    """Move the template on show that many places along the guest row."""
-    for _ in range(abs(schritte)):
-        s._move_shown(1 if schritte > 0 else -1)
-
-
 def gespeichert():
     return json.loads(pfad.read_text(encoding="utf-8"))["booth"].get("guest_choices")
 
@@ -119,11 +113,11 @@ pruefe(not any(k.scene == "tv-retro" for k in s.choice_tiles),
        "der Fernseher aber nicht, den gibt es nur als Einzelbild")
 
 # Reiter
-s._pick_tab(1); app.processEvents()
-pruefe(s.tab_stack.currentIndex() == 1, "Reiter Text")
-s._pick_tab(2); app.processEvents()
-pruefe(s.tab_stack.currentIndex() == 2, "Reiter Druck")
-s._pick_tab(0); app.processEvents()
+for reiter, name in ((s.TAB_ORDER, "Reihenfolge"), (s.TAB_TEXT, "Text"),
+                     (s.TAB_PRINT, "Druck"), (s.TAB_TEMPLATES, "Vorlagen")):
+    s.tabs.buttons[reiter].click(); app.processEvents()
+    pruefe(s.tab_stack.currentIndex() == reiter and s.tabs.buttons[reiter].text() == name,
+           f"Reiter {name}")
 
 # Die letzte darf nicht weg
 s.entries = [{"design": "creme", "layout": "grid4"}]
@@ -133,25 +127,22 @@ pruefe(len(s.entries) == 1, "die letzte Vorlage lässt sich nicht wegnehmen")
 
 
 # -- Die Reihenfolge der Gästeleiste ------------------------------------------
+# Das Schieben mit dem Finger prüft test_touch.py, hier geht es um die Liste.
 # Frisch freigeben, egal wie die Schritte davor sie hinterlassen haben.
 kachel = tippe(design="christmas-fir")
 if not kachel.released:
     tippe(design="christmas-fir")
 namen = [l["design_name"] for l in backend.session.available_layouts()]
 pruefe(namen[-1] == "Tannenzweige", "neu freigegeben steht hinten")
-pruefe(s.order_place.text() == f"Platz {len(s.entries)} von {len(s.entries)}",
-       "der Kopf nennt den Platz")
-pruefe(not s.order_fwd.isEnabled(), "ganz hinten geht nicht weiter nach hinten")
-
-verschiebe(-(len(s.entries) - 1))
+s._pick_tab(s.TAB_ORDER); app.processEvents()
+pruefe(s.order_grid.order[-1] == ("christmas-fir", "grid4"),
+       "auch im Reiter Reihenfolge steht sie hinten")
+s._arranged([s.order_grid.order[-1]] + s.order_grid.order[:-1]); app.processEvents()
 namen = [l["design_name"] for l in backend.session.available_layouts()]
 pruefe(namen[0] == "Tannenzweige", "nach vorn geschoben steht sie vorn")
 pruefe(gespeichert()[0].get("design") == "christmas-fir",
        "die neue Reihenfolge ist gespeichert")
-pruefe(not s.order_back.isEnabled(), "ganz vorn geht nicht weiter nach vorn")
-nummern = {k.key: k.place for k in s.choice_tiles if k.place}
-pruefe(nummern.get(("christmas-fir", s.shown_layout)) == 1,
-       "die Kachel trägt die Eins")
+s._pick_tab(s.TAB_TEMPLATES); app.processEvents()
 
 
 # -- The size of the caption ---------------------------------------------------
@@ -162,7 +153,9 @@ def felder():
 
 s._pick_count(4); app.processEvents()
 vorher = felder()
+s._pick_tab(s.TAB_TEXT); app.processEvents()
 s.size_ctl.changed.emit(9.0); app.processEvents()
+s._pick_tab(s.TAB_TEMPLATES); app.processEvents()
 pruefe(json.loads(pfad.read_text(encoding="utf-8"))["booth"]["caption_size_mm"] == 9.0,
        "die neue Schriftgröße ist gespeichert")
 pruefe(len(felder()) == len(vorher) and felder() != vorher,

@@ -76,6 +76,22 @@ class CameraBase:
     def measure_exposure(self, timeout: float = 14.0) -> dict[str, Any]:
         raise NotImplementedError
 
+    def shifted(self, exposure: float, gain: float, stops: float) -> tuple[int, float]:
+        """The same exposure, so many stops lighter, split up anew.
+
+        What the automatic exposure calls correct is an average, and an
+        average is not a taste: measured against a bright wall it aims higher
+        than most people want their guests to look. One step here is one
+        stop, so minus one gives half the light.
+        """
+        licht = max(1.0, exposure * max(0.01, gain) * 2.0 ** stops)
+        zeit, neue_gain = split_light(licht, self._exposure_limit())
+        return int(round(zeit)), round(neue_gain, 2)
+
+    def _exposure_limit(self) -> float | None:
+        """The longest exposure in microseconds, or None when nothing says so."""
+        return None
+
     def preview_array(self):
         """One frame of the live image, as pixels. No file, no mode switch."""
         raise NotImplementedError
@@ -167,7 +183,7 @@ GAIN_MAX = 8.0
 LENS_DEFAULT = 0.556
 
 
-def _bias(controls: dict) -> float:
+def exposure_bias(controls: dict) -> float:
     """The host's brightness offset, or the house default when none is stored."""
     value = controls.get("exposure_bias_ev")
     if value is None or value == "":
@@ -721,9 +737,12 @@ class PiCamera(CameraBase):
                          "etwas bewegt hat. Die bisherigen Werte bleiben erhalten."),
             }
 
-        belichtung, verstaerkung = self._apply_bias(current[0], current[1], _bias(controls))
-        controls["exposure_time_us"] = int(round(belichtung))
-        controls["analogue_gain"] = round(verstaerkung, 2)
+        bias = exposure_bias(controls)
+        belichtung, verstaerkung = self.shifted(current[0], current[1], bias)
+        log.info("Exposure bias %+.2f EV: %.0f us / gain %.2f -> %d us / gain %.2f",
+                 bias, current[0], current[1], belichtung, verstaerkung)
+        controls["exposure_time_us"] = belichtung
+        controls["analogue_gain"] = verstaerkung
         if lux:
             # Remembered so that a later change of light can be noticed.
             controls["calibrated_lux"] = round(float(lux), 1)
@@ -733,28 +752,14 @@ class PiCamera(CameraBase):
         self.config.save()
 
         return {
-            "exposure_time_us": int(round(belichtung)),
-            "analogue_gain": round(verstaerkung, 2),
+            "exposure_time_us": belichtung,
+            "analogue_gain": verstaerkung,
             "metered_exposure_time_us": int(round(current[0])),
-            "exposure_bias_ev": round(_bias(controls), 2),
+            "exposure_bias_ev": round(bias, 2),
             "lux": round(float(lux), 1) if lux else None,
             "settled": settled,
             "samples": samples,
         }
-
-    def _apply_bias(self, exposure: float, gain: float, bias: float) -> tuple[float, float]:
-        """Shift the measured exposure by the host's taste, then split it up.
-
-        What the automatic exposure calls correct is an average, and an
-        average is not a taste: measured against a bright wall it aims higher
-        than most people want their guests to look. One step here is one
-        stop, so minus one gives half the light.
-        """
-        licht = max(1.0, exposure * max(0.01, gain) * (2.0 ** bias))
-        zeit, neue_gain = split_light(licht, self._exposure_limit())
-        log.info("Exposure bias %+.2f EV: %.0f us / gain %.2f -> %.0f us / gain %.2f",
-                 bias, exposure, gain, zeit, neue_gain)
-        return zeit, neue_gain
 
     def _exposure_limit(self) -> float | None:
         """The longest exposure the current mode allows, in microseconds."""

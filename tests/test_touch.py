@@ -1,0 +1,475 @@
+"""What a finger does on the box: tapping, pushing, sliding, and what is kept.
+
+Works the real screens the way a hand would, on a booth without camera,
+printer or config.json, and leaves the booth's own journal, log and settings
+alone. Run it after changing the start screen or a page of the settings:
+
+    python3 tests/test_touch.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication
+
+app = QApplication([])
+
+import booth.backend as backend_module
+from booth.hardware.light import NoLight
+from booth.ui import guest, scan, settings, theme, window
+
+theme.load_fonts()
+
+FIR, SAND, DISCO = (("christmas-fir", "grid4"), ("sand", "grid3_text"),
+                    ("theme-disco", "single_caption"))
+CREAM, TELEVISION = ("creme", "grid4"), ("scene", "tv-retro")
+
+work = Path(tempfile.mkdtemp(prefix="touch-"))
+cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
+cfg["app"].update(mock=True, capture_dir=str(work / "captures"))
+cfg["usb"]["enabled"] = False
+cfg["booth"].update(
+    event_title="Emma & Liam", event_subtitle="", printing_enabled=False,
+    guest_choices=[{"design": d, "layout": lay} for d, lay in (FIR, SAND, DISCO, CREAM)]
+    + [{"scene": TELEVISION[1]}])
+(work / "captures").mkdir()
+if (ROOT / "captures" / "layouts").is_dir():
+    shutil.copytree(ROOT / "captures" / "layouts", work / "captures" / "layouts")
+stored = work / "config.json"
+stored.write_text(json.dumps(cfg), encoding="utf-8")
+
+# Its own journal and its own log, and nothing that asks real hardware or the
+# network in the background.
+journal, event_log = backend_module.Journal, backend_module.EventLog
+backend_module.Journal = lambda _path: journal(work / "booth.db")
+backend_module.EventLog = lambda _path: event_log(work / "events.log")
+backend_module.printer_setup.autoselect = lambda current="": {
+    "printer": current, "changed": False, "found": [], "note": ""}
+guest.GuestScreen._status_loop = lambda self: None
+# The scanner looks when the test says so, not on its own clock.
+scan.ScanScreen._try_once_for_real = scan.ScanScreen._try_once
+scan.ScanScreen._try_once = lambda self: None
+for quiet in ("_wlan_arbeit", "_printer_task", "_eventpics_task"):
+    setattr(settings.SettingsScreen, quiet, lambda self, *_: None)
+
+backend = backend_module.build_backend(stored)
+win = window.MainWindow(backend)
+win.resize(theme.STAGE_W, theme.STAGE_H)
+win.show()
+g, s = win.guest, win.settings
+session = backend.session
+
+checks = 0
+
+
+def finish(code: int) -> None:
+    """Leave without waiting for any thread, and leave nothing behind.
+
+    On the box the work directory lies in memory, and there it is missed.
+    """
+    sys.stdout.flush()
+    shutil.rmtree(work, ignore_errors=True)
+    os._exit(code)
+
+
+def check(true: bool, what: str) -> None:
+    global checks
+    checks += 1
+    print(("  ok   " if true else "  FEHLER ") + what)
+    if not true:
+        finish(1)
+
+
+#: The time by the finger's watch. It runs with the waits the test asks for
+#: and not with the time the box takes, so a slow box is tapped just as fast.
+watch = 1000.0
+
+
+def turn(seconds: float = 0.0) -> None:
+    """Let the event loop run, as it would on the box."""
+    global watch
+    watch += seconds
+    end = time.monotonic() + seconds
+    while True:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        app.processEvents()
+        if time.monotonic() >= end:
+            return
+        time.sleep(0.01)
+
+
+# The finger. A touch reaches the widgets as a mouse, so that is what is sent.
+# QtTest could do it too, but the booth does not have that part of Qt.
+def _finger(kind, widget, at: QPointF, held: bool) -> None:
+    left, nothing = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    button = nothing if kind == QEvent.Type.MouseMove else left
+    event = QMouseEvent(kind, at, widget.mapToGlobal(at), button, left if held else nothing,
+                        Qt.KeyboardModifier.NoModifier)
+    event.setTimestamp(round(watch * 1000))
+    app.sendEvent(widget, event)
+
+
+def press(widget, at: QPointF) -> None:
+    _finger(QEvent.Type.MouseButtonPress, widget, at, True)
+
+
+def move(widget, at: QPointF) -> None:
+    _finger(QEvent.Type.MouseMove, widget, at, True)
+
+
+def release(widget, at: QPointF) -> None:
+    _finger(QEvent.Type.MouseButtonRelease, widget, at, False)
+
+
+def click(widget, at: QPointF | None = None) -> None:
+    at = QPointF(widget.rect().center()) if at is None else at
+    press(widget, at)
+    release(widget, at)
+
+
+def until(done, seconds: float = 8.0) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        turn()
+        if done():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def on_disk() -> dict:
+    return json.loads(stored.read_text(encoding="utf-8"))
+
+
+# -- the start screen: one tap chooses, two show it large ------------------------------
+turn(0.4)
+g._sync_formats()
+turn(0.1)
+tiles = [t for t in g.format_btns if not t.isHidden()]
+
+
+def tap(tile, dx: int = 0, dy: int = 0) -> None:
+    click(tile, QPointF(100 + dx, 60 + dy))
+    turn()
+
+
+tap(tiles[1])
+check(session.chosen_layout == tiles[1].layout_id and g.format_zoom.isHidden(),
+      "einmal tippen wählt die Vorlage und macht sie nicht groß")
+turn(0.6)
+choose = session.choose_layout
+
+
+def slowly(layout_id):
+    """Choosing on a box that has its hands full at that moment."""
+    time.sleep(0.6)
+    return choose(layout_id)
+
+
+session.choose_layout = slowly
+tap(tiles[2])
+turn(0.12)
+tap(tiles[2], 14, 9)
+session.choose_layout = choose
+check(not g.format_zoom.isHidden(),
+      "zweimal tippen macht sie groß, auch etwas daneben und wenn die Box gerade langsam ist")
+check(session.chosen_layout == tiles[2].layout_id, "und gewählt ist sie auch")
+g.format_zoom.close_overlay()
+turn(0.6)
+tap(tiles[0])
+turn(0.1)
+tap(tiles[3])
+check(g.format_zoom.isHidden() and session.chosen_layout == tiles[3].layout_id,
+      "schnell hintereinander auf zwei Vorlagen wählt nur die zweite")
+turn(0.6)
+tap(tiles[3])
+check(g.format_zoom.isHidden(), "zweimal langsam tippen macht nichts groß")
+
+# -- the order of the guests' row ------------------------------------------------------
+session.choose_layout(next(c.id for c in session.available_choices() if c.design == "sand"))
+s.open()
+s.go("picture")
+turn(0.1)
+
+# -- releasing a template --------------------------------------------------------------
+s._pick_count(4)
+turn()
+black = next(t for t in s.choice_tiles if t.key == ("schwarz", "grid4"))
+click(black)
+turn(0.15)
+click(black)
+turn()
+check(black.released and len(s.entries) == 6,
+      "zweimal schnell getippt gibt eine Vorlage frei und nimmt sie nicht wieder weg")
+turn(0.6)
+click(black)
+turn()
+check(not black.released and len(s.entries) == 5, "später noch einmal getippt nimmt sie weg")
+s._pick_tab(s.TAB_ORDER)
+turn(0.1)
+order = s.order_grid
+
+
+def push(source: int, target: int) -> None:
+    """Hold a tile, push it to another place, let go."""
+    start = order.tile_rect(order.order[source]).center()
+    end = order.tile_rect(order.order[target]).center()
+    press(order, start)
+    for i in range(1, 9):
+        move(order, start + (end - start) * (i / 8))
+        turn()
+    release(order, end)
+    turn(0.3)
+
+
+def row() -> list:
+    return [s._entry_key(c.to_dict()) for c in session.available_choices()]
+
+
+check(order.order == [FIR, SAND, DISCO, CREAM, TELEVISION],
+      "der Reiter zeigt die Vorlagen in der Reihenfolge der Gäste")
+push(4, 0)
+check(row() == [TELEVISION, FIR, SAND, DISCO, CREAM],
+      "die letzte nach vorn gezogen steht vorn, die anderen rücken nach")
+push(0, 2)
+check(row() == [FIR, SAND, TELEVISION, DISCO, CREAM], "und genauso geht es nach hinten")
+check([e.get("design") or "scene" for e in on_disk()["booth"]["guest_choices"]]
+      == ["christmas-fir", "sand", "scene", "theme-disco", "creme"],
+      "die Reihenfolge steht in der Datei")
+before = row()
+click(order, order.tile_rect(DISCO).center())
+turn()
+check(s.shown_key == DISCO and row() == before,
+      "antippen zeigt die Vorlage links und verschiebt nichts")
+
+# -- the text: for all of them, or for one ---------------------------------------------
+s._pick_tab(s.TAB_TEXT)
+turn(0.1)
+
+
+def words() -> dict:
+    """What stands on every released template."""
+    return {s._entry_key(c.to_dict()): c.words(session.settings)[0]
+            for c in session.available_choices() if not c.is_scene}
+
+
+click(s.scope_ctl.buttons["one"])
+s.title_ctl.changed.emit("Lisa wird 30")
+turn()
+check(words() == {FIR: "Emma & Liam", SAND: "Emma & Liam", CREAM: "Emma & Liam",
+                  DISCO: "Lisa wird 30"},
+      "„Nur diese Vorlage“ ändert den Text nur auf der gezeigten")
+s.font_ctl.changed.emit("script")
+s._show_template(SAND)
+turn()
+check(s.title_ctl.value == "Emma & Liam" and s.scope_back.isHidden(),
+      "eine andere Vorlage zeigt wieder den gemeinsamen Text")
+s.title_ctl.changed.emit("Sommerfest")
+turn()
+chosen = session.choice_for(session.chosen_layout)
+check(chosen is not None and chosen.design == "sand",
+      "die auf der Startseite gewählte Vorlage bleibt gewählt, auch mit neuem Text")
+s._show_template(DISCO)
+turn()
+check(not s.scope_back.isHidden(), "eine mit eigenem Text bietet den Weg zurück an")
+click(s.scope_back)
+turn()
+check(words()[DISCO] == "Emma & Liam" and words()[SAND] == "Sommerfest",
+      "„Wieder wie alle anderen“ nimmt nur der einen den eigenen Text")
+click(s.scope_ctl.buttons["all"])
+s.title_ctl.changed.emit("Emma & Liam's Wedding")
+turn()
+check(set(words().values()) == {"Emma & Liam's Wedding"},
+      "„Alle Vorlagen“ ändert wirklich alle, auch die mit eigenem Text")
+s._show_template(TELEVISION)
+turn()
+check(not s.scope_ctl.buttons["one"].isEnabled(),
+      "ein Motiv ohne Text lässt sich nicht einzeln beschriften")
+
+# -- printing --------------------------------------------------------------------------
+s._pick_tab(s.TAB_PRINT)
+turn()
+copies = s.controls["booth.print_max_copies"]
+check(list(copies.buttons) == [1, 2, 3, 4], "Ausdrucke je Bild: genau 1, 2, 3 und 4")
+check(not copies.isEnabled(), "ohne Drucken ist die Zahl der Ausdrucke grau")
+s.controls["booth.printing_enabled"].click()
+turn()
+check(copies.isEnabled(), "mit Drucken lässt sie sich einstellen")
+click(copies.buttons[2])
+turn()
+check(on_disk()["booth"]["print_max_copies"] == 2, "ein Tipp stellt die Zahl um")
+
+# -- camera and light ------------------------------------------------------------------
+backend.config.section("gpio").pop("light_auto_search", None)
+s.go("capture")
+turn(0.1)
+controls = backend.config.section("camera")["controls"]
+check(s.controls["camera.noise_reduction"].current == "fast",
+      "„Körnung glätten“ steht auf einem Wert")
+check(not s.back_to_measured.isEnabled() and "Noch nicht" in s.measured_line.words.text(),
+      "vor dem Einmessen sagt die Seite das auch")
+
+
+def nudge(path: str, direction: int, times: int = 1) -> None:
+    """Tap minus or plus and wait until the value has gone out."""
+    ctl = s.controls[path]
+    for _ in range(times):
+        click(ctl.plus if direction > 0 else ctl.minus)
+    until(lambda: not ctl.emit_timer.isActive(), 2)
+
+
+backend.calibrate(tune_light=False)
+s._calibrated("")
+turn()
+check(s.measured_line.words.text().startswith("Passt."), "nach dem Einmessen steht da „Passt“")
+light = controls["exposure_time_us"] * controls["analogue_gain"]
+nudge("camera.exposure_bias_ev", 1, 2)
+now = controls["exposure_time_us"] * controls["analogue_gain"]
+check(1.38 < now / light < 1.45, "zwei Schritte heller wirken sofort, eine halbe Blende")
+check(s.capture_light, "und das Livebild zeigt dabei das Licht des Fotos")
+nudge("camera.exposure_bias_ev", -1, 2)
+now = controls["exposure_time_us"] * controls["analogue_gain"]
+check(abs(now / light - 1) < 0.01, "zwei Schritte zurück sind wieder der alte Wert")
+
+# A dim room, where a step lighter is cut short by what the camera can do.
+backend.camera._exposure_limit = lambda: 66000.0
+record = backend.config.section("camera")["measured"]
+keep = dict(record)
+record.update(exposure_time_us=60000, analogue_gain=8.0)
+backend.restore_measured()
+s._show_camera()
+nudge("camera.exposure_bias_ev", 1, 4)
+check(controls["exposure_time_us"] == 66000, "im dunklen Raum ist am Anschlag Schluss")
+nudge("camera.exposure_bias_ev", -1, 4)
+check(abs(controls["exposure_time_us"] - 60000) < 700,
+      "und der Weg zurück endet, wo er angefangen hat")
+del backend.camera._exposure_limit
+record.update(keep)
+backend.restore_measured()
+s._show_camera()
+
+nudge("camera.colour_gain_red", 1, 3)
+check(s.back_to_measured.isEnabled(), "von Hand verstellt geht es zurück zum Gemessenen")
+red = record["colour_gain_red"]
+s.back_to_measured.click()
+turn()
+check(controls["colour_gain_red"] == red and not s.back_to_measured.isEnabled(),
+      "und danach steht der gemessene Wert wieder da")
+check(s.data["values"]["gpio.light_auto_search"] is True, "die Lichtsuche ist erst einmal an")
+nudge("gpio.light_capture_duty", -1, 2)
+check(on_disk()["gpio"]["light_auto_search"] is False,
+      "wer das Licht beim Foto selbst stellt, schaltet die Suche ab")
+check("neu einmessen" in s.measured_line.words.text(),
+      "und die Seite sagt, dass neu eingemessen werden muss")
+
+# A slider sends its value when the finger rests, not on every pixel.
+level = s.controls["gpio.light_idle_duty"]
+sent: list[float] = []
+level.changed.connect(sent.append)
+track = level._track()
+for _ in range(2):                       # the second drag used to be the bad one
+    sent.clear()
+    press(level, QPointF(track.left(), track.center().y()))
+    for i in range(20):
+        move(level, QPointF(track.left() + 6 * i, track.center().y()))
+        turn(0.01)
+    during = len(sent)
+    release(level, QPointF(track.left() + 114, track.center().y()))
+    turn(0.1)
+check(during == 0 and len(sent) == 1, "ein Regler speichert einmal, nicht bei jedem Pixel")
+check(not s.capture_light, "beim Licht vor dem Foto zeigt das Livebild dieses Licht")
+
+# Another lamp: its sliders are gone, everything else goes on working.
+lamp, backend.light = backend.light, NoLight(backend.config)
+s._fill_light()
+turn()
+s._show_camera()
+check("gpio.light_capture_duty" not in s.controls and s.light_ctl.isHidden(),
+      "eine Leuchte ohne Regelung hat keine Lichtregler")
+nudge("camera.exposure_bias_ev", 1)
+check(controls["exposure_bias_ev"] == 0.0, "die Helligkeit der Fotos lässt sich weiter stellen")
+backend.light = lamp
+
+# -- the gallery -----------------------------------------------------------------------
+backend.config.section("eventpics")["enabled"] = True
+stats = {"done": 93, "pending": 11, "failed": 0, "last_done_at": time.time(), "last_error": None}
+backend.journal.stats = lambda _sink: dict(stats)
+backend.eventpics.status = lambda: {"configured": True}
+online = True
+backend.eventpics_reachable = lambda: online
+s.go("eventpics")
+check(until(lambda: s.upload_figure.counts == {"done": 93, "pending": 11, "failed": 0}),
+      "die Galerie zeigt, wie viele Bilder oben sind und wie viele warten")
+check(s.upload_line.words.text() == "Wird gerade hochgeladen.", "und dass gerade geladen wird")
+online = False
+s._ask_uploads()
+check(until(lambda: "von selbst hoch" in s.upload_line.words.text()),
+      "ohne Netz sagt sie, dass nichts verloren geht")
+stats.update(done=104, pending=0)
+s._ask_uploads()
+check(until(lambda: s.upload_line.words.text().startswith("Alles oben.")),
+      "sind alle geladen, steht das da")
+
+# The key comes in as a code held up to the camera. The way back out of the
+# scan has to end on a page that shows it, not in the old one.
+backend.eventpics.cfg["api_key"] = ""
+backend.eventpics_scan_tick = lambda: backend.eventpics.vom_bild(None)
+look = scan.ScanScreen._try_once_for_real
+for code, text in (("https://example.invalid/etwas", "kein Schlüssel"),
+                   ("epk_nur-ein-test", "Schlüssel übernommen")):
+    backend.eventpics.dekodieren = lambda _pixels, c=code: c
+    s.go("eventpics")
+    turn()
+    check(s.qr_btn.isVisible() and s.qr_btn.text() == "QR-Code scannen",
+          "„QR-Code scannen“ steht auf der Galerieseite")
+    click(s.qr_btn)
+    turn()
+    check(s.scan.isVisible() and s.scan.purpose == "eventpics", "ein Tipp öffnet den Scanner")
+    look(s.scan)
+    check(until(lambda: text in s.scan.status.text()), f"der Code wird gelesen: {text}")
+    s.scan.close_screen()
+    turn()
+check(on_disk()["eventpics"]["api_key"] == "epk_nur-ein-test",
+      "der Schlüssel aus dem Code ist gespeichert")
+check(s.page == "eventpics" and s.isVisible() and not s.scan.isVisible(),
+      "und danach steht wieder die Galerieseite da")
+s.close_screen()
+s.upload_timer.stop()
+s._ask_uploads()
+check(not s.upload_timer.isActive(), "mit geschlossenen Einstellungen wird nicht weiter gezählt")
+
+# -- the flow and the messages ---------------------------------------------------------
+s.open()
+s.go("flow")
+turn()
+for key, value in (("countdown_s", 6), ("await_s", 125), ("review_s", 65), ("done_s", 65)):
+    s.controls[f"booth.{key}"].plus.click()
+    turn()
+    check(on_disk()["booth"][key] == value, f"Ablauf: Plus stellt {key} auf {value} s")
+
+for i in range(400):
+    backend.events.add(f"Meldung {i}", ("", "good", "warn", "error")[i % 4])
+began = time.monotonic()
+s.go("log")
+turn()
+opened = time.monotonic() - began
+check(opened < 1.0, f"400 Meldungen öffnen in {opened * 1000:.0f} ms")
+s.log_page._filter("error")
+turn()
+check(s.log_page.level == "error" and "100" in s.log_page.filter.buttons["error"].text(),
+      "nach Schweregrad gefiltert bleiben die hundert Fehler")
+
+print(f"\n{checks} Prüfungen, alle bestanden.")
+finish(0)

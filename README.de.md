@@ -215,27 +215,31 @@ Ausrichtung nicht. Am Pi 3 und Pi 4 passt das 15-Pin-Kabel, am Pi 5 das Kabel vo
 15 auf 22 Pin. Der Kamera liegen meist beide bei.
 
 **Einmessen.** Stell jemanden auf den echten Standabstand, dunkle den Raum ab
-und tippe in den Einstellungen auf „Automatisch einmessen“. Es läuft in drei
-Schritten und dauert zusammen etwa zehn Sekunden. Die Box sucht sich zuerst
-das **Aufnahmelicht** selbst: nicht das hellste, sondern das dunkelste, das
-Bewegung noch einfriert (Ziel 1/125 s). Darunter werden Belichtung,
-Weißabgleich und Fokus gemessen und bleiben fest. Danach gibt es nichts
-anzugleichen: Das Foto ist ein Bild aus demselben Datenstrom, den die Gäste
-auf dem Schirm sehen, und hat damit von sich aus die Helligkeit der Vorschau.
+und tippe in den Einstellungen unter „Kamera und Licht“ auf „Automatisch
+einmessen“. Es läuft in drei Schritten und dauert zusammen etwa zehn Sekunden.
+Die Box sucht sich zuerst das **Licht beim Foto** selbst: nicht das hellste,
+sondern das dunkelste, das Bewegung noch einfriert (Ziel 1/125 s). Darunter
+werden Belichtung, Weißabgleich und Fokus gemessen und bleiben fest. Danach gibt
+es nichts anzugleichen: Das Foto ist ein Bild aus demselben Datenstrom, den die
+Gäste auf dem Schirm sehen, und hat damit von sich aus die Helligkeit der
+Vorschau.
 
 Weil eine Belichtung nur zu der Helligkeit passt, unter der sie gemessen wurde,
 werden Licht und Belichtung zusammen übernommen. Der Ergebnisbildschirm zeigt
 die gefundenen Werte und bietet „Altes Licht behalten“ an, was den alten Wert
 zurücksetzt und neu misst.
 
-Wohin das Einmessen zielt, bestimmen zwei Felder. **Bildhelligkeit**
-(`exposure_bias_ev`) verschiebt das Ziel in Viertelstufen: minus macht die
-Fotos dunkler, plus heller, eine ganze Stufe ist doppelt oder halb so viel
-Licht. Wie hell die Bilder sein sollen, ist Geschmack und kein Messwert, und
-dieses Feld ist die Stelle dafür. **Aufnahmelicht selbst suchen**
-(`light_auto_search`) lässt sich abschalten, wenn die eingestellte Helligkeit
-stehen bleiben soll. Dann wird nur unter deinem Wert gemessen, und das Ergebnis
-schlägt höchstens vor, mehr Licht zu geben.
+Wie hell die Bilder sein sollen, ist Geschmack und kein Messwert. Dafür gibt es
+die **Helligkeit der Fotos** (`exposure_bias_ev`): Minus macht sie dunkler, plus
+heller, und vier Schritte sind doppelt oder halb so viel Licht. Das wirkt
+sofort, ohne neu einzumessen, und im Livebild ist zu sehen, wie das Foto wird.
+
+Die gemessenen Werte behält die Box. Unter „Feineinstellung“ zeigt eine grüne
+Marke an jedem Regler, wo sie liegen, und „Zurück zum Gemessenen“ stellt sie
+wieder her, wenn jemand von Hand daran gedreht hat. Dort steht auch **Licht beim
+Foto selbst suchen** (`light_auto_search`). Es schaltet sich ab, sobald du das
+Licht beim Foto selbst verstellst. Dann wird nur unter deinem Wert gemessen, und
+das Ergebnis schlägt höchstens vor, mehr Licht zu geben.
 
 `LensPosition` ist in Dioptrien angegeben, also 1 geteilt durch die Entfernung
 in Metern: 2,0 m entsprechen 0,5, und 2,5 m entsprechen 0,4.
@@ -263,7 +267,7 @@ wurde.
 ### Woran die Leuchte hängt
 
 Die Box kennt vier Arten von Licht, eingestellt unter `light.kind` oder in den
-Einstellungen unter „Erweitert“:
+Einstellungen unter „Kamera und Licht“, Reiter „Feineinstellung“:
 
 | `kind` | Leuchte | Dimmen |
 |---|---|---|
@@ -273,8 +277,9 @@ Einstellungen unter „Erweitert“:
 | `none` | gekaufte Leuchte ohne Fernsteuerung | gar nicht |
 
 Kann die Box die Helligkeit nicht ändern, verschwinden die Lichtknöpfe auf dem
-Gästebildschirm und die Licht-Karte in den Einstellungen. Kann sie die
-Farbtemperatur nicht ändern (alles außer `godox`), verschwindet deren Feld.
+Gästebildschirm, und in den Einstellungen steht statt der Regler ein Satz, der
+das sagt. Kann sie die Farbtemperatur nicht ändern (alles außer `godox`),
+verschwindet deren Feld.
 Ein Regler, der nichts bewirkt, verwirrt mehr, als er nützt.
 
 **Die Farbtemperatur steht hinter der PIN**, nicht auf dem Gästebildschirm. Die
