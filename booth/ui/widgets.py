@@ -427,8 +427,23 @@ class CountdownText(QWidget):
 
     #: The outline, as a share of the type size, so the short line before the
     #: countdown gets the same look at its own scale and not a digit's edge.
-    EDGE = 0.082
-    INNER = 0.032
+    #: Three bands, white then black then white, and nothing else: a guest
+    #: has to see their own face through the digit, so the inside of the
+    #: glyph stays empty. White on the outside against hair and dark
+    #: clothing, black within it against a window or a white wall, and the
+    #: white band last so the shape still reads where both are busy.
+    #:
+    #: These are the full pen widths and twice what shows. A pen sits
+    #: astride the outline, so each stroke appears on both sides of it, and
+    #: drawing three of them gave five bands, mirrored: white black white
+    #: black white. Everything inside the letter is clipped away, which
+    #: leaves the outer half of each, three bands and no mirror.
+    EDGE = 0.124
+    MIDDLE = 0.078
+    INNER = 0.034
+    #: The face for the big digit. Not the house face: its ends curl, and
+    #: at this size the curls read as loops rather than as numbers.
+    DIGITS = ["DejaVu Sans", "Liberation Sans", "FreeSans", "Verdana", "Arial"]
     #: The big digit is hollow: it lands in the middle of the picture, which
     #: is where the faces are, and the whole point is to see them through
     #: it. The short line before the countdown is small type and stays
@@ -439,7 +454,7 @@ class CountdownText(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.text = ""
-        self.big = theme.font(660, bold=True, spacing=-34)
+        self.big = theme.font(660, bold=True, spacing=-34, families=self.DIGITS)
         self.medium = theme.font(54, bold=True)
         self.use_medium = False
 
@@ -462,20 +477,24 @@ class CountdownText(QWidget):
         kasten = weg.boundingRect()
         mitte = QRectF(self.rect()).center()
         weg.translate(mitte.x() - kasten.center().x(), mitte.y() - kasten.center().y())
-        # Light outside, dark inside, and that way round on purpose. The
-        # wide ring is the one that meets the picture, because the digit is
-        # hollow and the thin line inside meets only the ring; so the wide
-        # one has to do the separating, and what it separates from is mostly
-        # a face, which is bright. The dark line within then holds the shape
-        # together over a window or a white wall.
+        # Wide to narrow on the same outline, with the letter itself cut
+        # out of the clip, so only the outer half of each stroke survives:
+        # white, black, white, and then the picture. The widest is the one
+        # that meets the picture and is light, because what it meets is
+        # mostly a face.
         rund = Qt.PenJoinStyle.RoundJoin
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(255, 255, 255, 245), groesse * self.EDGE,
-                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, rund))
-        p.drawPath(weg)
-        p.setPen(QPen(QColor(0, 0, 0, 215), groesse * self.INNER,
-                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, rund))
-        p.drawPath(weg)
+        if not self.use_medium:
+            aussen = QPainterPath()
+            aussen.addRect(QRectF(self.rect()))
+            p.setClipPath(aussen.subtracted(weg))
+        for breite, farbe in ((self.EDGE, QColor(255, 255, 255, 245)),
+                              (self.MIDDLE, QColor(0, 0, 0, 225)),
+                              (self.INNER, QColor(255, 255, 255, 245))):
+            p.setPen(QPen(farbe, groesse * breite, Qt.PenStyle.SolidLine,
+                          Qt.PenCapStyle.RoundCap, rund))
+            p.drawPath(weg)
+        p.setClipping(False)
         if self.use_medium:
             # Filled right out to the dark line, so the small type reads as
             # white letters with a fine dark seam and not as an outline.

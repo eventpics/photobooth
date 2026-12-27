@@ -207,10 +207,16 @@ _MONO = ["DejaVu Sans Mono", "Menlo", "Courier New"]
 
 
 def font(px: float, bold: bool = False, mono: bool = False,
-         weight: QFont.Weight | None = None, spacing: float = 0.0) -> QFont:
-    """A font sized in stage pixels, not in points."""
+         weight: QFont.Weight | None = None, spacing: float = 0.0,
+         families: list[str] | None = None) -> QFont:
+    """A font sized in stage pixels, not in points.
+
+    families overrides the house face. Only the countdown uses it: the
+    house face is rounded, and at six hundred pixels those rounded ends
+    read as curls rather than as a digit.
+    """
     f = QFont()
-    f.setFamilies(_MONO if mono else _SANS)
+    f.setFamilies(families or (_MONO if mono else _SANS))
     f.setPixelSize(max(1, round(px)))
     if weight is not None:
         f.setWeight(weight)
