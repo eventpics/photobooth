@@ -127,6 +127,57 @@ def _close(a: tuple[float, float], b: tuple[float, float], tolerance: float = 0.
     return all(abs(x - y) < tolerance * max(x, 1.0) for x, y in zip(a, b))
 
 
+#: How bright the box aims for when it measures itself, in stops. Automatic
+#: exposure aims at an average grey, and that average is brighter than a print
+#: wants to be: faces wash out and the sheet loses its depth. Half a stop under
+#: it is the house taste. The host moves it under "Bildhelligkeit".
+EXPOSURE_BIAS_EV = -0.25
+
+#: How far away a guest can plausibly be standing, in metres. The focus step
+#: of the calibration used to take whatever the motor settled on, and if
+#: nobody was standing at the mark it settled on the tripod, a hand or the
+#: far wall. One box went to the party focused at 0.9 m. Outside this range
+#: the measured value is dropped and the old one kept: a focus that is merely
+#: old beats one that is certainly wrong.
+LENS_RANGE_M = (1.2, 4.0)
+
+#: The longest frame a booth should choose on its own, in microseconds: a
+#: thirtieth of a second. Guests hold still for a countdown, so this is not
+#: a sports camera, but past a thirtieth a turning head is a smear. The box
+#: goes beyond it only when the gain below is already spent.
+SHARP_US = 33000
+
+#: What the chip may do about grain. The numbers are libcamera's own
+#: (draft.NoiseReductionModeEnum) and are written out so this module does
+#: not have to import libcamera just to name them.
+_NOISE_MODES = {"off": 0, "fast": 1, "high": 2, "minimal": 3, "zsl": 4}
+
+#: As far as the gain is allowed to go instead. Grain, not blur: a grainy
+#: picture is still a picture of the evening, a smeared one is not. Sixteen
+#: is what the sensor offers and it is unusable; eight is where it stops
+#: being pretty but stays printable.
+GAIN_MAX = 8.0
+
+#: Where the booth is focused when nobody has measured it, in dioptres, which
+#: is one over the distance in metres. 0.556 is 1.8 m: the guests stand a good
+#: step behind the tripod, not at arm's length. The old 0.5 was close enough
+#: at 2 m, but a box that came out of the factory at 0.9 m, as this one did,
+#: has everybody standing in front of a blurred picture until someone finds
+#: this setting.
+LENS_DEFAULT = 0.556
+
+
+def _bias(controls: dict) -> float:
+    """The host's brightness offset, or the house default when none is stored."""
+    value = controls.get("exposure_bias_ev")
+    if value is None or value == "":
+        return EXPOSURE_BIAS_EV
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return EXPOSURE_BIAS_EV
+
+
 #: How long a value has to stay put before it counts as found. Two consecutive
 #: frames are not enough: while auto exposure or auto white balance walks slowly
 #: towards its answer - and in a dim room it walks very slowly - two neighbouring
@@ -171,6 +222,39 @@ def _await_stable(read, tolerance: float, timeout: float,
     return value, False, samples
 
 
+def split_light(light: float, limit: float | None) -> tuple[float, float]:
+    """Divide the wanted amount of light between frame length and gain.
+
+    Light is the product of the two: twice as long or twice the gain is twice
+    the light, and the camera does not care which. A booth does. A long frame
+    smears every face that moves and nothing afterwards brings it back; gain
+    costs grain, which is ugly and still a picture of the evening. So the
+    frame is held at SHARP_US for as long as the gain can carry the rest, and
+    only a room too dark even for that gets a longer one.
+
+    This used to go the other way round, spending on the frame first because
+    that is the quieter lever. On a Christmas afternoon in a dim room the
+    measurement then landed at an eighth of a second with the gain still at
+    1.26, and the only reason the test picture looked sharp was that the man
+    in it was sitting still.
+    """
+    obergrenze = min(SHARP_US, limit) if limit else SHARP_US
+    zeit = min(obergrenze, light)
+    gain = light / zeit if zeit else 1.0
+    if gain > GAIN_MAX:
+        # Darker than the gain alone can carry. Now the frame does grow, and
+        # whoever reads the numbers afterwards can see why.
+        gain = GAIN_MAX
+        zeit = light / GAIN_MAX
+        if limit:
+            zeit = min(zeit, limit)
+    elif gain < 1.0:
+        # Bright enough that the sensor's own floor is already too much.
+        gain = 1.0
+        zeit = min(light, limit) if limit else light
+    return max(1.0, zeit), gain
+
+
 def lens_position_to_metres(position: float) -> float | None:
     """LensPosition is given in dioptres, i.e. 1 / distance in metres."""
     return None if position <= 0 else round(1.0 / position, 2)
@@ -210,13 +294,23 @@ def build_libcamera_controls(settings: dict[str, Any], include_af: bool = False)
         if key in settings:
             controls[name] = float(settings[key])
 
+    # How hard the chip smooths away grain. Left alone it runs on
+    # "HighQuality", which is right for a phone snapshot in daylight and
+    # wrong here: a booth works at gain 6 or 7, and at that gain the
+    # smoothing takes the skin texture, the eyelashes and the hair with the
+    # grain. Faces came back from a party looking like wax. "Fast" keeps the
+    # detail and leaves a little grain, which a 10 by 15 print swallows.
+    mode = str(settings.get("noise_reduction", "fast")).lower()
+    if mode in _NOISE_MODES:
+        controls["NoiseReductionMode"] = _NOISE_MODES[mode]
+
     if include_af:
         af_mode = int(settings.get("af_mode", 0))
         controls["AfMode"] = af_mode
         if af_mode == 0:
             # Manual focus is what a booth wants: guests always stand at the
             # same distance, and a hunting autofocus in dim light misses.
-            controls["LensPosition"] = float(settings.get("lens_position", 0.5))
+            controls["LensPosition"] = float(settings.get("lens_position", LENS_DEFAULT))
 
     return controls
 
@@ -427,6 +521,27 @@ class PiCamera(CameraBase):
             metadata = self._metadata()
         position = float(metadata.get("LensPosition", 0.0))
         controls = self.config.section("camera").setdefault("controls", {})
+        vorher = float(controls.get("lens_position", LENS_DEFAULT) or LENS_DEFAULT)
+        metres = lens_position_to_metres(position)
+        nah, weit = LENS_RANGE_M
+        if not success or metres is None or not (nah <= metres <= weit):
+            log.warning("Autofocus settled at %.3f dpt (%s m), outside %s - keeping %.3f",
+                        position, metres, LENS_RANGE_M, vorher)
+            controls["af_mode"] = 0
+            controls["lens_position"] = round(vorher, 3)
+            self.apply_controls(controls)
+            self.config.save()
+            return {
+                "ok": False,
+                "lens_position": round(vorher, 3),
+                "distance_m": lens_position_to_metres(vorher),
+                "measured_distance_m": metres,
+                "note": ("Der Fokus hat sich auf "
+                         f"{metres} m eingestellt, das liegt außerhalb von "
+                         f"{nah} bis {weit} m. Der bisherige Wert bleibt. "
+                         "Beim Einmessen sollte jemand dort stehen, wo später "
+                         "die Gäste stehen."),
+            }
         controls["af_mode"] = 0
         controls["lens_position"] = round(position, 3)
         self.apply_controls(controls)
@@ -482,9 +597,8 @@ class PiCamera(CameraBase):
                 "colour_temperature_k": int(temperature) if temperature else None,
                 "settled": False,
                 "samples": samples,
-                "note": ("Der Weißabgleich kam nicht zur Ruhe. Bei sehr wenig Licht "
-                         "braucht die Kamera länger - mehr Licht machen und noch "
-                         "einmal einmessen. Die bisherigen Werte bleiben erhalten."),
+                "note": ("Der Weißabgleich kam nicht zur Ruhe. Die bisherigen Werte "
+                         "bleiben erhalten."),
             }
 
         controls["colour_gain_red"] = round(gains[0], 3)
@@ -603,13 +717,11 @@ class PiCamera(CameraBase):
                 "lux": round(lux, 1) if lux else None,
                 "settled": False,
                 "samples": samples,
-                "note": ("Die Belichtung kam nicht zur Ruhe. Das passiert bei sehr "
-                         "wenig Licht oder wenn sich im Bild etwas bewegt. Die "
-                         "bisherigen Werte bleiben erhalten."),
+                "note": ("Die Belichtung kam nicht zur Ruhe, meist weil sich im Bild "
+                         "etwas bewegt hat. Die bisherigen Werte bleiben erhalten."),
             }
 
-        belichtung, verstaerkung = self._apply_bias(current[0], current[1],
-                                                    float(controls.get("exposure_bias_ev", 0.0) or 0.0))
+        belichtung, verstaerkung = self._apply_bias(current[0], current[1], _bias(controls))
         controls["exposure_time_us"] = int(round(belichtung))
         controls["analogue_gain"] = round(verstaerkung, 2)
         if lux:
@@ -624,35 +736,25 @@ class PiCamera(CameraBase):
             "exposure_time_us": int(round(belichtung)),
             "analogue_gain": round(verstaerkung, 2),
             "metered_exposure_time_us": int(round(current[0])),
-            "exposure_bias_ev": round(float(controls.get("exposure_bias_ev", 0.0) or 0.0), 2),
+            "exposure_bias_ev": round(_bias(controls), 2),
             "lux": round(float(lux), 1) if lux else None,
             "settled": settled,
             "samples": samples,
         }
 
     def _apply_bias(self, exposure: float, gain: float, bias: float) -> tuple[float, float]:
-        """Shift the measured exposure by the host's taste, in stops.
+        """Shift the measured exposure by the host's taste, then split it up.
 
         What the automatic exposure calls correct is an average, and an
         average is not a taste: measured against a bright wall it aims higher
         than most people want their guests to look. One step here is one
         stop, so minus one gives half the light.
-
-        Spent on the time first, because a shorter time is the quieter lever;
-        only what the mode's longest frame cannot take goes to the gain, and
-        that only when somebody asks for brighter.
         """
-        if not bias:
-            return exposure, gain
-        gewuenscht = exposure * (2.0 ** bias)
-        grenze = self._exposure_limit()
-        if grenze and gewuenscht > grenze:
-            gain = min(gain * gewuenscht / grenze, 16.0)
-            gewuenscht = grenze
-        gewuenscht = max(1.0, gewuenscht)
-        log.info("Exposure bias %+.2f EV: %.0f us -> %.0f us, gain %.2f",
-                 bias, exposure, gewuenscht, gain)
-        return gewuenscht, gain
+        licht = max(1.0, exposure * max(0.01, gain) * (2.0 ** bias))
+        zeit, neue_gain = split_light(licht, self._exposure_limit())
+        log.info("Exposure bias %+.2f EV: %.0f us / gain %.2f -> %.0f us / gain %.2f",
+                 bias, exposure, gain, zeit, neue_gain)
+        return zeit, neue_gain
 
     def _exposure_limit(self) -> float | None:
         """The longest exposure the current mode allows, in microseconds."""
@@ -838,7 +940,7 @@ class MockCamera(CameraBase):
             f"AWB {'auto' if settings.get('awb_enable') else f'fix R{r_gain} B{b_gain}'}",
             f"Fokus {'manuell' if int(settings.get('af_mode', 0)) == 0 else 'auto'} "
             f"LensPosition {settings.get('lens_position')} "
-            f"(~{lens_position_to_metres(float(settings.get('lens_position', 0.5)))} m)",
+            f"(~{lens_position_to_metres(float(settings.get('lens_position', LENS_DEFAULT)))} m)",
             datetime.now().strftime("%H:%M:%S.%f")[:-3],
         ]
         for index, text in enumerate(lines):
@@ -855,7 +957,8 @@ class MockCamera(CameraBase):
 
     def autofocus(self) -> dict[str, Any]:
         # Pretend the motor settled on the configured booth distance.
-        position = float(self.config.section("camera").get("controls", {}).get("lens_position", 0.5))
+        position = float(self.config.section("camera").get("controls", {})
+                         .get("lens_position", LENS_DEFAULT))
         time.sleep(0.6)
         return {
             "success": True,

@@ -59,14 +59,17 @@ def _distance(section, key, label, help_="", **kw):
             "type": "distance", "min": 0.3, "max": 5.0, "step": 0.1, **kw}
 
 
-def _choice(section, key, label, options, help_=""):
+def _choice(section, key, label, options, help_="", nested=""):
     """A choice among fixed options.
 
     Not a text field: anyone typing here will mistype, and the keyboard covers
     exactly the explanation they need while they do it.
     """
-    return {"section": section, "key": key, "label": label, "help": help_,
-            "type": "choice", "options": list(options)}
+    field = {"section": section, "key": key, "label": label, "help": help_,
+             "type": "choice", "options": list(options)}
+    if nested:
+        field["nested"] = nested
+    return field
 
 
 def _text(section, key, label, help_=""):
@@ -101,7 +104,7 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
                 "Wie hell die Box beim Einmessen zielt. Minus macht die Fotos "
                 "dunkler, plus heller; eine Stufe ist doppelt oder halb so viel "
                 "Licht. Danach neu einmessen.", min=-2, max=1, step=0.25,
-                default=0.0, nested="controls"),
+                default=-0.25, nested="controls"),
         _slider("camera", "exposure_time_us", "Belichtungszeit",
                 "Länger heißt heller, aber auch verwackelter", min=1000, max=120000,
                 step=500, unit="µs", log=True, nested="controls"),
@@ -114,6 +117,15 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
                 step=0.05, nested="controls"),
         _distance("camera", "lens_position", "Fokus",
                   "Entfernung, in der scharf gestellt wird", nested="controls"),
+        _choice("camera", "noise_reduction", "Körnung glätten", [
+            ("fast", "Wenig, Details bleiben"),
+            ("high", "Stark, Haut wird weich"),
+            ("minimal", "Fast gar nicht"),
+            ("off", "Aus"),
+        ], "Bei wenig Licht arbeitet die Box mit hoher Verstärkung, und starkes "
+           "Glätten nimmt dann die Hautstruktur und die Haare mit dem Korn weg. "
+           "Wenig ist für eine Fotobox richtig: etwas Korn sieht man auf einem "
+           "Abzug kaum, matschige Gesichter schon.", nested="controls"),
     ],
     "Ablauf": [
         _num("booth", "countdown_s", "Countdown je Bild", "Sekunden", min=1, max=15),
@@ -310,7 +322,7 @@ def read_settings(config) -> dict[str, Any]:
             raw = maskieren(str(raw or ""))
         values[path] = raw
     from .layouts import build_layouts  # noqa: PLC0415
-    from .overlays import BACKGROUNDS, FONTS  # noqa: PLC0415
+    from .overlays import BACKGROUNDS, FONTS, GROUPS  # noqa: PLC0415
     booth_cfg = config.section("booth")
     return {
         "schema": SCHEMA,
@@ -327,8 +339,12 @@ def read_settings(config) -> dict[str, Any]:
         "active_layout": (booth_cfg.get("enabled_layouts") or [None])[0],
         "backgrounds": [{"id": k, "name": v["name"],
                          "base": "#%02X%02X%02X" % v["base"],
+                         "group": v.get("group", "Schlicht"),
+                         # Artwork needs a rendered thumbnail; a flat colour
+                         # does not, the swatch simply shows the colour.
                          "art": bool(v.get("art"))}
                         for k, v in BACKGROUNDS.items()],
+        "background_groups": list(GROUPS),
         "active_background": booth_cfg.get("background_style", "creme"),
         "eventpics": _eventpics_info(config),
         "fonts": [{"id": k, "name": v["name"]} for k, v in FONTS.items()],

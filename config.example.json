@@ -14,7 +14,7 @@
     "jpeg_quality": 90,
     "controls": {
       "ae_enable": false,
-      "exposure_bias_ev": 0.0,
+      "exposure_bias_ev": -0.25,
       "exposure_time_us": 8000,
       "analogue_gain": 2.0,
       "awb_enable": false,
@@ -25,7 +25,8 @@
       "saturation": 1.0,
       "sharpness": 1.0,
       "af_mode": 0,
-      "lens_position": 0.5
+      "lens_position": 0.556,
+      "noise_reduction": "fast"
     },
     "sensor": "IMX708 (Camera Module 3 Standard, 76 Grad)",
     "full_fps": 12,
