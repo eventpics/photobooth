@@ -45,12 +45,12 @@ INTERVAL_MS = 350
 #: enough to read "taken", short enough that nobody reaches for the button.
 CLOSE_MS = 1400
 
-STYLE = """
-QLabel { color: #F2F4F7; background: transparent; font-family: "DejaVu Sans"; }
+STYLE = "* { font-family: " + theme.CSS_FAMILY + """; }
+QLabel { color: #F2F4F7; background: transparent; }
 QLabel#title { font-size: 40px; font-weight: 600; }
 QLabel#hint { font-size: 24px; color: #C9CDD4; }
-QLabel#status { font-size: 24px; font-weight: 500; }
-QPushButton { font-family: "DejaVu Sans"; font-size: 22px; border-radius: 10px;
+QLabel#status { font-size: 24px; }
+QPushButton { font-size: 22px; border-radius: 10px;
               padding: 16px 32px; background: #23262B; color: #E6E8EC;
               border: 1px solid #3A3F47; }
 QPushButton:pressed { background: #30343A; }

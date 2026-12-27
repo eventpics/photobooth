@@ -441,9 +441,6 @@ class CountdownText(QWidget):
     EDGE = 0.124
     MIDDLE = 0.078
     INNER = 0.034
-    #: The face for the big digit. Not the house face: its ends curl, and
-    #: at this size the curls read as loops rather than as numbers.
-    DIGITS = ["DejaVu Sans", "Liberation Sans", "FreeSans", "Verdana", "Arial"]
     #: The big digit is hollow: it lands in the middle of the picture, which
     #: is where the faces are, and the whole point is to see them through
     #: it. The short line before the countdown is small type and stays
@@ -454,7 +451,7 @@ class CountdownText(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.text = ""
-        self.big = theme.font(660, bold=True, spacing=-34, families=self.DIGITS)
+        self.big = theme.font(660, bold=True, spacing=-34)
         self.medium = theme.font(54, bold=True)
         self.use_medium = False
 
@@ -474,6 +471,10 @@ class CountdownText(QWidget):
         groesse = font.pixelSize() or 54
         weg = QPainterPath()
         weg.addText(0, 0, font, self.text)
+        # Inter builds some letters from parts that overlap, the 4 for one.
+        # Under the default rule an overlap counts as outside the letter, and
+        # the seams of the 4 were drawn right across its inside.
+        weg.setFillRule(Qt.FillRule.WindingFill)
         kasten = weg.boundingRect()
         mitte = QRectF(self.rect()).center()
         weg.translate(mitte.x() - kasten.center().x(), mitte.y() - kasten.center().y())

@@ -551,7 +551,7 @@ class SettingsScreen(QWidget):
         if len(passend) > 1:
             for lay in passend:
                 b = button(str(lay.get("name", "")), "quiet")
-                b.setFixedHeight(44)
+                b.setFixedHeight(48)
                 set_on(b, lay["id"] == self.shown_layout)
                 b.clicked.connect(lambda _=False, lid=lay["id"]: self._pick_arrangement(lid))
                 self.arr_row.addWidget(b, 1)
@@ -594,6 +594,7 @@ class SettingsScreen(QWidget):
             spalte.addWidget(label(name.upper(), "h3"))
             spalte.addWidget(grid(kacheln, 4, 10, 10))
         spalte.addStretch(1)
+        inhalt.setObjectName("scrollContent")    # the page colour, not Qt's grey
         self.catalogue.setWidget(inhalt)
         self.catalogue.verticalScrollBar().setValue(0)
         self._load_swatches()
@@ -619,6 +620,7 @@ class SettingsScreen(QWidget):
             spalte.addWidget(label("MOTIVE, DAS BILD LIEGT IM BILD", "h3"))
             spalte.addWidget(grid(self.scene_tiles, 4, 10, 10))
         spalte.addStretch(1)
+        inhalt.setObjectName("scrollContent")    # the page colour, not Qt's grey
         self.catalogue.setWidget(inhalt)
         self.catalogue.verticalScrollBar().setValue(0)
         self._sync_tiles()
@@ -708,8 +710,11 @@ class SettingsScreen(QWidget):
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(16)
         schema = self.data["schema"]
+        # Two beside each other, not four. This tab is half a screen wide,
+        # and a quarter of that cut off the longer titles.
         box.addWidget(self._group_card("Bilder und Druck",
-                                       schema.get("Bilder und Druck", []), title=False))
+                                       schema.get("Bilder und Druck", []), title=False,
+                                       columns=2))
         box.addWidget(self._printer_card())
         box.addStretch(1)
         return wrap
@@ -806,7 +811,7 @@ class SettingsScreen(QWidget):
             frei = {str(e.get("scene", "")) for e in self.entries}
             offen = layout_id in frei
             self.sheet_state.setText(
-                f"Freigegeben, {len(self.entries)} Vorlagen zur Wahl" if offen
+                "Freigegeben" if offen
                 else "Für die Gäste nicht freigegeben")
             self.sheet_release.setVisible(not offen)
             self._show_order()
@@ -826,7 +831,7 @@ class SettingsScreen(QWidget):
         frei = {(str(e.get("design", "")), str(e.get("layout", ""))) for e in self.entries}
         offen = self.shown_key in frei
         self.sheet_state.setText(
-            f"Freigegeben, {len(self.entries)} Vorlagen zur Wahl" if offen
+            "Freigegeben" if offen
             else "Für die Gäste nicht freigegeben")
         self.sheet_release.setVisible(not offen)
         self._show_order()
@@ -1551,13 +1556,13 @@ class SettingsScreen(QWidget):
         except RuntimeError:
             # The page was left while the thread was still working.
             return
-        self.printer_state.setStyleSheet("" if antwort.get("ok") else "color:#FCA5A5;")
+        self.printer_state.setStyleSheet("" if antwort.get("ok") else f"color: {theme.ERR_INK.name()};")
 
-    def _group_card(self, name: str, fields: list[dict[str, Any]], title: bool = True) -> QWidget:
+    def _group_card(self, name: str, fields: list[dict[str, Any]], title: bool = True,
+                    columns: int = 4) -> QWidget:
         card = Card(name if title else "")
         widgets = [self._field(spec) for spec in fields]
-        columns = max(1, min(len(widgets), 4))
-        card.box.addWidget(grid(widgets, columns))
+        card.box.addWidget(grid(widgets, max(1, min(len(widgets), columns))))
         return card
 
     def _fill_light(self) -> None:

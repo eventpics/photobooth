@@ -454,11 +454,11 @@ class StatusCard(Card):
             p.setBrush(LEVEL_COLOUR[lvl])
             p.drawEllipse(QRectF(box.left() + 13, box.top() + 11 + 23 + 5, 9, 9))
             p.setPen(VALUE_COLOUR.get(lvl, theme.BONE))
-            p.setFont(theme.font(14, mono=True, bold=True))
+            p.setFont(theme.font(14, bold=True))
             p.drawText(QRectF(box.left() + 29, box.top() + 11 + 23, karten_w - 40, 19),
                        Qt.AlignmentFlag.AlignVCenter, value)
             p.setPen(theme.FAINT)
-            p.setFont(theme.font(11.5, mono=True))
+            p.setFont(theme.font(11.5))
             # A tile has one line. Anything with line breaks in it - the list
             # of print jobs - is strung together here and shown in full only
             # in the notice behind the tile.
@@ -486,10 +486,10 @@ class StatusCard(Card):
                               Qt.PenCapStyle.RoundCap))
                 p.drawArc(r, 90 * 16, -round(a * 360 * 16))
             p.setPen(theme.BONE)
-            p.setFont(theme.font(19 * size / 120, mono=True, bold=True))
+            p.setFont(theme.font(19 * size / 120, bold=True))
             p.drawText(ring, Qt.AlignmentFlag.AlignCenter, centre)
             p.setPen(theme.FAINT)
-            p.setFont(theme.font(11.5, mono=True))
+            p.setFont(theme.font(11.5))
             p.drawText(QRectF(box.left() + 6, ring.bottom() + 2, col_w - 12, 16),
                        Qt.AlignmentFlag.AlignCenter, self._elide(small, col_w - 12))
         y += 168
@@ -503,7 +503,7 @@ class StatusCard(Card):
             p.setFont(theme.font(13))
             p.drawText(QRectF(box.left() + 13, box.top() + 9, 250, 20),
                        Qt.AlignmentFlag.AlignVCenter, title)
-            p.setFont(theme.font(13.5, mono=True, bold=True))
+            p.setFont(theme.font(13.5, bold=True))
             p.drawText(QRectF(box.left() + 13, box.top() + 9, inner - 26, 20),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, text)
             track = QRectF(box.left() + 13, box.top() + 36, inner - 26, 9)
@@ -537,7 +537,7 @@ class StatusCard(Card):
 
     @staticmethod
     def _elide(text: str, width: float) -> str:
-        fm = QFontMetricsF(theme.font(11.5, mono=True))
+        fm = QFontMetricsF(theme.font(11.5))
         return fm.elidedText(text, Qt.TextElideMode.ElideRight, width)
 
 
@@ -627,7 +627,7 @@ class LightCard(Card):
         self.hint.set_text(self.HINT)
         place(self.hint, 18, 50, inner, hint_h + 2)
         y = 50 + hint_h + 14
-        self.big = Label(self, theme.font(34, mono=True, weight=QFont.Weight.DemiBold), theme.BONE)
+        self.big = Label(self, theme.font(34, weight=QFont.Weight.DemiBold), theme.BONE)
         place(self.big, 18, y, inner, 46)
         y += 46 + 8
         self.slider = Slider(self)

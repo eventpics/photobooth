@@ -60,10 +60,10 @@ HIER = Path(__file__).resolve().parent.parent
 #: wordmark face, see WORDMARK in booth/ui/theme.py, from the file the booth
 #: carries. The line under it takes the house face, like the start screen
 #: that follows. DejaVu is only what is left if one of them is missing.
-WORDMARK = (HIER / "booth" / "assets" / "fonts" / "Inter_18pt-Bold.ttf",
+FONTS = HIER / "booth" / "assets" / "fonts"
+WORDMARK = (FONTS / "Inter_18pt-Bold.ttf",
             Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"))
-NOTE_FACE = (Path("/usr/share/fonts/truetype/nunito-sans/"
-                  "NunitoSans-VariableFont_YTLC,opsz,wdth,wght.ttf"),
+NOTE_FACE = (FONTS / "Inter_18pt-Regular.ttf",
              Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
 ICON = HIER / "booth" / "assets" / "icon.png"
 
@@ -117,16 +117,16 @@ def name(rolle: str, geo: tuple[int, int, int, int]) -> Path:
 
 
 def stempel() -> int:
-    """Changes whenever the picture would: this script, the mark, the face.
+    """Changes whenever the picture would: this script, the mark, the faces.
 
     The cache file is named after the screen alone, because boot-splash.sh
     has to find it with shell arithmetic. A new logo would therefore keep
-    being served from a picture rendered before it existed. Three stat
+    being served from a picture rendered before it existed. A few stat
     calls, written into the measurements file, settle it. The shell never
     reads that file, so there is nothing on the fast path to keep in step.
     """
     jung = 0
-    for datei in (Path(__file__).resolve(), ICON, WORDMARK[0]):
+    for datei in (Path(__file__).resolve(), ICON, WORDMARK[0], NOTE_FACE[0]):
         try:
             jung = max(jung, int(datei.stat().st_mtime))
         except OSError:
@@ -153,15 +153,8 @@ def rendern(geo: tuple[int, int, int, int], note: str,
 
     def schrift(groesse: int, faces: tuple[Path, ...]):
         for pfad in faces:
-            if not pfad.exists():
-                continue
-            face = ImageFont.truetype(str(pfad), groesse)
-            if "VariableFont" in pfad.name:
-                # Opens at its lightest weight. Weight is the first axis,
-                # and regular is four hundred.
-                achsen = [a["default"] for a in face.get_variation_axes()]
-                face.set_variation_by_axes([400, *achsen[1:]])
-            return face
+            if pfad.exists():
+                return ImageFont.truetype(str(pfad), groesse)
         return ImageFont.load_default()
 
     def mittig(text, font, band_oben: float, band_hoch: float, farbe) -> None:

@@ -28,17 +28,17 @@ COUNTDOWN_S = 3
 #: never settles.
 CALIBRATE_LIMIT_S = 75
 
-STYLE = """
-QLabel { color: #F2F4F7; background: transparent; font-family: "DejaVu Sans"; }
+STYLE = "* { font-family: " + theme.CSS_FAMILY + """; }
+QLabel { color: #F2F4F7; background: transparent; }
 QLabel#title { font-size: 44px; font-weight: 600; }
 QLabel#hint { font-size: 26px; color: #C9CDD4; }
 QLabel#count { font-size: 300px; font-weight: 700; }
-QLabel#busy { font-size: 44px; font-weight: 500; }
+QLabel#busy { font-size: 44px; }
 QLabel#clock { font-size: 22px; color: #8A9099; }
 QLabel#verdict { font-size: 38px; font-weight: 600; }
 QLabel#detail { font-size: 21px; color: #C9CDD4; }
-QLabel#values { font-family: "DejaVu Sans Mono"; font-size: 17px; color: #8A9099; }
-QPushButton { font-family: "DejaVu Sans"; font-size: 22px; border-radius: 10px; padding: 18px 34px; }
+QLabel#values { font-size: 17px; color: #8A9099; }
+QPushButton { font-size: 22px; border-radius: 10px; padding: 18px 34px; }
 QPushButton#go { background: #FFFFFF; color: #111827; border: 0; font-weight: 600; }
 QPushButton#go:pressed { background: #D1D5DB; }
 QPushButton#quiet { background: #23262B; color: #E6E8EC; border: 1px solid #3A3F47; }

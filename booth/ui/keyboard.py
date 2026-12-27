@@ -225,7 +225,7 @@ class KeyboardOverlay(QWidget):
         p.setBrush(CARD)
         p.drawRoundedRect(field, 12, 12)
         shown = self.text
-        font = theme.font(46, mono=self.secret or self.numeric)
+        font = theme.font(46)
         p.setFont(font)
         fm = QFontMetricsF(font)
         inner = field.adjusted(28, 0, -28, 0)
@@ -254,5 +254,16 @@ class KeyboardOverlay(QWidget):
                 p.setFont(theme.font(44))
             else:
                 p.setFont(theme.font(26, weight=QFont.Weight.DemiBold))
-            p.drawText(key.rect, Qt.AlignmentFlag.AlignCenter, key.label)
+            if key.label == "⇩":
+                # Inter has this arrow pointing up but not down, and the one
+                # from another face looks like a different key. So it is the
+                # same arrow, turned round.
+                w, h = key.rect.width(), key.rect.height()
+                p.save()
+                p.translate(key.rect.center())
+                p.rotate(180)
+                p.drawText(QRectF(-w / 2, -h / 2, w, h), Qt.AlignmentFlag.AlignCenter, "⇧")
+                p.restore()
+            else:
+                p.drawText(key.rect, Qt.AlignmentFlag.AlignCenter, key.label)
         p.end()

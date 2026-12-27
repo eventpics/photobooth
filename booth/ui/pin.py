@@ -152,7 +152,7 @@ class PinScreen(QWidget):
             p.setBrush(theme.PRESSED if pressed else CARD)
             p.drawRoundedRect(rect, 14, 14)
             p.setPen(FG)
-            p.setFont(theme.font(40 if key != "⌫" else 38, mono=key != "⌫"))
+            p.setFont(theme.font(40 if key != "⌫" else 38))
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, key)
 
         if self.error:

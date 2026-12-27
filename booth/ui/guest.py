@@ -670,7 +670,7 @@ class GuestScreen(QWidget):
                            on_click=self._on_settings)
         self.light_down = Button(self, text="−", font=theme.font(24), shadow=bar_shadow,
                                  on_click=lambda: self._light_step(-1))
-        self.light_value = Button(self, text="", font=theme.font(16, mono=True), fg=theme.DIM,
+        self.light_value = Button(self, text="", font=theme.font(16), fg=theme.DIM,
                                   shadow=bar_shadow, on_click=self._on_light_value)
         self.light_up = Button(self, text="+", font=theme.font(24), shadow=bar_shadow,
                                on_click=lambda: self._light_step(1))
@@ -1851,7 +1851,7 @@ class GuestScreen(QWidget):
         knowing whether the press registered at all.
         """
         if self._act("abort").get("scope") == "shot":
-            self._toast("Aufnahme abgebrochen. Noch einmal auslösen, oder ✕ zum Beenden")
+            self._toast("Aufnahme abgebrochen. Noch einmal auslösen, oder × zum Beenden")
 
     def _on_start(self) -> None:
         if self.state == "await":

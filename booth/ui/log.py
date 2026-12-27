@@ -16,6 +16,10 @@ from . import theme
 from .controls import Card, button
 
 
+#: Room for the time in front of a message.
+STAMP_W = 84
+
+
 def level_colour(level: str):
     """The lettering of one line, by how bad it is."""
     return {"error": theme.ERR_INK, "warn": theme.WARN_INK,
@@ -76,10 +80,14 @@ class LogPage(Card):
             row = QLabel()
             stamp = time.strftime("%H:%M:%S", time.localtime(item["at"]))
             colour = level_colour(item.get("level", "")).name()
-            row.setText(f'<span style="color:{theme.FAINT.name()}; '
-                        f'font-family:DejaVu Sans Mono">{stamp}</span>'
-                        f'&nbsp;&nbsp;<span style="color:{colour}">'
-                        f'{_escape(item["text"])}</span>')
+            # The time in a column of its own: the digits of the house face
+            # differ in width, and the messages would start at a different
+            # place on every line. A long one now wraps beside the time and
+            # not underneath it.
+            row.setText(f'<table cellspacing="0" cellpadding="0"><tr>'
+                        f'<td width="{STAMP_W}" style="color:{theme.FAINT.name()}">'
+                        f'{stamp}</td><td style="color:{colour}">'
+                        f'{_escape(item["text"])}</td></tr></table>')
             row.setWordWrap(True)
             row.setStyleSheet("font-size: 16px; padding: 9px 4px; "
                               f"border-bottom: 1px solid {theme.LINE.name()};")

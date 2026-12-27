@@ -197,24 +197,27 @@ def apply(config=None) -> dict[str, str]:
     setze(ERR_INK, readable(ERR, hintergrund))
     return gewaehlt
 
-#: Nunito Sans, with DejaVu behind it for a card where the package is
-#: missing. Two reasons over DejaVu, which this used to be. It carries the
-#: whole range of weights, Light through Black, where DejaVu has regular,
-#: bold and light and nothing in between, so a screen could only be loud or
-#: quiet and never something in the middle. And it sets about an eighth
-#: narrower, which on a fixed button is the difference between the whole
-#: question fitting and "Behalten oder lösche" with the rest cut off.
+#: The house face, on every screen and for every kind of text: Inter, in
+#: three weights. Regular for text, SemiBold and Bold for what stands out.
+#: It used to be Nunito Sans for the guests, DejaVu Sans in the settings and
+#: a typewriter face for every figure, three voices on one small screen.
 #:
-#: It is a humanist face with open, rounded letters. DejaVu Sans looks like
-#: what it is, the default of a Linux system, and this is a booth at a party.
-_SANS = ["Nunito Sans", "DejaVu Sans", "Verdana", "Helvetica Neue", "Arial"]
+#: Google ships the optical sizes of Inter as separate families, so the size
+#: is part of the name. There is no plain "Inter" here: asking for it gets
+#: DejaVu. The faces behind it fill in the few signs Inter does not have.
+#:
+#: Inter sets a little wider than Nunito did. Whoever changes the face or a
+#: text in a box of fixed size runs tests/test_text_fits.py afterwards.
+_SANS = ["Inter 18pt", "Nunito Sans", "DejaVu Sans", "Verdana",
+         "Helvetica Neue", "Arial"]
+
+#: The same list for a stylesheet.
+CSS_FAMILY = ", ".join(f'"{name}"' for name in _SANS)
 
 #: The wordmark. "EventPics" and "EventPics Fotobox" are set in Inter Bold
 #: (700) wherever they appear. That is the standard of the whole project,
-#: and its brand rule names the file: the 18pt cut, not the tighter 24pt or
-#: 28pt ones. Google ships the cuts as separate families, so the size is
-#: part of the name. There is no plain "Inter" here: asking for it gets
-#: DejaVu.
+#: and its brand rule names the file: the 18pt cut. Spelled out here rather
+#: than left to the house face, which may change again. This may not.
 WORDMARK = ["Inter 18pt", "Nunito Sans", "DejaVu Sans"]
 
 #: Where the bundled files lie. Inter is not installed on the box, and a
@@ -236,20 +239,16 @@ def load_fonts() -> list[str]:
         familien += QFontDatabase.applicationFontFamilies(kennung)
     log.info("Fonts loaded: %s", ", ".join(familien))
     return familien
-_MONO = ["DejaVu Sans Mono", "Menlo", "Courier New"]
 
 
-def font(px: float, bold: bool = False, mono: bool = False,
-         weight: QFont.Weight | None = None, spacing: float = 0.0,
-         families: list[str] | None = None) -> QFont:
+def font(px: float, bold: bool = False, weight: QFont.Weight | None = None,
+         spacing: float = 0.0, families: list[str] | None = None) -> QFont:
     """A font sized in stage pixels, not in points.
 
-    families overrides the house face. Two things use it: the wordmark,
-    see WORDMARK, and the countdown. The house face is rounded, and at six
-    hundred pixels those rounded ends read as curls rather than as a digit.
+    families overrides the house face. Only the wordmark uses it.
     """
     f = QFont()
-    f.setFamilies(families or (_MONO if mono else _SANS))
+    f.setFamilies(families or _SANS)
     f.setPixelSize(max(1, round(px)))
     if weight is not None:
         f.setWeight(weight)

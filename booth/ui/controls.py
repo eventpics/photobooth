@@ -47,16 +47,15 @@ def style() -> str:
     t = theme
     tint = t.mix(t.INK_2, t.AMBER, 0.12)   # the marked row in a list
     return f"""
-* {{ font-family: "DejaVu Sans", "Helvetica Neue", Arial; color: {FG.name()}; }}
+* {{ font-family: {t.CSS_FAMILY}; color: {FG.name()}; }}
 #settingsRoot, QScrollArea, #scrollContent {{ background: {t.INK.name()}; border: 0; }}
 QFrame#card {{ background: {CARD.name()}; border: 1px solid {LINE.name()}; border-radius: 14px; }}
 QLabel#h2 {{ font-size: 13px; font-weight: 600; color: {MUTED.name()}; letter-spacing: 1px; }}
 QLabel#h3 {{ font-size: 13px; font-weight: 600; color: {MUTED.name()}; letter-spacing: 1px; }}
-QLabel#label {{ font-size: 15px; font-weight: 500; }}
+QLabel#label {{ font-size: 15px; }}
 QLabel#help {{ font-size: 13px; color: {MUTED.name()}; }}
 QLabel#sub {{ font-size: 14px; color: {MUTED.name()}; }}
-QLabel#mono {{ font-family: "DejaVu Sans Mono", Menlo; font-size: 14px; font-weight: 600; }}
-QLabel#measured {{ font-family: "DejaVu Sans Mono", Menlo; font-size: 13px; color: {MUTED.name()}; }}
+QLabel#measured {{ font-size: 13px; color: {MUTED.name()}; }}
 QPushButton {{ font-size: 16px; border-radius: 9px; padding: 13px 22px; }}
 QPushButton#action {{ background: {ACCENT.name()}; color: {t.INK_2.name()}; border: 0;
                       font-weight: 600; }}
@@ -80,7 +79,7 @@ QPushButton#power {{ background: {t.ERR.name()}; color: {t.on(t.ERR).name()}; bo
 QPushButton#power:pressed {{ background: {t.mix(t.ERR, t.BONE, 0.22).name()}; }}
 QPushButton#back {{ background: {CARD.name()}; color: {FG.name()};
                     border: 1px solid {LINE_2.name()}; font-size: 18px;
-                    font-weight: 500; padding: 17px 26px 17px 20px; }}
+                    padding: 17px 26px 17px 20px; }}
 QPushButton#back:pressed {{ background: {t.PRESSED.name()}; }}
 QPushButton#header {{ background: transparent; color: {MUTED.name()};
                       border: 1px solid transparent; font-size: 17px;
@@ -378,7 +377,7 @@ class SliderControl(QWidget):
         p.drawRoundedRect(QRectF(track.left(), track.top(), x - track.left(), 8), 4, 4)
         p.drawEllipse(QRectF(x - 15, self.height() / 2 - 15, 30, 30))
         p.setPen(FG)
-        p.setFont(theme.font(15, mono=True, weight=QFont.Weight.DemiBold))
+        p.setFont(theme.font(15, weight=QFont.Weight.DemiBold))
         p.drawText(QRectF(self.width() - 140, 0, 140, self.height()),
                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), self.text())
         p.end()
@@ -441,10 +440,10 @@ class ChoiceControl(QPushButton):
         self.title = title
         self.options = options
         self.current = current
-        # Two pixels more than the letters need. DejaVu puts umlauts and the
-        # tail of a g right at the edge of the line box, and the box was
-        # exactly as tall as that: the top and bottom row of pixels of every
-        # event name were shaved off.
+        # Two pixels more than the letters need. Umlauts and the tail of a g
+        # reach right to the edge of the line box, and the box was exactly as
+        # tall as that: the top and bottom row of pixels of every event name
+        # were shaved off.
         self.setMinimumHeight(52)
         self.clicked.connect(lambda: self.chooser.ask(self.title, self.options, self.current,
                                                       self._chosen))
@@ -456,7 +455,7 @@ class ChoiceControl(QPushButton):
 
     def _show(self) -> None:
         names = dict(self.options)
-        self.setText(amp(names.get(self.current) or "bitte wählen") + "   ▾")
+        self.setText(amp(names.get(self.current) or "bitte wählen") + "   ⌄")
 
     def _chosen(self, value: str) -> None:
         if value != self.current:
