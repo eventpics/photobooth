@@ -290,44 +290,74 @@ class Backend:
             if what == "clear":
                 weg = printer_mod.cancel_all(name)
                 self.events.add(f"Warteschlange geleert: {weg} Auftr\u00e4ge", "warn" if weg else "")
-                return {"ok": True, "text": self._printer_text(f"{weg} Auftr\u00e4ge verworfen.")}
+                return {"ok": True, "text": self._printer_text(f"{weg} Auftr\u00e4ge verworfen.", name)}
             if what == "wake":
                 printer_mod.wake(name)
                 self.events.add("Drucker aufgeweckt: Warteschlange leer, USB neu, "
                                 "Druckdienst neu gestartet", "good")
-                return {"ok": True, "text": self._printer_text("Drucker wurde aufgeweckt.")}
-            return {"ok": True, "text": self._printer_text("")}
+                return {"ok": True, "text": self._printer_text("Drucker wurde aufgeweckt.", name)}
+            return {"ok": True, "text": self._printer_text("", name)}
         except Exception as fehler:  # noqa: BLE001 - belongs on the screen, not in a crash
             log.exception("Printer task %s failed", what)
             return {"ok": False, "text": str(fehler) or "Hat nicht geklappt"}
 
-    def _printer_text(self, vorne: str) -> str:
-        """One line about the printer: what it is doing and how much is waiting."""
-        teile = [vorne] if vorne else []
+    def _printer_text(self, vorne: str, name: str = "") -> str:
+        """What the printer is, what it has left, and what it is complaining about.
+
+        One line per thing, because this is the page a host opens at eleven
+        at night when the queue is not moving. The sheets left come from the
+        printer itself: a dye-sub roll is loaded with a fixed number and it
+        counts down, which CUPS keeps in the marker attributes.
+
+        `name` is the queue the booth prints on. Without it presence() falls
+        back to the CUPS default, which after a change of printer is the
+        wrong one - this card reported an idle Selphy while the box was
+        printing to the DNP.
+        """
+        zeilen = [vorne] if vorne else []
         try:
-            zustand = printer_mod.presence()
+            zustand = printer_mod.presence(name)
         except Exception as fehler:  # noqa: BLE001
-            return " ".join(teile + [f"Drucker nicht erreichbar: {fehler}"]).strip()
+            return "\n".join(zeilen + [f"Drucker nicht erreichbar: {fehler}"]).strip()
         if not zustand.get("queue"):
-            teile.append("Kein Drucker eingerichtet.")
-            return " ".join(teile).strip()
-        teile.append(f"Drucker „{zustand['queue']}“")
-        if zustand.get("message"):
-            teile.append(f"meldet: {zustand['message']}.")
-        elif zustand.get("stopped"):
-            teile.append("ist angehalten.")
+            zeilen.append("Kein Drucker eingerichtet.")
+            return "\n".join(zeilen).strip()
+
+        if zustand.get("stopped"):
+            lage = "ist angehalten"
+        elif zustand.get("attached") is False:
+            lage = "ist nicht angesteckt"
+        elif zustand.get("busy"):
+            lage = "druckt gerade"
         else:
-            teile.append("ist angesteckt." if zustand.get("attached")
-                         else "ist nicht angesteckt.")
+            lage = "ist bereit"
+        zeilen.append(f"Drucker „{zustand['queue']}“ {lage}.")
+
+        medien = zustand.get("media") or {}
+        if medien.get("sheets") is not None:
+            rest = f"noch {medien['sheets']} Blatt"
+            if medien.get("percent") is not None:
+                rest += f" ({medien['percent']} %)"
+            zeilen.append(f"Medium: {medien.get('media') or 'unbekannt'}, {rest}.")
+        elif medien.get("note"):
+            zeilen.append(f"Medium: {medien['note']}")
+
+        meldung = zustand.get("message") or ""
+        grund = zustand.get("reason") or ""
+        if meldung:
+            zeilen.append(f"Meldung: {meldung}")
+        if grund and grund not in ("none", meldung):
+            zeilen.append(f"Hinweis: {grund}")
+
         try:
             wartet = len(printer_mod.queue())
         except Exception:  # noqa: BLE001
             wartet = -1
         if wartet > 0:
-            teile.append(f"{wartet} Auftr\u00e4ge warten.")
+            zeilen.append(f"{wartet} Auftr\u00e4ge warten.")
         elif wartet == 0:
-            teile.append("Keine Auftr\u00e4ge in der Warteschlange.")
-        return " ".join(teile).strip()
+            zeilen.append("Warteschlange ist leer.")
+        return "\n".join(zeilen).strip()
 
     def upload_state(self, name: str) -> dict[str, Any]:
         """Where this picture stands on its way into the gallery.
