@@ -52,6 +52,13 @@ class BoothSettings:
     caption_font: str = "serif"
     caption_colour: str = ""
     caption_size_mm: float = 4.5
+    #: What the guests may pick, one finished entry each: a background with
+    #: an arrangement, or a scene that brings its own. Empty on a box that
+    #: has not been touched since the update, and then derived from
+    #: enabled_layouts and background_style above, which it replaces. The
+    #: three caption settings stay as the default an entry inherits when it
+    #: says nothing about its own font, colour or size.
+    guest_choices: list[dict] = field(default_factory=list)
     #: Printing straight from the guest screen.
     printing_enabled: bool = True
     #: How many copies a guest may ask for at once. Four fit on one screen,
