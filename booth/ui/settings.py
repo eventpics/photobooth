@@ -647,9 +647,18 @@ class SettingsScreen(QWidget):
             kachel = ChoiceTile({"id": "", "name": szene["name"],
                                  "base": szene.get("colour", "#FFFFFF")},
                                 szene, scene=szene["id"])
-            pfad = thumbnail(szene["id"])
-            if pfad is not None and Path(pfad).exists():
-                kachel.set_pixmap(QPixmap(str(pfad)))
+            # Kept, like the design sheets. The catalogue is rebuilt on
+            # every tap of a picture count, and reading three 900x600 files
+            # off the card each time is slow enough to feel: the card
+            # manages about 245 small reads a second.
+            bild = self.swatch_cache.get(f"scene:{szene['id']}")
+            if bild is None:
+                pfad = thumbnail(szene["id"])
+                if pfad is not None and Path(pfad).exists():
+                    bild = QPixmap(str(pfad))
+                    self.swatch_cache[f"scene:{szene['id']}"] = bild
+            if bild is not None:
+                kachel.set_pixmap(bild)
             kachel.clicked.connect(lambda _=False, k=kachel: self._tap_tile(k))
             raus.append(kachel)
         return raus
