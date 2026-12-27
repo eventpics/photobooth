@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QImageReader, QPainter, QPainterPath, QPen,
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QPainter,
+                           QPainterPath, QPen,
                            QPixmap)
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
@@ -77,7 +78,12 @@ DONE_QUICK_S = 10.0
 #: The format tiles on the start screen. They sit over the top edge of the
 #: live image: between the bar and the picture there is no room, and what the
 #: camera shows up there is ceiling anyway.
-FORMAT_W, FORMAT_H, FORMAT_GAP, FORMAT_Y = 164, 124, 16, 22
+#: Wide enough that two designs can be told apart at a glance, and tall
+#: enough for a name under the sheet. The old 164 x 124 showed four
+#: sketches that all read as "a sheet with boxes on it".
+FORMAT_W, FORMAT_H, FORMAT_GAP, FORMAT_Y = 220, 170, 18, 20
+#: The strip under the sheet that carries the name.
+FORMAT_NAME_H = 30
 #: How much larger the chosen sheet is drawn. Size says "this one" from across
 #: the room, where a border colour does not.
 FORMAT_GROW = 16
@@ -243,6 +249,10 @@ class FormatTile(QAbstractButton):
         super().__init__(parent)
         self.layout_data: dict[str, Any] = {}
         self.layout_id = ""
+        #: What is written under the sheet. The design when the host released
+        #: several, otherwise the arrangement: four tiles all saying
+        #: "Tannenzweige" would tell a guest nothing.
+        self.tile_name = ""
         self.selected = False
         #: The chosen background, as the thumbnail the warm-up drew. Without
         #: it the tile showed a blank cream sheet, so a guest picking a format
@@ -252,9 +262,10 @@ class FormatTile(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.BlankCursor)
 
-    def set_layout(self, layout: dict[str, Any]) -> None:
+    def set_layout(self, layout: dict[str, Any], name: str = "") -> None:
         self.layout_data = layout
         self.layout_id = layout.get("id", "")
+        self.tile_name = name or layout.get("name", "")
         self.update()
 
     def set_sheet(self, bild: QPixmap | None, dunkel: bool) -> None:
@@ -275,19 +286,24 @@ class FormatTile(QAbstractButton):
         # The chosen sheet is marked three times over, because a thin dark
         # border was not read at a glance: it is larger, it is the only one at
         # full strength, and it carries the accent ring the rest do not.
-        if not self.selected:
-            p.setOpacity(0.62)
-        else:
+        if self.selected:
             rect = rect.adjusted(2, 2, -2, -2)
             p.setPen(QPen(theme.AMBER, 5))
             p.setBrush(theme.INK_2)
             p.drawRoundedRect(rect.adjusted(-3, -3, 3, 3), 16, 16)
         p.setPen(QPen(theme.AMBER if self.selected else theme.with_alpha(theme.BONE, 0.30),
                       5 if self.selected else 2))
-        p.setBrush(theme.INK_2 if self.selected else theme.with_alpha(theme.INK_2, 0.78))
+        # The card itself is opaque even when it is not the chosen one. The
+        # row of tiles reaches down over the dark preview, and a translucent
+        # card turned the name under the sheet into grey on near black.
+        p.setBrush(theme.INK_2)
         p.drawRoundedRect(rect, 14, 14)
+        # Only the contents are held back, not the card: that is enough,
+        # because the chosen tile is also larger and carries the ring.
+        if not self.selected:
+            p.setOpacity(0.62)
         # The sheet itself, in the proportions it is printed in.
-        innen = rect.adjusted(12, 12, -12, -12)
+        innen = rect.adjusted(11, 10, -11, -(FORMAT_NAME_H + 4))
         blatt = QRectF(innen.left(), innen.top(), innen.width(), innen.width() / 1.5)
         if blatt.height() > innen.height():
             blatt.setHeight(innen.height())
@@ -334,6 +350,18 @@ class FormatTile(QAbstractButton):
                 breit = feld.width() * anteil
                 p.drawRoundedRect(QRectF(feld.center().x() - breit / 2,
                                          feld.center().y() - 3 + i * 5, breit, 2), 1, 1)
+        if self.tile_name:
+            p.setOpacity(1.0)
+            schild = QRectF(rect.left(), blatt.bottom() + 3,
+                            rect.width(), rect.bottom() - blatt.bottom() - 5)
+            p.setPen(theme.BONE if self.selected else theme.DIM)
+            p.setFont(theme.font(21, bold=self.selected))
+            # Elided, because "Botanisch, zart" is longer than the tile and a
+            # name cut off mid-letter looks like a fault rather than a choice.
+            masse = QFontMetrics(p.font())
+            p.drawText(schild, int(Qt.AlignmentFlag.AlignCenter),
+                       masse.elidedText(self.tile_name, Qt.TextElideMode.ElideRight,
+                                        int(schild.width()) - 8))
         p.end()
 
 
@@ -660,6 +688,11 @@ class GuestScreen(QWidget):
         gone the moment only one format is enabled.
         """
         layouts = self.session.available_layouts()
+        # One design released: the tiles differ by arrangement, so that is what
+        # is written. Several: the design is what tells them apart.
+        viele = len({lay.get("design") for lay in layouts}) > 1
+        namen = {lay["id"]: (lay["design_name"] if viele else lay["name"])
+                 for lay in layouts}
         gewaehlt = self.session.chosen_layout
         if gewaehlt not in {lay["id"] for lay in layouts}:
             gewaehlt = layouts[0]["id"] if layouts else None
@@ -684,7 +717,7 @@ class GuestScreen(QWidget):
         for kachel, lay, w in zip(self.format_btns, layouts, breiten):
             aktiv = lay["id"] == gewaehlt
             h = FORMAT_H + (FORMAT_GROW if aktiv else 0)
-            kachel.set_layout(lay)
+            kachel.set_layout(lay, namen[lay["id"]])
             kachel.set_sheet(*self._sheet_thumb(lay.get("design") or ""))
             kachel.set_selected(aktiv)
             # All of them stand on the same line, so the chosen one grows
