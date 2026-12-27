@@ -130,6 +130,14 @@ ONLY_PICTURE = ("ready", "countdown", "capturing")
 ABBRECHBAR = ("ready", "await", "countdown", "capturing", "composing")
 
 
+#: The colour of a place on the sheet that a photograph will take, on a
+#: pale design and on a dark one. A neutral grey, because that is what an
+#: empty picture frame looks like; the ink colour of the text made the
+#: sketch look like a sheet with four holes punched out of it.
+PLACE_LIGHT = QColor("#938C81")
+PLACE_DARK = QColor("#CFC7BA")
+
+
 class SheetProgress(QWidget):
     """The sheet as it stands, between two shots of a series.
 
@@ -181,9 +189,7 @@ class SheetProgress(QWidget):
             p.setClipPath(weg)
             p.drawPixmap(blatt.toRect(), self.sheet)
             p.restore()
-        # Dark ink on a pale sheet, pale on a dark one, so an empty place is
-        # visible on a night-blue Christmas design as well as on cream.
-        grund = QColor("#F4EFE6") if self.sheet_dark else theme.BONE
+        platz = PLACE_DARK if self.sheet_dark else PLACE_LIGHT
         for i, f in enumerate(self.frames):
             kasten = QRectF(blatt.left() + f[0] * blatt.width(),
                             blatt.top() + f[1] * blatt.height(),
@@ -192,7 +198,7 @@ class SheetProgress(QWidget):
             if i < len(self.shots):
                 self._picture(p, kasten, radius, self.shots[i])
             else:
-                self._empty(p, kasten, radius, grund, i + 1)
+                self._empty(p, kasten, radius, platz, i + 1)
         p.end()
 
     @staticmethod
@@ -210,12 +216,17 @@ class SheetProgress(QWidget):
 
     @staticmethod
     def _empty(p: QPainter, kasten: QRectF, radius: float,
-               grund: QColor, nummer: int) -> None:
-        """A place still to be filled, with the number of the shot that fills it."""
-        p.setPen(QPen(theme.with_alpha(grund, 0.35), 3, Qt.PenStyle.DashLine))
-        p.setBrush(theme.with_alpha(grund, 0.13))
+               platz: QColor, nummer: int) -> None:
+        """A place still to be filled, with the number of the shot that fills it.
+
+        Opaque, like the photograph that is going to cover it. Letting the
+        design show through showed a sheet that will never be printed: in a
+        moment there is a face there, not a fir branch.
+        """
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(platz)
         p.drawRoundedRect(kasten, radius, radius)
-        p.setPen(theme.with_alpha(grund, 0.55))
+        p.setPen(QColor(255, 255, 255, 165))
         p.setFont(theme.font(kasten.height() * 0.52, bold=True))
         p.drawText(kasten, Qt.AlignmentFlag.AlignCenter, str(nummer))
 
@@ -297,15 +308,22 @@ class FormatTile(QAbstractButton):
         # the whole point of the sketch and must not disappear into a night
         # blue or near black design.
         grund = QColor("#F4EFE6") if self.sheet_dark else theme.BONE
-        # Opaque, because a photograph is opaque. Letting the design show
-        # through made the tile promise a sheet where the motif runs behind
-        # the pictures, and it does not: there will be a face there.
         farbe = theme.with_alpha(grund, 0.5 if self.selected else 0.38)
+        # Opaque, and at full strength even on a tile that is not chosen.
+        # A photograph is opaque: letting the motif show through promised a
+        # sheet where it runs on behind the pictures, and it does not, there
+        # will be a face there. The dimming of an unchosen tile has to stop
+        # at these four boxes, because dimming is done against what is
+        # already painted, which here is the motif itself.
+        p.save()
+        p.setOpacity(1.0)
+        p.setBrush(PLACE_DARK if self.sheet_dark else PLACE_LIGHT)
         for f in self.layout_data.get("frames") or []:
-            p.setBrush(grund)
             p.drawRoundedRect(QRectF(blatt.left() + f[0] * blatt.width(),
                                      blatt.top() + f[1] * blatt.height(),
                                      f[2] * blatt.width(), f[3] * blatt.height()), 2, 2)
+        p.restore()
+        p.setPen(Qt.PenStyle.NoPen)
         bereich = self.layout_data.get("text_area")
         if bereich:
             feld = QRectF(blatt.left() + bereich[0] * blatt.width(),
