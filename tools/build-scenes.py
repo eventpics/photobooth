@@ -26,11 +26,18 @@ from pathlib import Path
 
 try:
     import numpy as np
-    from PIL import Image, ImageFilter
+    from PIL import Image, ImageDraw, ImageFilter
 except ImportError:
     sys.exit("Dieses Skript braucht numpy und Pillow.")
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from booth.layouts import PAPER_MM, TILT_OVERSIZE  # noqa: E402
+
+#: What shape a photograph is. The camera only ever delivers this, and the
+#: paper has it too, so an opening of this shape holds a whole picture.
+PAPER = PAPER_MM[0] / PAPER_MM[1]
+
 ART = ROOT / "tools" / "scene-art"
 OUT = ROOT / "booth" / "assets" / "scenes"
 CANVAS = (3600, 2400)
@@ -45,7 +52,7 @@ SCENES = [
      "group": "Motive", "colour": "#2A2622",
      "description": "Das Bild läuft auf einem alten Fernseher"},
     {"art": "polaroid.png", "id": "polaroid-table", "name": "Sofortbilder", "shots": 4,
-     "group": "Motive", "colour": "#6B5844",
+     "group": "Motive", "colour": "#6B5844", "zoom": 1.32,
      "description": "Vier Sofortbilder auf dem Tisch"},
     {"art": "frames.png", "id": "frames-ribbon", "name": "Rahmen am Band", "shots": 3,
      "group": "Motive", "colour": "#E8E2D4",
@@ -95,13 +102,63 @@ def openings(image: Image.Image, wanted: int) -> list[np.ndarray]:
     return out[:wanted]
 
 
+def hull(mask: np.ndarray) -> np.ndarray:
+    """The opening with everything lying across it filled back in.
+
+    A leaf over a corner, a branch over an edge: the signal colour is
+    missing there, so the opening has a bite out of it, and the largest
+    rectangle that fits into a bitten shape is far smaller than the
+    opening. The photograph is meant to run on underneath, which is what
+    the overlay is for, so the shape is closed up first.
+
+    Closed to its convex hull, which for an opening, always drawn as a
+    four cornered shape, is the opening itself.
+    """
+    hat = np.where(mask.any(axis=1))[0]
+    erst = np.argmax(mask, axis=1)
+    letzt = mask.shape[1] - 1 - np.argmax(mask[:, ::-1], axis=1)
+    punkte = sorted({(int(erst[y]), int(y)) for y in hat}
+                    | {(int(letzt[y]), int(y)) for y in hat})
+    if len(punkte) < 3:
+        return mask
+
+    def halb(folge):
+        rand = []
+        for p in folge:
+            while len(rand) >= 2:
+                (ax, ay), (bx, by) = rand[-2], rand[-1]
+                if (bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax) > 0:
+                    break
+                rand.pop()
+            rand.append(p)
+        return rand[:-1]
+
+    rand = halb(punkte) + halb(punkte[::-1])
+    bild = Image.new("L", (mask.shape[1], mask.shape[0]), 0)
+    ImageDraw.Draw(bild).polygon(rand, fill=255)
+    return np.asarray(bild) > 127
+
+
 def rectangle(field: np.ndarray) -> dict[str, float]:
-    """The opening as a rectangle with a tilt, in fractions of the sheet.
+    """The largest rectangle of the paper's shape that fits in an opening.
 
     The tilt comes from the long axis of the pixel cloud. A rectangle looks
     the same every ninety degrees, so the angle is folded to within forty
     five, or a polaroid leaning slightly left would be read as standing on
     its end.
+
+    The size is the paper's, always. The artwork decides how wide and tall
+    it draws its openings, and the camera does not get a vote: a polaroid
+    window at 1.62 and a television screen at 1.26 both had to swallow a
+    picture at 1.50, and what did not fit was cut off. On the 1.62 that
+    took the top and the bottom, which is where the heads are. So the
+    opening gives way, not the photograph, and what it gives up is painted
+    over in the colour around it.
+
+    Grown from the middle until it touches an edge, and not taken as the
+    box around the opening. Frames are drawn in perspective, so an opening
+    is a trapezium rather than a rectangle, and a rectangle the size of the
+    box around it stood over the frame at two of its corners.
     """
     h, w = field.shape
     ys, xs = np.where(field)
@@ -110,15 +167,35 @@ def rectangle(field: np.ndarray) -> dict[str, float]:
     long = directions[:, int(np.argmax(sizes))]
     angle = (np.degrees(np.arctan2(long[1], long[0])) + 45) % 90 - 45
 
-    # How wide and tall it is once straightened. Measured, not derived from
-    # the bounding box: the box of a tilted rectangle is far too big.
     shape = Image.fromarray((field * 255).astype(np.uint8))
-    straight = np.asarray(shape.rotate(angle, resample=Image.BILINEAR,
-                                       expand=True, fillcolor=0)) > 127
+    straight = hull(np.asarray(shape.rotate(angle, resample=Image.BILINEAR,
+                                            expand=True, fillcolor=0)) > 127)
+    sh, sw = straight.shape
+    summe = np.cumsum(np.cumsum(straight.astype(np.int64), 0), 1)
     sy, sx = np.where(straight)
-    bw, bh = int(sx.max()) - int(sx.min()) + 1, int(sy.max()) - int(sy.min()) + 1
+    mx, my = float(sx.mean()), float(sy.mean())
+
+    def passt(breit: float) -> bool:
+        """Whether a rectangle that wide is still wholly inside."""
+        hoch = breit / PAPER
+        x0, x1 = round(mx - breit / 2), round(mx + breit / 2)
+        y0, y1 = round(my - hoch / 2), round(my + hoch / 2)
+        if x0 < 0 or y0 < 0 or x1 >= sw or y1 >= sh or x1 <= x0 or y1 <= y0:
+            return False
+        drin = (summe[y1, x1] - summe[y0, x1] - summe[y1, x0] + summe[y0, x0])
+        return drin >= (y1 - y0) * (x1 - x0)
+
+    klein, gross = 0.0, float(max(sw, sh))
+    for _ in range(40):
+        mitte = (klein + gross) / 2
+        if passt(mitte):
+            klein = mitte
+        else:
+            gross = mitte
+    # The middle of the opening, which the straightening leaves where it
+    # is: the rectangle above is grown around the same point.
     return {"cx": float(xs.mean()) / w, "cy": float(ys.mean()) / h,
-            "w": bw / w, "h": bh / h, "angle": float(-angle)}
+            "w": klein / w, "h": klein / PAPER / h, "angle": float(-angle)}
 
 
 def fill_holes(mask: np.ndarray, share: float = 0.015) -> np.ndarray:
@@ -173,32 +250,62 @@ def fill_holes(mask: np.ndarray, share: float = 0.015) -> np.ndarray:
     return raus
 
 
+def zoomed(art: Image.Image, factor: float) -> Image.Image:
+    """The artwork moved closer, keeping the paper's shape.
+
+    What the model draws sits in the middle of its picture with a generous
+    border of decoration around it, which on a 10 by 15 print leaves the
+    faces smaller than they need to be. Enlarging and cutting back to the
+    same shape gives the photographs the room, at the cost of the outer
+    edge of the decoration, which is the part that carries the least.
+    """
+    if factor <= 1.0:
+        return art
+    breit, hoch = art.size
+    gross = art.resize((round(breit * factor), round(hoch * factor)),
+                       Image.LANCZOS)
+    x = (gross.width - breit) // 2
+    y = (gross.height - hoch) // 2
+    return gross.crop((x, y, x + breit, y + hoch))
+
+
+def heal(art: Image.Image, mask: np.ndarray, rand: int = 6) -> Image.Image:
+    """Paint every point of the signal colour out of the artwork.
+
+    The openings are no longer cut along the colour, so whatever of it the
+    photograph does not cover would be left showing. Each area takes the
+    middle colour of the ring just outside it, which is the white of a
+    polaroid, the dark of a screen surround, the wood of a frame.
+    """
+    a = np.asarray(art).copy()
+    maske = Image.fromarray((mask * 255).astype(np.uint8))
+    gross = np.asarray(maske.filter(ImageFilter.MaxFilter(2 * rand + 1))) > 127
+    ring = gross & ~mask
+    if ring.any():
+        a[mask] = np.median(a[ring], axis=0).astype(a.dtype)
+    return Image.fromarray(a)
+
+
 def build(scene: dict) -> dict:
     path = ART / scene["art"]
     with Image.open(path) as raw:
         art = raw.convert("RGB")
+    art = zoomed(art, float(scene.get("zoom") or 1.0))
     felder = openings(art, scene["shots"])
     if len(felder) != scene["shots"]:
         raise SystemExit(f"{scene['id']}: {len(felder)} Öffnungen gefunden, "
                          f"erwartet waren {scene['shots']}")
-    frames = [rectangle(f) for f in felder]
-    # Left to right, top to bottom, so the first shot lands where a person
-    # would expect the first shot.
-    frames.sort(key=lambda f: (round(f["cy"] * 4), f["cx"]))
-
-    # The holes. Grown by a little, so no rim of the signal colour survives
-    # around the edge of a photograph.
+    # Everything of the signal colour, the big areas and the splinters:
+    # not where the photographs go any more, but what has to disappear
+    # from the artwork.
     alle = np.zeros(felder[0].shape, bool)
     for f in felder:
         alle |= f
     # The corners of a tilted opening break off into splinters, too small
     # to count as an opening of their own and sometimes cut off from it by
-    # a branch lying across. They stayed in the artwork as flecks of the
-    # signal colour, visible wherever the photograph does not quite reach
-    # into the corner. Anything of the colour inside an opening's own
-    # rectangle belongs to that opening, however small and however far from
-    # its main area: the signal colour is in the artwork for no other
-    # reason.
+    # a branch lying across. Anything of the colour inside an opening's own
+    # rectangle belongs to that opening, however small: the signal colour
+    # is in the artwork for no other reason.
     #
     # Without a brightness floor here. A corner lying in the shadow of a
     # branch is the signal colour darkened, down to a quarter of its
@@ -213,11 +320,43 @@ def build(scene: dict) -> dict:
               max(0, xs.min() - rand):xs.max() + rand + 1] = True
     alle |= colour_mask(art, bright=0) & innen
     alle = fill_holes(alle)
-    loch = Image.fromarray((alle * 255).astype(np.uint8))
-    loch = loch.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1.2))
+
+    frames = [rectangle(f) for f in felder]
+    # Left to right, top to bottom, so the first shot lands where a person
+    # would expect the first shot.
+    frames.sort(key=lambda f: (round(f["cy"] * 4), f["cx"]))
+
+    art = heal(art, alle)
+
+    # The holes, cut to the places the photographs will take and not to the
+    # colour any more. What the opening gave up to become paper shaped is
+    # painted over above, so nothing of the signal colour is left to show
+    # around a picture.
+    loch = Image.new("L", art.size, 0)
+    for fr in frames:
+        breit = max(1, round(fr["w"] * art.width))
+        hoch = max(1, round(fr["h"] * art.height))
+        kachel = Image.new("L", (breit, hoch), 255)
+        if fr["angle"]:
+            kachel = kachel.rotate(fr["angle"], resample=Image.BICUBIC,
+                                   expand=True)
+        cx, cy = fr["cx"] * art.width, fr["cy"] * art.height
+        loch.paste(kachel, (round(cx - kachel.width / 2),
+                            round(cy - kachel.height / 2)), kachel)
+    loch = loch.filter(ImageFilter.GaussianBlur(0.8))
     alpha = Image.eval(loch, lambda v: 255 - v)
     overlay = art.convert("RGBA")
     overlay.putalpha(alpha)
+
+    # A tilted photograph is drawn a touch larger than its place so that no
+    # sliver of background shows along a rotated edge. The opening above is
+    # the size it ends up at, so the place itself has to be that much
+    # smaller, or the overlay would trim the overlap off the photograph
+    # instead of off the background.
+    for fr in frames:
+        if fr["angle"]:
+            fr["w"] /= TILT_OVERSIZE
+            fr["h"] /= TILT_OVERSIZE
 
     OUT.mkdir(parents=True, exist_ok=True)
     gross = overlay.resize(CANVAS, Image.LANCZOS)

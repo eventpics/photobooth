@@ -261,6 +261,14 @@ def _rounded_mask(size: tuple[int, int]):
     return smooth
 
 
+#: How much larger than its place a tilted photograph is drawn. A rotated
+#: edge is never exactly straight, and without the overlap a sliver of
+#: background shows along the side. tools/build-scenes.py cuts the opening
+#: in the artwork to match, so the overlap lands on the overlay and not on
+#: the photograph: both sides have to use this one number.
+TILT_OVERSIZE = 1.04
+
+
 def compose(layout: Layout, shot_paths: list[Path],
             background_path: Path | None = None,
             overlay_path: Path | None = None,
@@ -308,7 +316,8 @@ def compose(layout: Layout, shot_paths: list[Path],
             # Tilted, and deliberately a touch larger than the opening: the
             # overlay covers the overflow, and without it a rotated edge
             # leaves a sliver of background along the side of the picture.
-            gross = tile.resize((round(tile.width * 1.04), round(tile.height * 1.04)),
+            gross = tile.resize((round(tile.width * TILT_OVERSIZE),
+                                 round(tile.height * TILT_OVERSIZE)),
                                 Image.LANCZOS)
             gedreht = gross.convert("RGBA").rotate(
                 frame.angle, resample=Image.BICUBIC, expand=True)
