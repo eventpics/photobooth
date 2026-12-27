@@ -298,6 +298,17 @@ def _eventpics_info(config) -> dict[str, Any]:
     }
 
 
+def _entries(booth_cfg: dict[str, Any]):
+    """The guests' menu, however this box happens to store it."""
+    from .choices import from_config, migrate  # noqa: PLC0415
+
+    eintraege = from_config(booth_cfg.get("guest_choices"))
+    if eintraege:
+        return eintraege
+    return migrate(list(booth_cfg.get("enabled_layouts") or []),
+                   str(booth_cfg.get("background_style") or ""))
+
+
 def read_settings(config) -> dict[str, Any]:
     """Everything the settings area shows, in display units.
 
@@ -335,6 +346,10 @@ def read_settings(config) -> dict[str, Any]:
         # Several formats may be on at once: the guests switch between them
         # on the start screen. The first one in the list is what the booth
         # starts with.
+        # What the guests may pick, as entries. Resolved, so the page always
+        # gets a list even on a box whose config still holds only the two
+        # old settings.
+        "guest_choices": [c.to_dict() for c in _entries(booth_cfg)],
         "active_layouts": list(booth_cfg.get("enabled_layouts") or []),
         "active_layout": (booth_cfg.get("enabled_layouts") or [None])[0],
         "backgrounds": [{"id": k, "name": v["name"],
@@ -452,6 +467,14 @@ def apply_settings(config, camera, payload: dict[str, Any]) -> dict[str, Any]:
 
     if "active_layout" in payload:
         put("enabled_layouts", [str(payload["active_layout"])])
+    if "guest_choices" in payload:
+        # Written through the model, so a typo in the screen cannot put an
+        # unknown design or arrangement into the file.
+        from .choices import from_config as _lies  # noqa: PLC0415
+
+        eintraege = _lies(payload["guest_choices"])
+        if eintraege:
+            put("guest_choices", [c.to_dict() for c in eintraege])
     if "active_layouts" in payload:
         gewaehlt = [str(x) for x in (payload["active_layouts"] or []) if str(x)]
         # Never all of them off: the booth would have nothing to take.

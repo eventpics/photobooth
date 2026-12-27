@@ -17,16 +17,15 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
-                               QVBoxLayout, QWidget)
+                               QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from booth import palette
 from booth.admin import apply_settings, read_settings
 
 from . import theme
-from .controls import (Card, ChoiceControl, ChooserOverlay, ColourDot,
+from .controls import (Card, ChoiceControl, ChoiceTile, ChooserOverlay, ColourDot,
                        ColourPickerOverlay, ConfirmOverlay,
-                       LayoutTile, MenuRow, NumberControl, SchemeTile, SliderControl,
-                       SwatchTile,
+                       MenuRow, NumberControl, SchemeTile, SliderControl,
                        TextControl, Toggle,
                        button, field, grid, label, set_on, style, touch_scrolling)
 from .keyboard import KeyboardOverlay
@@ -35,6 +34,10 @@ from .shot import ShotScreen
 
 log = logging.getLogger(__name__)
 
+#: The picture page is wider than the others and fills the screen, because
+#: it has to hold the sheet at a size worth looking at and the catalogue
+#: next to it without either one scrolling out of reach.
+PICTURE_W = 1820
 CONTENT_W = 1644          # 1700 wide with a 28 inset - as on the web page
 #: The start page is a list, and a list that stretches 1644 pixels wide leaves
 #: the title at one end and the chevron at the other, with nothing between
@@ -226,6 +229,8 @@ class SettingsScreen(QWidget):
         #: so the masked key and the connection notice are the new ones.
         self._scan_hit = False
         self.camera_slot: QWidget | None = None
+        #: Sheet thumbnails by design, drawn once and kept.
+        self.swatch_cache: dict[str, QPixmap] = {}
         self.hide()
 
     def _touch_scrolling(self) -> None:
@@ -290,6 +295,12 @@ class SettingsScreen(QWidget):
         page.setContentsMargins(0, 24, 0, 80)
         column_host = QWidget()
         column_host.setFixedWidth(MENU_W if not self.page else CONTENT_W)
+        if self.page == "picture":
+            # The sheet has to stay put. Scrolling the whole page meant the
+            # host scrolled the preview away to reach the thing they were
+            # changing, and then could not see what it did.
+            column_host.setFixedWidth(PICTURE_W)
+            page.setContentsMargins(0, 16, 0, 16)
         column = QVBoxLayout(column_host)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(24)
@@ -301,10 +312,7 @@ class SettingsScreen(QWidget):
         if not self.page:
             column.addWidget(self._menu_card())
         elif self.page == "picture":
-            column.addLayout(self._top_row())
-            column.addWidget(self._group_card("Bilder und Druck",
-                                              schema.get("Bilder und Druck", [])))
-            column.addWidget(self._printer_card())
+            column.addWidget(self._picture_page())
         elif self.page == "capture":
             column.addWidget(self._camera_card(schema.get("Licht", [])))
         elif self.page == "eventpics":
@@ -375,33 +383,250 @@ class SettingsScreen(QWidget):
         except RuntimeError:
             pass          # already gone with its page
 
-    def _top_row(self) -> QHBoxLayout:
-        # Which format is being designed. Not a setting and not saved: the
-        # box does not care, only this screen does, and it starts on the
-        # first one the guests can choose.
-        self.design_id = (self._active_layouts() or ["grid4"])[0]
+    # -- the picture page ------------------------------------------------------------
+    #: How tall the page may be. The header takes the rest, and the page is
+    #: built to fit so that nothing on it has to be scrolled to.
+    PAGE_H = 936
 
-        row = QHBoxLayout()
-        row.setSpacing(24)
+    def _picture_page(self) -> QWidget:
+        """Sheet on the left, everything that changes it on the right.
+
+        The old page was one long column: the sheet at the top left, the
+        cards down the right, and the host scrolling the preview off the
+        screen to reach the control they wanted. Here the sheet never moves.
+        Only the catalogue in the right half scrolls, and only when it has
+        more templates than fit.
+        """
+        self.entries: list[dict[str, Any]] = [dict(e) for e in
+                                              (self.data.get("guest_choices") or [])]
+        erste = self.entries[0] if self.entries else {}
+        #: The template in the preview. Not a setting and not saved: looking
+        #: at a sheet is not a decision about the evening.
+        self.shown_key = (str(erste.get("design", "")), str(erste.get("layout", "grid4")))
+        self.choice_tiles: list[ChoiceTile] = []
+
+        wrap = QWidget()
+        wrap.setFixedHeight(self.PAGE_H)
+        row = QHBoxLayout(wrap)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(22)
+
         left = Card("So sieht das Blatt aus")
         left.box.addWidget(self._sheet_head())
-        left.box.addSpacing(14)
+        left.box.addSpacing(10)
         self.preview_image = PreviewImage()
-        self.preview_image.setMinimumHeight(600)
+        self.preview_image.setMinimumHeight(560)
         left.box.addWidget(self.preview_image, 1)
-        row.addWidget(left, 135)
+        links = QWidget()
+        links.setFixedWidth(944)
+        kasten = QVBoxLayout(links)
+        kasten.setContentsMargins(0, 0, 0, 0)
+        kasten.addWidget(left, 1)
+        row.addWidget(links)
 
-        right = QVBoxLayout()
-        right.setSpacing(24)
-        # The format comes first: it decides what caption and background do.
-        right.addWidget(self._layout_card())
-        right.addWidget(self._caption_card())
-        right.addWidget(self._background_card())
-        right.addStretch(1)
-        row.addLayout(right, 100)
-        row.setAlignment(left, Qt.AlignmentFlag.AlignTop)
-        self._show_design()
-        return row
+        rechts = QVBoxLayout()
+        rechts.setSpacing(14)
+        rechts.addWidget(self._tab_strip())
+        self.tab_stack = QStackedWidget()
+        self.tab_stack.addWidget(self._template_tab())
+        self.tab_stack.addWidget(self._text_tab())
+        self.tab_stack.addWidget(self._print_tab())
+        rechts.addWidget(self.tab_stack, 1)
+        row.addLayout(rechts, 1)
+        self._show_choice()
+        return wrap
+
+    TABS = ("Vorlagen", "Text", "Druck")
+
+    def _tab_strip(self) -> QWidget:
+        """Three words instead of three cards stacked down a scrolling page."""
+        wrap = QWidget()
+        wrap.setFixedHeight(54)
+        reihe = QHBoxLayout(wrap)
+        reihe.setContentsMargins(0, 0, 0, 0)
+        reihe.setSpacing(10)
+        self.tab_buttons = []
+        for i, name in enumerate(self.TABS):
+            b = button(name, "quiet")
+            b.setFixedHeight(54)
+            set_on(b, i == 0)
+            b.clicked.connect(lambda _=False, k=i: self._pick_tab(k))
+            self.tab_buttons.append(b)
+            reihe.addWidget(b, 1)
+        return wrap
+
+    def _pick_tab(self, index: int) -> None:
+        self.tab_stack.setCurrentIndex(index)
+        for i, b in enumerate(self.tab_buttons):
+            set_on(b, i == index)
+
+    # -- the catalogue ---------------------------------------------------------------
+    def _template_tab(self) -> QWidget:
+        """Templates sorted by how many pictures they take, then by occasion.
+
+        How many pictures comes first because it is the one question a host
+        can always answer, and because it quietly settles what can be
+        combined with what: a motif that only exists as a single picture
+        simply does not appear under four, and nobody ever has to be told
+        why.
+        """
+        wrap = QWidget()
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(12)
+        box.addWidget(label("Antippen gibt eine Vorlage frei und zeigt sie links. "
+                            "Noch einmal antippen nimmt sie wieder weg.", "help", wrap=True))
+
+        zahlen = sorted({int(lay.get("shots", 1)) for lay in self.data["layouts"]})
+        self.count_buttons = {}
+        reihe = QHBoxLayout()
+        reihe.setSpacing(10)
+        for n in zahlen:
+            text = "1 Bild" if n == 1 else f"{n} Bilder"
+            b = button(text, "quiet")
+            b.setFixedHeight(52)
+            b.clicked.connect(lambda _=False, k=n: self._pick_count(k))
+            self.count_buttons[n] = b
+            reihe.addWidget(b, 1)
+        box.addLayout(reihe)
+
+        # A picture count with more than one arrangement needs a second row:
+        # a single picture is either borderless or has a caption under it,
+        # and that is a different sheet, not a different design.
+        self.arr_row = QHBoxLayout()
+        self.arr_row.setSpacing(10)
+        box.addLayout(self.arr_row)
+
+        self.catalogue = QScrollArea()
+        self.catalogue.setWidgetResizable(True)
+        self.catalogue.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.catalogue.setFrameShape(QFrame.Shape.NoFrame)
+        touch_scrolling(self.catalogue)
+        box.addWidget(self.catalogue, 1)
+
+        self.shown_count = int(self._layout_of(self.shown_key[1]).get("shots", 1))
+        self.shown_layout = self.shown_key[1]
+        self._fill_catalogue()
+        return wrap
+
+    def _layout_of(self, layout_id: str) -> dict[str, Any]:
+        for lay in self.data["layouts"]:
+            if lay["id"] == layout_id:
+                return lay
+        return (self.data["layouts"] or [{}])[0]
+
+    def _layouts_with(self, shots: int) -> list[dict[str, Any]]:
+        return [lay for lay in self.data["layouts"] if int(lay.get("shots", 1)) == shots]
+
+    def _pick_count(self, shots: int) -> None:
+        self.shown_count = shots
+        passend = self._layouts_with(shots)
+        if not passend or self.shown_layout in {lay["id"] for lay in passend}:
+            self._fill_catalogue()
+            return
+        # Land on the arrangement that already has something released. Going
+        # to "1 Bild" and seeing an empty grid, when the single picture with
+        # a caption is released under the next chip along, reads as if the
+        # release had been lost.
+        frei = {str(e.get("layout", "")) for e in self.entries}
+        bevorzugt = [lay for lay in passend if lay["id"] in frei]
+        self.shown_layout = (bevorzugt or passend)[0]["id"]
+        self._fill_catalogue()
+
+    def _pick_arrangement(self, layout_id: str) -> None:
+        self.shown_layout = layout_id
+        self._fill_catalogue()
+
+    def _fill_catalogue(self) -> None:
+        """Rebuild the grid for the arrangement on show."""
+        for n, b in self.count_buttons.items():
+            set_on(b, n == self.shown_count)
+        while self.arr_row.count():
+            alt = self.arr_row.takeAt(0).widget()
+            if alt is not None:
+                alt.deleteLater()
+        passend = self._layouts_with(self.shown_count)
+        if len(passend) > 1:
+            for lay in passend:
+                b = button(str(lay.get("name", "")), "quiet")
+                b.setFixedHeight(44)
+                set_on(b, lay["id"] == self.shown_layout)
+                b.clicked.connect(lambda _=False, lid=lay["id"]: self._pick_arrangement(lid))
+                self.arr_row.addWidget(b, 1)
+
+        lay = self._layout_of(self.shown_layout)
+        self.choice_tiles = []
+        gruppen: dict[str, list[ChoiceTile]] = {}
+        for bg in self.data["backgrounds"]:
+            tile = ChoiceTile(bg, lay)
+            fertig = self.swatch_cache.get(bg["id"])
+            if fertig is not None:
+                tile.set_pixmap(fertig)
+            tile.clicked.connect(lambda _=False, d=bg["id"]: self._tap_choice(d))
+            self.choice_tiles.append(tile)
+            gruppen.setdefault(str(bg.get("group") or "Schlicht"), []).append(tile)
+        inhalt = QWidget()
+        spalte = QVBoxLayout(inhalt)
+        spalte.setContentsMargins(0, 0, 10, 0)
+        spalte.setSpacing(6)
+        for name in (self.data.get("background_groups") or list(gruppen)):
+            kacheln = gruppen.get(name)
+            if not kacheln:
+                continue
+            spalte.addSpacing(8)
+            spalte.addWidget(label(name.upper(), "h3"))
+            spalte.addWidget(grid(kacheln, 4, 10, 10))
+        spalte.addStretch(1)
+        self.catalogue.setWidget(inhalt)
+        self.catalogue.verticalScrollBar().setValue(0)
+        self._load_swatches()
+        self._sync_tiles()
+
+    def _sync_tiles(self) -> None:
+        frei = {(str(e.get("design", "")), str(e.get("layout", ""))) for e in self.entries}
+        for tile in self.choice_tiles:
+            tile.set_released(tile.key in frei)
+            tile.set_shown(tile.key == self.shown_key)
+
+    def _tap_choice(self, design_id: str) -> None:
+        """One tap: release this template, and show it. Again: take it back."""
+        schluessel = (design_id, self.shown_layout)
+        self.shown_key = schluessel
+        drin = [e for e in self.entries
+                if (str(e.get("design", "")), str(e.get("layout", ""))) == schluessel]
+        if drin:
+            if len(self.entries) == 1:
+                self.header.flash("Eine Vorlage muss den Gästen bleiben", bad=True)
+            else:
+                self.entries = [e for e in self.entries if e not in drin]
+                self._save({"guest_choices": self.entries})
+        else:
+            self.entries.append({"design": design_id, "layout": self.shown_layout})
+            self._save({"guest_choices": self.entries})
+        self._sync_tiles()
+        self._show_choice()
+        self._compose_soon(0)
+
+    def _text_tab(self) -> QWidget:
+        wrap = QWidget()
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(16)
+        box.addWidget(self._caption_card())
+        box.addStretch(1)
+        return wrap
+
+    def _print_tab(self) -> QWidget:
+        wrap = QWidget()
+        box = QVBoxLayout(wrap)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(16)
+        schema = self.data["schema"]
+        box.addWidget(self._group_card("Bilder und Druck",
+                                       schema.get("Bilder und Druck", []), title=False))
+        box.addWidget(self._printer_card())
+        box.addStretch(1)
+        return wrap
 
     def _sheet_head(self) -> QWidget:
         """Over the sheet: which format this is, and whether the guests see it.
@@ -417,13 +642,50 @@ class SettingsScreen(QWidget):
         self.sheet_name = label("", "label")
         self.sheet_shots = label("", "sub")
         self.sheet_state = label("", "help")
-        self.sheet_release = button("Freigeben", "quiet", self._release_designed)
+        self.sheet_release = button("Freigeben", "quiet", self._release_shown)
         row.addWidget(self.sheet_name)
         row.addWidget(self.sheet_shots)
         row.addStretch(1)
         row.addWidget(self.sheet_state)
         row.addWidget(self.sheet_release)
         return wrap
+
+    def _release_shown(self) -> None:
+        """The button over the sheet: release exactly what is on display."""
+        frei = {(str(e.get("design", "")), str(e.get("layout", ""))) for e in self.entries}
+        if self.shown_key not in frei:
+            self._tap_choice(self.shown_key[0])
+
+    def _design_name(self, design_id: str) -> str:
+        for bg in self.data["backgrounds"]:
+            if bg["id"] == design_id:
+                return str(bg.get("name") or design_id)
+        return design_id or "Ohne Hintergrund"
+
+    def _show_choice(self) -> None:
+        """Bring the head over the sheet in line with the template on show."""
+        design_id, layout_id = self.shown_key
+        lay = self._layout_of(layout_id)
+        shots = int(lay.get("shots", 1))
+        self.sheet_name.setText(self._design_name(design_id))
+        zahl = "1 Bild" if shots == 1 else f"{shots} Bilder"
+        # The arrangement is only worth naming where there is more than one
+        # for this count: "4 Bilder, Vier Bilder" says the same thing twice.
+        if len(self._layouts_with(shots)) > 1:
+            zahl = f"{zahl}, {lay.get('name', '')}"
+        self.sheet_shots.setText(zahl)
+        frei = {(str(e.get("design", "")), str(e.get("layout", ""))) for e in self.entries}
+        offen = self.shown_key in frei
+        self.sheet_state.setText(
+            f"Freigegeben, {len(self.entries)} Vorlagen zur Wahl" if offen
+            else "Für die Gäste nicht freigegeben")
+        self.sheet_release.setVisible(not offen)
+        # The borderless single picture carries no text at all.
+        ohne_text = not lay.get("has_text")
+        if hasattr(self, "caption_note"):
+            self.caption_note.setText(
+                "Auf dem randlosen Einzelbild steht kein Text." if ohne_text else "")
+            self.caption_note.setVisible(ohne_text)
 
     def _caption_card(self) -> Card:
         card = Card("Beschriftung")
@@ -500,146 +762,11 @@ class SettingsScreen(QWidget):
                 tile.set_layout(by_id[tile.layout_data["id"]])
         self._show_design()
 
-    def _layout_card(self) -> Card:
-        card = Card("Aufteilung")
-        card.box.addWidget(label("Antippen zeigt das Format links und macht es gestaltbar. "
-                                 "Der Haken gibt es den Gästen zur Auswahl.", "help", wrap=True))
-        card.box.addSpacing(16)
-        self.layout_tiles: list[LayoutTile] = []
-        frei = self._active_layouts()
-        for lay in self.data["layouts"]:
-            tile = LayoutTile(lay)
-            tile.set_selected(lay["id"] == self.design_id)
-            tile.set_released(lay["id"] in frei)
-            tile.clicked.connect(lambda _=False, lid=lay["id"]: self._design_layout(lid))
-            tile.check_clicked.connect(lambda lid=lay["id"]: self._toggle_layout(lid))
-            self.layout_tiles.append(tile)
-        # Two columns, not four: at four the sheet in the tile was too small
-        # to tell the aufteilungen apart.
-        card.box.addWidget(grid(self.layout_tiles, 2, 16, 16))
-        card.box.addSpacing(16)
-        self.layout_count = label("", "sub")
-        card.box.addWidget(self.layout_count)
-        return card
-
-    def _active_layouts(self) -> list[str]:
-        gewaehlt = list(self.data.get("active_layouts") or [])
-        if not gewaehlt and self.data.get("active_layout"):
-            gewaehlt = [self.data["active_layout"]]
-        return gewaehlt
-
-    def _design_layout(self, layout_id: str) -> None:
-        """Design this format: it goes into the preview, nothing is saved.
-
-        Deliberately without saving anything. Looking at a sheet is not a
-        decision about the evening, and the host switches between the four
-        while setting the caption.
-        """
-        if layout_id == self.design_id:
-            return
-        self.design_id = layout_id
-        self._show_design()
-        self._compose_soon(0)
-
-    def _toggle_layout(self, layout_id: str) -> None:
-        """Switch one format on or off for the guests.
-
-        Several at once is the point: the guests pick between them on the
-        start screen. The last one cannot be switched off - a booth with no
-        format has nothing to take.
-        """
-        gewaehlt = self._active_layouts()
-        if layout_id in gewaehlt:
-            if len(gewaehlt) == 1:
-                self.header.flash("Ein Format muss den Gästen bleiben", bad=True)
-                return
-            gewaehlt = [x for x in gewaehlt if x != layout_id]
-        else:
-            gewaehlt = gewaehlt + [layout_id]
-        # In the order of the tiles, so the start screen shows them the way
-        # they stand here.
-        reihenfolge = [lay["id"] for lay in self.data["layouts"]]
-        gewaehlt.sort(key=lambda x: reihenfolge.index(x) if x in reihenfolge else 99)
-        self.data["active_layouts"] = gewaehlt
-        self.data["active_layout"] = gewaehlt[0]
-        self._show_design()
-        # The sheet itself does not change when a format is released, so no
-        # new preview: that would be a second of work for the same picture.
-        self._save({"active_layouts": gewaehlt})
-
-    def _release_designed(self) -> None:
-        """The button over the sheet: release exactly the format on display."""
-        if self.design_id not in self._active_layouts():
-            self._toggle_layout(self.design_id)
-
-    def _designed(self) -> dict[str, Any]:
-        for lay in self.data["layouts"]:
-            if lay["id"] == self.design_id:
-                return lay
-        return (self.data["layouts"] or [{}])[0]
-
-    def _show_design(self) -> None:
-        """Bring tiles, headline and the caption note in line with the choice."""
-        frei = self._active_layouts()
-        if self.design_id not in {lay["id"] for lay in self.data["layouts"]}:
-            self.design_id = (frei or ["grid4"])[0]
-        for tile in self.layout_tiles:
-            tile.set_selected(tile.layout_data["id"] == self.design_id)
-            tile.set_released(tile.layout_data["id"] in frei)
-        lay = self._designed()
-        shots = int(lay.get("shots", 1))
-        self.sheet_name.setText(str(lay.get("name", "")))
-        self.sheet_shots.setText(f"{shots} Bild" if shots == 1 else f"{shots} Bilder")
-        offen = self.design_id in frei
-        self.sheet_state.setText("Die Gäste können es wählen" if offen
-                                 else "Für die Gäste nicht freigegeben")
-        self.sheet_release.setVisible(not offen)
-        self.layout_count.setText("{} von {} Formaten stehen den Gästen zur Wahl".format(
-            len(frei), len(self.data["layouts"])))
-        # The borderless single picture carries no text at all. The caption
-        # applies to the other three, so it stays usable - it just says so.
-        ohne_text = not lay.get("has_text")
-        self.caption_note.setText("Auf dem randlosen Einzelbild steht kein Text. "
-                                  "Die Felder hier gelten für die anderen drei Formate."
-                                  if ohne_text else "")
-        self.caption_note.setVisible(ohne_text)
-
-    def _background_card(self) -> Card:
-        card = Card("Hintergrund")
-        card.box.addWidget(label("Zu sehen zwischen den Bildern und als Rahmen. Beim randlosen "
-                                 "Einzelbild ohne Wirkung.", "sub", wrap=True))
-        self.swatches: list[SwatchTile] = []
-        # In groups, because one grid of two dozen tiles cannot be scanned:
-        # whoever is looking for Christmas should not have to read their way
-        # past seven shades of beige first.
-        gruppen: dict[str, list[SwatchTile]] = {}
-        for bg in self.data["backgrounds"]:
-            tile = SwatchTile(bg)
-            tile.set_selected(bg["id"] == self.data["active_background"])
-            tile.clicked.connect(lambda _=False, bid=bg["id"]: self._pick_background(bid))
-            self.swatches.append(tile)
-            gruppen.setdefault(str(bg.get("group") or "Schlicht"), []).append(tile)
-        for name in (self.data.get("background_groups") or list(gruppen)):
-            kacheln = gruppen.get(name)
-            if not kacheln:
-                continue
-            card.box.addSpacing(16)
-            card.box.addWidget(label(name.upper(), "h3"))
-            card.box.addSpacing(8)
-            card.box.addWidget(grid(kacheln, 5, 10, 10))
-        return card
-
-    def _pick_background(self, bg_id: str) -> None:
-        self.data["active_background"] = bg_id
-        for tile in self.swatches:
-            tile.set_selected(tile.bg["id"] == bg_id)
-        self._save({"active_background": bg_id})
-        # No delay: the 300 ms wait exists to swallow keystrokes while a
-        # title is being typed, and a tap on a tile is not a keystroke.
-        self._compose_soon(0)
-
     def _load_swatches(self) -> None:
-        art = [bg["id"] for bg in self.data["backgrounds"] if bg.get("art")]
+        art = [bg["id"] for bg in self.data["backgrounds"]
+               if bg.get("art") and bg["id"] not in self.swatch_cache]
+        if not art:
+            return
 
         def work() -> None:
             for style in art:
@@ -651,9 +778,14 @@ class SettingsScreen(QWidget):
         threading.Thread(target=work, name="ui-swatches", daemon=True).start()
 
     def _swatch_ready(self, style: str, path) -> None:
-        for tile in getattr(self, "swatches", []):
-            if tile.bg["id"] == style:
-                tile.set_pixmap(QPixmap(str(path)))
+        # Kept, because the catalogue is rebuilt whenever the arrangement
+        # changes and drawing two dozen sheets again each time would make
+        # every tap on "3 Bilder" wait for the disk.
+        bild = QPixmap(str(path))
+        self.swatch_cache[style] = bild
+        for tile in getattr(self, "choice_tiles", []):
+            if tile.design["id"] == style:
+                tile.set_pixmap(bild)
 
     # -- camera ----------------------------------------------------------------------
     def _camera_card(self, light_fields: list[dict[str, Any]]) -> Card:
@@ -1451,9 +1583,11 @@ class SettingsScreen(QWidget):
         booth = self.backend.config.section("booth")
         # The format the host is designing, not the first released one: those
         # two were the same thing until the formats became several.
-        layout_id = getattr(self, "design_id", None) \
-            or (booth.get("enabled_layouts") or ["grid4"])[0]
-        args = (layout_id, str(booth.get("background_style", "creme")),
+        gezeigt = getattr(self, "shown_key", None)
+        layout_id = gezeigt[1] if gezeigt else \
+            (booth.get("enabled_layouts") or ["grid4"])[0]
+        design = gezeigt[0] if gezeigt else str(booth.get("background_style", "creme"))
+        args = (layout_id, design,
                 str(booth.get("event_title", "")), str(booth.get("event_subtitle", "")),
                 str(booth.get("caption_font", "serif")), str(booth.get("caption_colour", "")),
                 float(booth.get("caption_size_mm", 4.5)))

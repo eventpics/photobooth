@@ -850,6 +850,133 @@ class SwatchTile(QAbstractButton):
         p.end()
 
 
+class ChoiceTile(QAbstractButton):
+    """One finished template: this design in this arrangement.
+
+    The editor used to have two gestures on one tile, a tap to design it and
+    a tick to release it, and nobody could tell them apart. Here there is
+    one: tapping releases the template and shows it in the preview at the
+    same time. Tapping again takes it back. What is released carries the
+    accent ring and a tick, what is not is quiet.
+    """
+
+    W, H = 185, 152
+    NAME_H = 26
+
+    def __init__(self, design: dict[str, Any], layout: dict[str, Any]) -> None:
+        super().__init__()
+        self.design = design
+        self.layout_data = layout
+        self.released = False
+        self.shown = False
+        self.pixmap: QPixmap | None = None
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFixedSize(self.W, self.H)
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return str(self.design.get("id", "")), str(self.layout_data.get("id", ""))
+
+    def set_released(self, on: bool) -> None:
+        if on != self.released:
+            self.released = on
+            self.update()
+
+    def set_shown(self, on: bool) -> None:
+        if on != self.shown:
+            self.shown = on
+            self.update()
+
+    def set_pixmap(self, pixmap: QPixmap) -> None:
+        self.pixmap = pixmap
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        from PySide6.QtGui import QPainterPath  # noqa: PLC0415
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QPen(ACCENT if self.released else LINE, 3 if self.released else 2))
+        p.setBrush(theme.PRESSED if self.isDown() else CARD)
+        p.drawRoundedRect(rect, 11, 11)
+        # A second, thin ring for the one in the preview. It can be a
+        # template that is not released: looking is not releasing.
+        if self.shown and not self.released:
+            p.setPen(QPen(theme.with_alpha(theme.BONE, 0.45), 2, Qt.PenStyle.DashLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect.adjusted(4, 4, -4, -4), 8, 8)
+
+        innen = rect.adjusted(10, 9, -10, -(self.NAME_H + 2))
+        blatt = QRectF(innen.left(), innen.top(), innen.width(), innen.width() / 1.5)
+        if blatt.height() > innen.height():
+            blatt.setHeight(innen.height())
+            blatt.setWidth(blatt.height() * 1.5)
+        blatt.moveCenter(innen.center())
+        p.setPen(QPen(LINE, 1))
+        p.setBrush(QColor(self.design.get("base", "#FFFFFF")))
+        p.drawRoundedRect(blatt, 4, 4)
+        dunkel = False
+        if self.pixmap is not None and not self.pixmap.isNull():
+            weg = QPainterPath()
+            weg.addRoundedRect(blatt, 4, 4)
+            p.save()
+            p.setClipPath(weg)
+            p.drawPixmap(blatt, self.pixmap, QRectF(self.pixmap.rect()))
+            p.restore()
+            punkt = self.pixmap.toImage().scaled(
+                1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
+            dunkel = (punkt.red() * 299 + punkt.green() * 587
+                      + punkt.blue() * 114) / 1000 < 140
+        else:
+            grund = QColor(self.design.get("base", "#FFFFFF"))
+            dunkel = (grund.red() * 299 + grund.green() * 587
+                      + grund.blue() * 114) / 1000 < 140
+        # Where the pictures go. This is the whole point of the tile: it is
+        # what tells a four-picture strip from a single sheet.
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#D7D1C6") if dunkel else QColor("#9A9183"))
+        for f in self.layout_data.get("frames") or []:
+            p.drawRoundedRect(QRectF(blatt.left() + f[0] * blatt.width(),
+                                     blatt.top() + f[1] * blatt.height(),
+                                     f[2] * blatt.width(), f[3] * blatt.height()), 2, 2)
+        bereich = self.layout_data.get("text_area")
+        if bereich:
+            feld = QRectF(blatt.left() + bereich[0] * blatt.width(),
+                          blatt.top() + bereich[1] * blatt.height(),
+                          bereich[2] * blatt.width(), bereich[3] * blatt.height())
+            p.setBrush(QColor(255, 255, 255, 90) if dunkel else QColor(0, 0, 0, 60))
+            for i, anteil in enumerate((0.56, 0.34)):
+                breit = feld.width() * anteil
+                p.drawRoundedRect(QRectF(feld.center().x() - breit / 2,
+                                         feld.center().y() - 2.5 + i * 4.5, breit, 1.8), 1, 1)
+        # The tick, so "released" survives a glance that misses the ring.
+        if self.released:
+            haken = QRectF(rect.right() - 27, rect.top() + 7, 20, 20)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(ACCENT)
+            p.drawEllipse(haken)
+            p.setPen(QPen(QColor("#FFFFFF"), 2.4, Qt.PenStyle.SolidLine,
+                          Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            weg = QPainterPath()
+            weg.moveTo(haken.left() + 5.2, haken.center().y())
+            weg.lineTo(haken.center().x() - 0.8, haken.bottom() - 6.0)
+            weg.lineTo(haken.right() - 4.6, haken.top() + 6.4)
+            p.drawPath(weg)
+
+        p.setPen(theme.BONE if self.released else MUTED)
+        schrift = theme.font(13, bold=self.released)
+        p.setFont(schrift)
+        text = QFontMetricsF(schrift).elidedText(
+            str(self.design.get("name", "")), Qt.TextElideMode.ElideRight, rect.width() - 14)
+        p.drawText(QRectF(rect.left(), blatt.bottom() + 2, rect.width(),
+                          rect.bottom() - blatt.bottom() - 3),
+                   int(Qt.AlignmentFlag.AlignCenter), text)
+        p.end()
+
+
 class ColourDot(QAbstractButton):
     def __init__(self, colour: str, name: str, size: int = 52) -> None:
         super().__init__()
