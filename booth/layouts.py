@@ -93,13 +93,25 @@ def _fit_aspect(slot: Frame, canvas: tuple[int, int], aspect: float) -> Frame:
     return Frame(slot.x, slot.y + (slot.h - new_h) / 2, slot.w, new_h)
 
 
-def _cells(cols: int, rows: int, margin: float, gap: float,
-           bottom: float = 0.0) -> list[Frame]:
+#: Margin and gap in millimetres of the finished print, the same on every
+#: edge. In millimetres and not as a share of the sheet, because a share is
+#: two different distances on a sheet that is not square: .035 meant 5.3 mm
+#: at the sides but only 3.6 mm at the top, and a dye-sub printer overprints
+#: the paper by two to three millimetres on each edge to leave no white
+#: border. Three and a half millimetres minus three is nothing, which is
+#: exactly what came out of the printer: the top row stood on the edge.
+MARGIN_MM = 6.0
+GAP_MM = 3.4
+
+
+def _cells(cols: int, rows: int, bottom: float = 0.0) -> list[Frame]:
     """Grid cells inside the margins, leaving `bottom` free for a caption."""
-    usable_h = 1.0 - 2 * margin - bottom
-    w = (1.0 - 2 * margin - gap * (cols - 1)) / cols
-    h = (usable_h - gap * (rows - 1)) / rows
-    return [Frame(margin + c * (w + gap), margin + r * (h + gap), w, h)
+    rand_x, rand_y = MARGIN_MM / PAPER_MM[0], MARGIN_MM / PAPER_MM[1]
+    luft_x, luft_y = GAP_MM / PAPER_MM[0], GAP_MM / PAPER_MM[1]
+    usable_h = 1.0 - rand_y - bottom
+    w = (1.0 - 2 * rand_x - luft_x * (cols - 1)) / cols
+    h = (usable_h - luft_y * (rows - 1)) / rows
+    return [Frame(rand_x + c * (w + luft_x), rand_y + r * (h + luft_y), w, h)
             for r in range(rows) for c in range(cols)]
 
 
@@ -123,11 +135,12 @@ def build_layouts(caption_mm: float = 4.5) -> dict[str, Layout]:
     The caption size is a parameter because it changes the geometry: a taller
     band leaves less room for the pictures above it.
     """
-    margin, gap = .035, .022
+    margin = MARGIN_MM / PAPER_MM[0]               # for the full width frames
+    rand_y = MARGIN_MM / PAPER_MM[1]
     band = band_fraction(caption_mm)   # caption band along the bottom
 
-    grid = _cells(2, 2, margin, gap, bottom=band)
-    grid_full = _cells(2, 2, margin, gap)          # no band: text sits in a cell
+    grid = _cells(2, 2, bottom=band)
+    grid_full = _cells(2, 2, bottom=rand_y)        # no band: text sits in a cell
 
     return {
         "single": Layout(
@@ -138,15 +151,15 @@ def build_layouts(caption_mm: float = 4.5) -> dict[str, Layout]:
         ),
         "single_caption": Layout(
             id="single_caption", name="Einzelbild mit Text", shots=1,
-            frames=[_fit_aspect(Frame(margin, margin, 1 - 2 * margin,
-                                      1 - 2 * margin - band), CANVAS, FRAME_ASPECT)],
-            text_area=Frame(margin, 1 - band, 1 - 2 * margin, band - margin),
+            frames=[_fit_aspect(Frame(margin, rand_y, 1 - 2 * margin,
+                                      1 - rand_y - band), CANVAS, FRAME_ASPECT)],
+            text_area=Frame(margin, 1 - band, 1 - 2 * margin, band - rand_y),
             description="Ein Bild, darunter Namen und Datum, Hintergrund als Rahmen",
         ),
         "grid4": Layout(
             id="grid4", name="Vier Bilder", shots=4,
             frames=[_fit_aspect(c, CANVAS, FRAME_ASPECT) for c in grid],
-            text_area=Frame(margin, 1 - band, 1 - 2 * margin, band - margin),
+            text_area=Frame(margin, 1 - band, 1 - 2 * margin, band - rand_y),
             description="Zwei mal zwei, darunter Namen und Datum",
         ),
         "grid3_text": Layout(
