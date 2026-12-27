@@ -25,8 +25,8 @@ from . import theme
 from .preview import create_preview
 from .sheets import LightCard, NoteOverlay, Overlay, PictureCard, StatusCard, overall
 from .widgets import (Banner, Button, CountdownText, Flash, Label, Panel, Picture,
-                      RoundedCorners, SvgView, TimeBar, Toast, place, put, put_centered,
-                      qr_svg)
+                      RoundedCorners, SvgView, TimeBar, Toast, load_picture,
+                      paint_shadow, place, put, put_centered, qr_svg)
 
 log = logging.getLogger(__name__)
 
@@ -129,6 +129,110 @@ ONLY_PICTURE = ("ready", "countdown", "capturing")
 #: abort button only appears there - review and result already have labelled
 #: buttons that say the same thing more plainly.
 ABBRECHBAR = ("ready", "await", "countdown", "capturing", "composing")
+
+
+class SheetProgress(QWidget):
+    """The sheet as it stands, between two shots of a series.
+
+    What used to be here was the live image, and then the shot just taken.
+    Both answer a question nobody asked. The question on this screen is
+    whether to repeat the last one or carry on, and to decide it a guest
+    needs to know two things: how the last one came out, and how many are
+    still to come.
+
+    So this is the sheet itself: the pictures already taken sit in their
+    places, the empty places carry the number of the shot that will land
+    there. Four boxes with a two, a three and a four in them say "three
+    more" without a word of text, in any language, from across the room.
+    """
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.frames: list[list[float]] = []
+        self.text_area: list[float] | None = None
+        self.shots: list[Path] = []
+        self.sheet: QPixmap | None = None
+        self.sheet_dark = False
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def set_plan(self, layout: dict[str, Any], shots: list[Path],
+                 sheet: QPixmap | None, dark: bool) -> None:
+        neu = (layout.get("frames") or [], layout.get("text_area"), list(shots), sheet, dark)
+        alt = (self.frames, self.text_area, self.shots, self.sheet, self.sheet_dark)
+        if neu == alt:
+            return
+        self.frames, self.text_area, self.shots, self.sheet, self.sheet_dark = neu
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        if not self.frames:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        blatt = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        weg = QPainterPath()
+        weg.addRoundedRect(blatt, 14, 14)
+        paint_shadow(p, blatt, 14, 10, 30, QColor(60, 50, 35), 0.16)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#EFEBE1"))
+        p.drawPath(weg)
+        if self.sheet is not None and not self.sheet.isNull():
+            p.save()
+            p.setClipPath(weg)
+            p.drawPixmap(blatt.toRect(), self.sheet)
+            p.restore()
+        # Dark ink on a pale sheet, pale on a dark one, so an empty place is
+        # visible on a night-blue Christmas design as well as on cream.
+        grund = QColor("#F4EFE6") if self.sheet_dark else theme.BONE
+        for i, f in enumerate(self.frames):
+            kasten = QRectF(blatt.left() + f[0] * blatt.width(),
+                            blatt.top() + f[1] * blatt.height(),
+                            f[2] * blatt.width(), f[3] * blatt.height())
+            radius = min(kasten.width(), kasten.height()) * 0.045
+            if i < len(self.shots):
+                self._picture(p, kasten, radius, self.shots[i])
+            else:
+                self._empty(p, kasten, radius, grund, i + 1)
+        if self.text_area:
+            self._caption(p, blatt, grund)
+        p.end()
+
+    @staticmethod
+    def _picture(p: QPainter, kasten: QRectF, radius: float, pfad: Path) -> None:
+        pm = load_picture(pfad, round(kasten.width()), round(kasten.height()), cover=True)
+        feld = QPainterPath()
+        feld.addRoundedRect(kasten, radius, radius)
+        p.save()
+        p.setClipPath(feld)
+        if pm.isNull():
+            p.fillPath(feld, QColor("#DCD6C9"))
+        else:
+            p.drawPixmap(kasten.toRect(), pm)
+        p.restore()
+
+    @staticmethod
+    def _empty(p: QPainter, kasten: QRectF, radius: float,
+               grund: QColor, nummer: int) -> None:
+        """A place still to be filled, with the number of the shot that fills it."""
+        p.setPen(QPen(theme.with_alpha(grund, 0.35), 3, Qt.PenStyle.DashLine))
+        p.setBrush(theme.with_alpha(grund, 0.13))
+        p.drawRoundedRect(kasten, radius, radius)
+        p.setPen(theme.with_alpha(grund, 0.55))
+        p.setFont(theme.font(kasten.height() * 0.52, bold=True))
+        p.drawText(kasten, Qt.AlignmentFlag.AlignCenter, str(nummer))
+
+    def _caption(self, p: QPainter, blatt: QRectF, grund: QColor) -> None:
+        b = self.text_area or []
+        feld = QRectF(blatt.left() + b[0] * blatt.width(), blatt.top() + b[1] * blatt.height(),
+                      b[2] * blatt.width(), b[3] * blatt.height())
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.with_alpha(grund, 0.30))
+        for anteil, hoehe, versatz in ((0.46, 9, -9), (0.28, 6, 7)):
+            breit = feld.width() * anteil
+            p.drawRoundedRect(QRectF(feld.center().x() - breit / 2,
+                                     feld.center().y() + versatz, breit, hoehe),
+                              hoehe / 2, hoehe / 2)
 
 
 class FormatTile(QAbstractButton):
@@ -334,6 +438,13 @@ class GuestScreen(QWidget):
         place(self.usb_banner, theme.STAGE_W / 2 - 540, theme.STAGE_H / 2 - 190, 1080, 380)
         self.usb_banner.hide()
 
+        #: The sheet between two shots of a series, with the places still to
+        #: be filled. Behind the enlarged picture, never over it.
+        self.sheet_view = SheetProgress(self)
+        self.sheet_view.hide()
+        #: How far the series has come, in words, above the sheet.
+        self.progress = Label(self, theme.font(68, bold=True, spacing=2), theme.BONE)
+        self.progress.hide()
         self.result = Picture(self, radius=5, cover=False, shadow_alpha=0.22,
                               background=theme.INK_2)
         self.result.hide()
@@ -360,7 +471,7 @@ class GuestScreen(QWidget):
         self.kicker = Label(self, theme.font(42, bold=True, spacing=1), theme.BONE)
         # A tab on the bottom edge, not a pill in the middle of the picture:
         # see how the row is placed below.
-        self.start_btn = Button(self, shape="tab", radius=58,
+        self.start_btn = Button(self, shape="pill",
                                 bg=theme.AMBER, fg=theme.START_TEXT, border=None,
                                 font=theme.font(57, bold=True), text="START",
                                 subfont=theme.font(24, weight=QFont.Weight.DemiBold),
@@ -715,15 +826,17 @@ class GuestScreen(QWidget):
                 btn.hide()
         if state in ("review", "done"):
             self._render_result(view)
+            self._show_sheet(False)
         elif state == "await":
-            # The shot just taken instead of the live image, so the choice
+            # The sheet as it stands instead of the live image, so the choice
             # between repeating and carrying on is made with eyes open. The
-            # buttons keep standing on the bottom edge: the picture ends well
+            # buttons keep standing near the bottom edge: the sheet ends well
             # above them, so nothing covers a face.
-            if not self._render_shot(view):
+            if not self._render_sheet(view):
                 self.result.hide()
         else:
             self.result.hide()
+            self._show_sheet(False)
         self._render_actions(view)
         self._render_timebar(view)
 
@@ -798,6 +911,63 @@ class GuestScreen(QWidget):
             self.preview.setVisible(on)
         self.preview_corners.setVisible(on)
         self.preview_corners.raise_()
+
+    def _chosen_layout(self) -> dict[str, Any]:
+        """The format this run is using, as the session describes it."""
+        layouts = self.session.available_layouts()
+        passend = [lay for lay in layouts
+                   if lay["id"] == self.session.chosen_layout] or layouts
+        return passend[0] if passend else {}
+
+    def _show_sheet(self, on: bool) -> None:
+        """The sheet and the count above it together, never one alone."""
+        self.sheet_view.setVisible(on)
+        self.progress.setVisible(on)
+
+    def _render_sheet(self, view: dict[str, Any]) -> bool:
+        """How far the series has come, as the sheet it is going to be.
+
+        A guest is asked here whether to repeat the last shot or carry on,
+        and until now the screen gave them nothing to answer with: first the
+        live image, which shows the pose of this moment rather than the
+        picture that was taken, then the picture alone, which says nothing
+        about how many are still to come.
+
+        The sheet says both at once. The pictures taken sit in the places
+        they will be printed in, and every place still empty carries the
+        number of the shot that will fill it. Three boxes with a two, a
+        three and a four in them need no translation.
+        """
+        shots = [Path(s) for s in (view.get("shot_paths") or [])]
+        # A shot is written under another name and only moved to its own once
+        # it is whole, so a file that is there is a file that can be shown.
+        # Until it arrives the live image stays and the swap happens by
+        # itself a tick later.
+        if not shots or not shots[-1].exists():
+            self._show_live(True)
+            self._show_sheet(False)
+            return False
+        plan = self._chosen_layout()
+        frames = plan.get("frames") or []
+        if len(frames) < 2:
+            # A single picture is no series: there is nothing to count, and
+            # the shot fills the screen as it did before.
+            self._show_sheet(False)
+            return self._render_shot(view)
+        leinwand = plan.get("canvas") or [3, 2]
+        bild, dunkel = self._sheet_thumb()
+        self.sheet_view.set_plan(plan, shots, bild, dunkel)
+        hoehe = STAGE_H - 24
+        breite = hoehe * (leinwand[0] / leinwand[1])
+        place(self.sheet_view, (theme.STAGE_W - breite) / 2,
+              STAGE_TOP + (STAGE_H - hoehe) / 2, breite, hoehe)
+        self.progress.set_text(f"{len(shots)} von {len(frames)}")
+        place(self.progress, 0, 20, theme.STAGE_W, 76)
+        self._show_sheet(True)
+        self.sheet_view.lower()
+        self.result.hide()
+        self._show_live(False)
+        return True
 
     def _render_shot(self, view: dict[str, Any]) -> bool:
         """The shot just taken, while the series waits for the next one.
@@ -975,13 +1145,10 @@ class GuestScreen(QWidget):
             # How many pictures the chosen format takes, written under START.
             # It used to appear only when a single format was enabled; now the
             # chips above say which one is meant, so the number always fits.
-            layouts = self.session.available_layouts()
-            gewaehlt = self.session.chosen_layout
-            passend = [lay for lay in layouts if lay["id"] == gewaehlt] or layouts
-            count = passend[0]["shots"] if passend else 0
+            count = self._chosen_layout().get("shots", 0)
             row.append(self._start_sized(self._counter(1, count)))
         elif state == "await":
-            row.append(self._start_sized(self._counter(shot, shots)))
+            row.append(self._start_sized(self._counter(shot, shots), "WEITER"))
             if n_taken:
                 row.append((self.redo_btn, ROUND, ROUND))
         elif state == "review":
@@ -1054,19 +1221,26 @@ class GuestScreen(QWidget):
         for widget, w, h in row:
             mitte = cy
             if schwebt:
-                # Standing on the bottom edge of the screen, not floating in
-                # the middle of the live image. START runs all the way into
-                # the edge; everything round beside it keeps its margin, or it
-                # would look cut off. Children stand low in the frame, and the
-                # button used to sit exactly where their face was.
-                unten = theme.STAGE_H if widget is self.start_btn else theme.STAGE_H - FLOAT_LIFT
-                mitte = unten - h / 2
+                # Standing near the bottom edge of the screen, not floating in
+                # the middle of the live image: children stand low in the
+                # frame, and the row used to sit exactly where their faces
+                # were. START keeps the same margin as the round buttons
+                # beside it, because it is a stadium and half of it would be
+                # off the screen otherwise.
+                mitte = theme.STAGE_H - FLOAT_LIFT - h / 2
             put_centered(widget, x + w / 2, mitte, w, h)
             widget.show()
             x += w + ROW_GAP
 
-    def _start_sized(self, subline: str) -> tuple[QWidget, float, float]:
-        self.start_btn.set_text("START", subline)
+    def _start_sized(self, subline: str, word: str = "START") -> tuple[QWidget, float, float]:
+        """The big button, with the word that fits what it does.
+
+        It said START on every screen it appeared on, and on the second shot
+        of a series that is simply not true: nothing starts there, a run that
+        is already going carries on. A guest who reads START after the first
+        picture has to wonder whether the series was thrown away.
+        """
+        self.start_btn.set_text(word, subline)
         # Less padding when there is a subline, or the button hits the bottom.
         size = self.start_btn.natural_size(170, 26 if subline else 40)
         return self.start_btn, size.width(), size.height()

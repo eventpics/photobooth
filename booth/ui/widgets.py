@@ -408,7 +408,26 @@ class Picture(QAbstractButton):
 
 # -- overlays ------------------------------------------------------------------
 class CountdownText(QWidget):
-    """The big digit over the live image. Does not intercept touches."""
+    """The big digit over the live image. Does not intercept touches.
+
+    The digit is four hundred pixels tall and lands in the middle of the
+    picture, which is where the faces are. Filled in solid white it covered
+    them: at "3" a guest could not see whether they were in the frame, and
+    at "1" neither could anyone else.
+
+    So it is drawn as an outline. A heavy dark edge on the outside, a bright
+    line inside it, and only a breath of white in the middle. It reads from
+    across the room against anything, dark hair or a bright window, and the
+    heads behind it stay visible through it.
+    """
+
+    #: The outline, as a share of the type size, so the short word before the
+    #: countdown gets the same look at its own scale and not a digit's edge.
+    EDGE = 0.046
+    INNER = 0.017
+    #: How much of the digit is filled. Enough to hold it together as a
+    #: shape, little enough to see a face through.
+    FILL_ALPHA = 55
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -430,14 +449,25 @@ class CountdownText(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        p.setFont(self.medium if self.use_medium else self.big)
-        rect = QRectF(self.rect())
-        # A soft dark halo, so the digit reads on any background.
-        for dx, dy, a in ((0, 4, 60), (0, 2, 90), (-2, 2, 50), (2, 2, 50), (0, 8, 35)):
-            p.setPen(QColor(0, 0, 0, a))
-            p.drawText(rect.translated(dx, dy), Qt.AlignmentFlag.AlignCenter, self.text)
-        p.setPen(QColor(255, 255, 255))
-        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.text)
+        font = self.medium if self.use_medium else self.big
+        groesse = font.pixelSize() or 54
+        weg = QPainterPath()
+        weg.addText(0, 0, font, self.text)
+        kasten = weg.boundingRect()
+        mitte = QRectF(self.rect()).center()
+        weg.translate(mitte.x() - kasten.center().x(), mitte.y() - kasten.center().y())
+        # Outside in: the dark edge carries it over a bright window, the
+        # bright line inside carries it over dark hair, and one needs the
+        # other - a white outline alone disappears against a white wall.
+        rund = Qt.PenJoinStyle.RoundJoin
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(0, 0, 0, 205), groesse * self.EDGE,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, rund))
+        p.drawPath(weg)
+        p.setPen(QPen(QColor(255, 255, 255, 240), groesse * self.INNER,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, rund))
+        p.drawPath(weg)
+        p.fillPath(weg, QColor(255, 255, 255, self.FILL_ALPHA))
         p.end()
 
 
