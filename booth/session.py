@@ -717,13 +717,14 @@ class BoothSession:
         Keep it short: the guests should not stand dazzled for seconds on end,
         and the lamp should not heat for longer than necessary. It must not be
         too short either - a lamp addressed over radio needs its response
-        time.
+        time, and the kind of lamp says how long that is.
         """
         try:
             ms = float(self.config.section("gpio").get("light_ramp_ms", 400))
         except (TypeError, ValueError):
             ms = 400.0
-        return max(0.0, min(ms, 5000.0)) / 1000.0
+        return max(getattr(self.light, "rise_s", 0.0),
+                   max(0.0, min(ms, 5000.0)) / 1000.0)
 
     def _warten(self, bis: float) -> str:
         """Wait until a given moment.

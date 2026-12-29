@@ -334,6 +334,51 @@ backend.calibrate(tune_light=False)
 s._calibrated("")
 turn()
 check(s.measured_line.words.text().startswith("Passt."), "nach dem Einmessen steht da „Passt“")
+lens = s.controls["camera.lens_position"]
+check(lens.text() == "gemessen", "die Schärfe steht auf „gemessen“ und nicht auf einer Meterzahl")
+nudge("camera.lens_position", 1, 2)
+check(lens.text() == "2 Stufen näher" and s.back_to_measured.isEnabled(),
+      "von Hand verstellt zählt sie Stufen vom Gemessenen aus")
+backend.restore_measured()
+
+# Nothing to focus on, a blank wall for example.
+found, before = backend.camera.autofocus, controls["lens_position"]
+backend.camera.autofocus = lambda: {"ok": False, "settled": False, "note": "Nichts gefunden."}
+result = backend.calibrate(tune_light=False)
+s._calibrated("")
+turn()
+check(controls["lens_position"] == before and "Blatt Text" in s.measured_line.words.text(),
+      "ohne gefundene Schärfe bleibt die alte, und die Seite sagt, was fehlt")
+check(lens.hint[2] == "normal", "und nennt sie nicht gemessen")
+s.shot.open("calibrate")
+s.shot.running = True
+s.shot._done(result)
+check(s.shot.again.isVisible() and s.shot.again.text() == "Noch einmal",
+      "der Bildschirm bietet gleich einen zweiten Versuch an")
+s.shot.close_screen()
+backend.camera.autofocus = found
+
+# The lamp is off, or its radio link is not up yet.
+wired = backend.light
+
+
+class Lost(NoLight):
+    monitored = True
+
+
+backend.light = Lost(backend.config)
+backend.light.connected = False
+backend.LAMP_WAIT_S = 0.3
+result = backend.calibrate()
+s._calibrated("")
+turn()
+check("ohne sie" in result["lamp"]["note"] and "light" not in result
+      and "ohne die Leuchte" in s.measured_line.words.text(),
+      "ohne Leuchte wird gemessen, aber es steht auf dem Bildschirm und auf der Seite")
+backend.light = wired
+backend.calibrate(tune_light=False)
+s._calibrated("")
+turn()
 light = controls["exposure_time_us"] * controls["analogue_gain"]
 nudge("camera.exposure_bias_ev", 1, 2)
 now = controls["exposure_time_us"] * controls["analogue_gain"]

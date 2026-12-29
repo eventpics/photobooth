@@ -214,15 +214,21 @@ Wird keine Kamera gefunden, stimmt meist das Flachbandkabel oder dessen
 Ausrichtung nicht. Am Pi 3 und Pi 4 passt das 15-Pin-Kabel, am Pi 5 das Kabel von
 15 auf 22 Pin. Der Kamera liegen meist beide bei.
 
-**Einmessen.** Stell jemanden auf den echten Standabstand, dunkle den Raum ab
-und tippe in den Einstellungen unter „Kamera und Licht“ auf „Automatisch
-einmessen“. Es läuft in drei Schritten und dauert zusammen etwa zehn Sekunden.
-Die Box sucht sich zuerst das **Licht beim Foto** selbst: nicht das hellste,
-sondern das dunkelste, das Bewegung noch einfriert (Ziel 1/125 s). Darunter
-werden Belichtung, Weißabgleich und Fokus gemessen und bleiben fest. Danach gibt
-es nichts anzugleichen: Das Foto ist ein Bild aus demselben Datenstrom, den die
-Gäste auf dem Schirm sehen, und hat damit von sich aus die Helligkeit der
-Vorschau.
+**Einmessen.** Stell jemanden mit einem bedruckten Blatt in der Hand auf den
+echten Standabstand, dunkle den Raum ab und tippe in den Einstellungen unter
+„Kamera und Licht“ auf „Automatisch einmessen“. Die Box zählt fünf Sekunden
+herunter und misst dann etwa eine halbe Minute. Zuerst sucht sie sich das
+**Licht beim Foto** selbst: nicht das hellste, sondern das dunkelste, das
+Bewegung noch einfriert (1/100 s, den Rest gleicht eine Verstärkung bis vier
+aus). Darunter werden Belichtung, Weißabgleich und Schärfe gemessen und bleiben
+fest. Danach gibt es nichts anzugleichen: Das Foto ist ein Bild aus demselben
+Datenstrom, den die Gäste auf dem Schirm sehen, und hat damit von sich aus die
+Helligkeit der Vorschau.
+
+Eine Hundertstelsekunde und nicht kürzer, weil Lampen am Stromnetz hundertmal in
+der Sekunde flackern und der Sensor Zeile für Zeile belichtet: Alles Kürzere
+gibt Streifen. Länger wird die Zeit erst, wenn eine Verstärkung von acht nicht
+mehr reicht.
 
 Weil eine Belichtung nur zu der Helligkeit passt, unter der sie gemessen wurde,
 werden Licht und Belichtung zusammen übernommen. Der Ergebnisbildschirm zeigt
@@ -241,8 +247,16 @@ Foto selbst suchen** (`light_auto_search`). Es schaltet sich ab, sobald du das
 Licht beim Foto selbst verstellst. Dann wird nur unter deinem Wert gemessen, und
 das Ergebnis schlägt höchstens vor, mehr Licht zu geben.
 
-`LensPosition` ist in Dioptrien angegeben, also 1 geteilt durch die Entfernung
-in Metern: 2,0 m entsprechen 0,5, und 2,5 m entsprechen 0,4.
+Die **Schärfe** wird im Bild gemessen. Der Autofokus der Kamera meldet immer
+eine Entfernung, auch vor einer leeren Wand. Darum macht die Box bei elf
+Stellungen der Linse ein Bild und nimmt die, bei der das Nächste in der Mitte am
+meisten Einzelheiten zeigt. Findet sie nichts, sagt sie das und behält den alten
+Wert.
+
+`LensPosition` ist dem Namen nach in Dioptrien angegeben, also 1 geteilt durch
+die Entfernung in Metern. Mit dem Maßband nachprüfen lässt sich das nicht: Die
+Skala ist für jedes Camera Module 3 dieselbe und stimmt bei keinem genau. An der
+ersten Box ist 1,1, dem Namen nach 0,9 m, auf zwei Meter scharf.
 
 ### Ton
 

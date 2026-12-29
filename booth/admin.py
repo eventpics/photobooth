@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 from booth import palette
+from booth.hardware.camera import LENS_DEFAULT
 from booth.session import MAX_COPIES
 
 
@@ -52,12 +53,6 @@ def _slider(section, key, label, help_="", **kw):
     """A value you judge by looking at the picture, not by reading the number."""
     return {"section": section, "key": key, "label": label, "help": help_,
             "type": "slider", **kw}
-
-
-def _distance(section, key, label, help_="", **kw):
-    """Focus, shown in metres. Stored as dioptres, which is 1 divided by metres."""
-    return {"section": section, "key": key, "label": label, "help": help_,
-            "type": "distance", "min": 0.3, "max": 5.0, "step": 0.1, **kw}
 
 
 def _choice(section, key, label, options, help_="", nested="", **kw):
@@ -109,7 +104,7 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
         _slider("camera", "exposure_time_us", "Belichtungszeit",
                 "Kurz friert Bewegung ein, lang macht das Foto heller.",
                 min=1000, max=120000, step=500, unit="µs", log=True,
-                normal=(4000, 33000), nested="controls"),
+                normal=(4000, 17000), nested="controls"),
         _slider("camera", "analogue_gain", "Verstärkung",
                 "Mehr macht das Foto heller, aber auch körniger.",
                 min=1, max=16, step=0.1, normal=(1, 8), nested="controls"),
@@ -117,9 +112,14 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
                 min=0.5, max=4, step=0.05, nested="controls"),
         _slider("camera", "colour_gain_blue", "Blau", "Mehr wirkt kühler.",
                 min=0.5, max=4, step=0.05, nested="controls"),
-        _distance("camera", "lens_position", "Schärfe",
-                  "So weit stehen die Gäste von der Kamera weg.",
-                  normal=(1.5, 2.5), nested="controls"),
+        # Not in metres. The motor's scale is wrong by a factor of two on some
+        # modules, and a host who reads "0,9 m" while the guests stand at two
+        # corrects a setting that was right. The page counts it in steps from
+        # what was measured.
+        _slider("camera", "lens_position", "Schärfe",
+                "Näher heißt: näher an der Box. Das Einmessen findet die richtige Stelle.",
+                min=0, max=2, step=0.05, nudge=0.1, default=LENS_DEFAULT,
+                normal=(LENS_DEFAULT, LENS_DEFAULT), nested="controls"),
         _choice("camera", "noise_reduction", "Körnung glätten", [
             ("fast", "Wenig (normal)"),
             ("high", "Stark, Haut wird weich"),
@@ -224,8 +224,8 @@ ADVANCED: dict[str, list[dict[str, Any]]] = {
              min=1, max=20000, step=10, unit="Hz"),
         _num("gpio", "light_ramp_ms", "Vorlaufzeit des Lichts",
              "So lange vor dem Auslösen geht das Aufnahmelicht an. Kurz ist "
-             "angenehmer für die Gäste und spart Wärme; eine Leuchte, die über Funk "
-             "angesprochen wird, braucht mehr Vorlauf als eine am GPIO.",
+             "angenehmer für die Gäste und spart Wärme. Eine Godox bekommt immer "
+             "mindestens 700 ms, so lange braucht sie bis zur vollen Helligkeit.",
              min=100, max=2000, step=50, unit="ms"),
     ],
     "Licht": [
@@ -334,8 +334,8 @@ def _entries(booth_cfg: dict[str, Any]):
 def read_settings(config) -> dict[str, Any]:
     """Everything the settings area shows, in display units.
 
-    Per cent instead of 0..1, metres instead of dioptres, the key masked. The
-    web page and the native interface read the same thing.
+    Per cent instead of 0..1, the key masked. The web page and the native
+    interface read the same thing.
     """
     values: dict[str, Any] = {}
     for path, field in all_fields().items():
@@ -348,8 +348,6 @@ def read_settings(config) -> dict[str, Any]:
         raw = section.get(field["key"], field.get("default"))
         if field["type"] == "percent" and raw is not None:
             raw = round(float(raw) * 100)
-        elif field["type"] == "distance" and raw:
-            raw = round(1.0 / float(raw), 2)
         elif field["type"] == "secret":
             from .eventpics import maskieren  # noqa: PLC0415
             raw = maskieren(str(raw or ""))
@@ -428,7 +426,7 @@ def apply_settings(config, camera, payload: dict[str, Any]) -> dict[str, Any]:
                 value: Any = text
             elif field["type"] == "bool":
                 value = bool(raw)
-            elif field["type"] in ("number", "percent", "slider", "distance"):
+            elif field["type"] in ("number", "percent", "slider"):
                 if raw is None or raw == "":
                     raise ValueError("leer")
                 value = float(raw)
@@ -440,8 +438,6 @@ def apply_settings(config, camera, payload: dict[str, Any]) -> dict[str, Any]:
                     value = int(value)
                 if field["type"] == "percent":
                     value = round(value / 100.0, 3)
-                elif field["type"] == "distance":
-                    value = round(1.0 / max(0.05, value), 3)
             elif field["type"] == "choice":
                 value = str(raw if raw is not None else "")
                 if value not in [wert for wert, _ in field["options"]]:

@@ -1,7 +1,7 @@
 """Full screen for the test shot and for calibration.
 
 Whoever sets the box up is standing at the screen - directly under the camera
-and in the wrong light. So first a notice with a start button, then three
+and in the wrong light. So first a notice with a start button, then a few
 seconds to walk across, and only then the measurement or the shutter.
 Everything is large, because it is read from two metres away.
 """
@@ -20,13 +20,13 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWi
 from . import theme
 from .widgets import Picture
 
-COUNTDOWN_S = 3
-#: Calibration normally takes about five seconds. If nothing settles it can be
-#: up to forty - with no running display that would look like a crash.
-#: Measured on the booth at 11.7 seconds without the light search, matching
-#: the capture to the preview included. The limit is for the case where a step
-#: never settles.
-CALIBRATE_LIMIT_S = 75
+#: Seconds between the tap and the shutter or the measuring. Longer before a
+#: calibration: whoever tapped has to turn round and hold up a sheet as well.
+COUNTDOWN_S = {"photo": 3, "calibrate": 5}
+#: With no running display a calibration would look like a crash. It takes half
+#: a minute, with a lamp still connecting and a second look for the sharpness a
+#: good one. The limit is for the case where a step never comes back.
+CALIBRATE_LIMIT_S = 120
 
 STYLE = "* { font-family: " + theme.CSS_FAMILY + """; }
 QLabel { color: #F2F4F7; background: transparent; }
@@ -116,7 +116,6 @@ class ShotScreen(QWidget):
         self.step_seen = ""
         self.tick = QTimer(self)
         self.tick.timeout.connect(self._tick)
-        self.left = 0
         self.started = 0.0
         #: The value that "Altes Licht behalten" puts back.
         self._licht_vorher: float | None = None
@@ -174,15 +173,15 @@ class ShotScreen(QWidget):
     def open(self, mode: str) -> None:
         self.mode = mode
         self.title.setText("Testfoto" if mode == "photo" else "Automatisch einmessen")
+        self.again.setText("Noch eins" if mode == "photo" else "Noch einmal")
         self._say(
             self.hint,
             "Stell dich dorthin, wo später die Gäste stehen. Nach dem Start zählt die Box "
             "drei Sekunden herunter und löst dann mit dem vollen Aufnahmelicht aus."
             if mode == "photo" else
-            "Stell dich dorthin, wo später die Gäste stehen. Nach dem Start zählt die Box "
-            "drei Sekunden herunter und misst dann Belichtung, Weißabgleich und Fokus, mit "
-            "dem vollen Aufnahmelicht. Das dauert etwa eine halbe Minute, bitte still stehen "
-            "bleiben.")
+            "Stell dich dorthin, wo später die Gäste stehen, und halt ein Blatt mit Text vor "
+            "dich: Daran sieht die Box, was scharf ist. Nach dem Start zählt sie fünf Sekunden "
+            "herunter und misst dann etwa eine halbe Minute. Bitte so lange still stehen.")
         self._show_only(self.title, self.hint, self.go, self.close_btn)
         self.raise_()
         self.show()
@@ -198,20 +197,19 @@ class ShotScreen(QWidget):
         if self.running:
             return
         self.running = True
-        self.left = COUNTDOWN_S
-        self.count.setText(str(self.left))
+        self.count.setText(str(COUNTDOWN_S[self.mode]))
         self._say(self.busy, "")
         self._show_only(self.count)
         if self.mode == "photo":
             # For a test shot the sequence does its own counting and switches
             # the light as it goes; it starts straight away.
-            self._run(lambda: self.backend.test_shot(COUNTDOWN_S))
+            self._run(lambda: self.backend.test_shot(COUNTDOWN_S["photo"]))
         self.started = time.monotonic()
         self.tick.start(200)
 
     def _tick(self) -> None:
         elapsed = time.monotonic() - self.started
-        left = COUNTDOWN_S - int(elapsed)
+        left = COUNTDOWN_S[self.mode] - int(elapsed)
         if left > 0:
             self.count.setText(str(left))
             return
@@ -227,7 +225,7 @@ class ShotScreen(QWidget):
                 self._licht_suchen = True
                 self._run(lambda: self.backend.calibrate(tune_light=suchen))
             self._show_only(self.busy, self.clock)
-        waited = elapsed - COUNTDOWN_S
+        waited = elapsed - COUNTDOWN_S[self.mode]
         self.clock.setText(f"{round(waited)} s")
         if self.mode == "calibrate":
             # Which step is running, straight from the measurement. Silence is
@@ -240,7 +238,7 @@ class ShotScreen(QWidget):
         if self.mode == "calibrate" and waited > CALIBRATE_LIMIT_S:
             self.tick.stop()
             self.running = False
-            steckt = (self.backend.calibrate_progress().get("step") or "").lower()
+            steckt = self.backend.calibrate_progress().get("step") or ""
             woran = f" Letzter Schritt: {steckt}." if steckt else ""
             self._failed(f"Einmessen nach {round(waited)} Sekunden abgebrochen.{woran} "
                          "Die Box bitte neu starten und erneut einmessen.")
@@ -259,7 +257,7 @@ class ShotScreen(QWidget):
     def _done(self, result: dict) -> None:
         if not self.running:
             return
-        if self.mode == "photo" and time.monotonic() - self.started < COUNTDOWN_S:
+        if self.mode == "photo" and time.monotonic() - self.started < COUNTDOWN_S["photo"]:
             # The photo arrived before our own count finished - wait a moment.
             QTimer.singleShot(200, lambda: self._done(result))
             return
@@ -283,13 +281,15 @@ class ShotScreen(QWidget):
         self._licht_vorher = licht.get("before") if geaendert else None
         # After calibrating, only close: "Noch eins" would otherwise start a
         # second measurement before anyone has even looked at the picture.
-        # The one exception is the light: the box changed a setting by itself,
-        # so there has to be a way back.
+        # There are two exceptions. The light: the box changed a setting by
+        # itself, so there has to be a way back. And a step that failed: what
+        # helps against it is on the screen, and then it takes another go.
+        shown = [self.verdict, self.detail, self.values, self.close_btn]
+        if level == "bad":
+            shown.append(self.again)
         if geaendert:
-            self._show_only(self.verdict, self.detail, self.values,
-                            self.revert, self.close_btn)
-        else:
-            self._show_only(self.verdict, self.detail, self.values, self.close_btn)
+            shown.append(self.revert)
+        self._show_only(*shown)
         self.on_calibrated(values)
 
     def _licht_zurueck(self) -> None:
@@ -318,7 +318,8 @@ class ShotScreen(QWidget):
         w = result.get("white_balance") or {}
         f = result.get("focus") or {}
         problems = []
-        for name, part in (("Belichtung", e), ("Weißabgleich", w), ("Fokus", f)):
+        for name, part in (("Leuchte", result.get("lamp") or {}), ("Belichtung", e),
+                           ("Weißabgleich", w), ("Schärfe", f)):
             if part.get("error"):
                 problems.append(f"{name}: {part['error']}")
             elif part.get("note"):
@@ -352,8 +353,8 @@ class ShotScreen(QWidget):
             values.append(f"Verstärkung {e['analogue_gain']}")
         if w.get("colour_gain_red") is not None:
             values.append(f"Weißabgleich R {w['colour_gain_red']} / B {w.get('colour_gain_blue')}")
-        if f.get("distance_m") is not None:
-            values.append(f"Scharf auf {f['distance_m']} m")
+        if f.get("ok"):
+            values.append("Schärfe gefunden")
         licht = result.get("light") or {}
         if licht and abs(licht.get("after", 0) - licht.get("before", 0)) > 0.005:
             values.append("Aufnahmelicht {} → {} %".format(

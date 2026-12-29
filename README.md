@@ -205,15 +205,21 @@ If no camera is found it is usually the ribbon cable or the way round it sits.
 The 15-pin cable fits a Pi 3 and Pi 4, the 15-to-22-pin cable a Pi 5. Cameras
 usually ship with both.
 
-**Calibrating.** Put somebody at the real standing distance, darken the room and
-tap **Automatisch einmessen** under **Kamera und Licht** in the settings. It runs
-in three steps and takes about ten seconds. The box first finds the **capture
-light** by itself: not the brightest, but the dimmest that still freezes movement
-(target 1/125 s). Exposure, white balance and focus are then measured under it
-and pinned down.
+**Calibrating.** Put somebody at the real standing distance, holding a sheet of
+printed text in front of them, darken the room and tap **Automatisch einmessen**
+under **Kamera und Licht** in the settings. The box counts down five seconds and
+then measures for about half a minute. It first finds the **capture light** by
+itself: not the brightest, but the dimmest that still freezes movement (1/100 s,
+with a gain of up to four making up for the rest). Exposure, white balance and
+focus are then measured under it and pinned down.
 There is nothing to match afterwards: the photograph is a frame of the stream
 the guests are looking at, so it has the brightness of the preview by
 construction.
+
+The frame is a hundredth of a second and not shorter because lamps on the mains
+flicker a hundred times a second, and the sensor exposes line by line. Anything
+shorter shows as stripes. Only when a gain of eight is not enough does the frame
+get longer.
 
 Because an exposure only fits the brightness it was measured under, light and
 exposure are taken together — the result screen shows what it found and offers
@@ -232,8 +238,16 @@ back if somebody has changed them by hand. **Licht beim Foto selbst suchen**
 move the capture light yourself. The measurement then happens under your value,
 and the result at most suggests giving more light.
 
-`LensPosition` is in dioptres, that is 1 divided by the distance in metres —
-2.0 m is 0.5, and 2.5 m is 0.4.
+**Focus** is measured in the picture. The camera's own autofocus always comes
+back with a distance, also from a blank wall. So the box takes a frame at eleven
+lens positions and picks the one at which the nearest thing in the middle has
+the most detail. If there is nothing to focus on, it says so and keeps the old
+value.
+
+`LensPosition` is nominally in dioptres, 1 divided by the distance in metres. Do
+not check it with a tape measure: the scale is the same for every Camera Module
+3 and fits none of them exactly. On the first booth 1.1, nominally 0.9 m, is
+what is sharp at two metres.
 
 ### Sound
 

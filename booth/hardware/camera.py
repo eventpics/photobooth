@@ -149,19 +149,16 @@ def _close(a: tuple[float, float], b: tuple[float, float], tolerance: float = 0.
 #: it is the house taste. The host moves it under "Bildhelligkeit".
 EXPOSURE_BIAS_EV = -0.25
 
-#: How far away a guest can plausibly be standing, in metres. The focus step
-#: of the calibration used to take whatever the motor settled on, and if
-#: nobody was standing at the mark it settled on the tripod, a hand or the
-#: far wall. One box went to the party focused at 0.9 m. Outside this range
-#: the measured value is dropped and the old one kept: a focus that is merely
-#: old beats one that is certainly wrong.
-LENS_RANGE_M = (1.2, 4.0)
-
 #: The longest frame a booth should choose on its own, in microseconds: a
-#: thirtieth of a second. Guests hold still for a countdown, so this is not
-#: a sports camera, but past a thirtieth a turning head is a smear. The box
-#: goes beyond it only when the gain below is already spent.
-SHARP_US = 33000
+#: hundredth of a second. It used to be a thirtieth, and there a head that
+#: turns slowly, ten centimetres in a second, already smears across six pixels
+#: at two metres. Now it is less than two.
+#:
+#: And not a hundred-and-twenty-fifth: lamps on the mains flicker a hundred
+#: times a second, and this sensor exposes line by line. A frame as long as one
+#: flicker gives every line the same light, a shorter one shows it as stripes.
+#: Where the mains run at sixty hertz, 8333 does the same.
+SHARP_US = 10000
 
 #: What the chip may do about grain. The numbers are libcamera's own
 #: (draft.NoiseReductionModeEnum) and are written out so this module does
@@ -169,18 +166,25 @@ SHARP_US = 33000
 _NOISE_MODES = {"off": 0, "fast": 1, "high": 2, "minimal": 3, "zsl": 4}
 
 #: As far as the gain is allowed to go instead. Grain, not blur: a grainy
-#: picture is still a picture of the evening, a smeared one is not. Sixteen
-#: is what the sensor offers and it is unusable; eight is where it stops
-#: being pretty but stays printable.
+#: picture is still a picture of the evening, a smeared one is not. Measured
+#: with a printed sheet, a gain of four costs a good tenth of the detail and
+#: eight a fifth. Sixteen is what the sensor offers, and there it is a quarter.
 GAIN_MAX = 8.0
 
-#: Where the booth is focused when nobody has measured it, in dioptres, which
-#: is one over the distance in metres. 0.556 is 1.8 m: the guests stand a good
-#: step behind the tripod, not at arm's length. The old 0.5 was close enough
-#: at 2 m, but a box that came out of the factory at 0.9 m, as this one did,
-#: has everybody standing in front of a blurred picture until someone finds
-#: this setting.
-LENS_DEFAULT = 0.556
+#: The least the sensor of the Camera Module 3 can do. Asked for one it takes
+#: this and says nothing, and the picture comes out an eighth too bright.
+GAIN_MIN = 1.123
+
+#: Where the lens stands when nobody has measured it. The unit is called
+#: dioptres, one over the distance in metres, but the scale is the same for
+#: every module and fits none of them exactly: on the first booth two metres
+#: were at 1.1 and not at 0.5. One is what libcamera falls back to as well.
+#: Nothing but a measurement makes it right, see focus.py.
+LENS_DEFAULT = 1.0
+
+#: Frames to let pass once the lens reports its new position. It reports where
+#: it is going, not where it is.
+LENS_FRAMES = 2
 
 
 def exposure_bias(controls: dict) -> float:
@@ -264,16 +268,11 @@ def split_light(light: float, limit: float | None) -> tuple[float, float]:
         zeit = light / GAIN_MAX
         if limit:
             zeit = min(zeit, limit)
-    elif gain < 1.0:
+    elif gain < GAIN_MIN:
         # Bright enough that the sensor's own floor is already too much.
-        gain = 1.0
-        zeit = min(light, limit) if limit else light
+        gain = GAIN_MIN
+        zeit = light / GAIN_MIN
     return max(1.0, zeit), gain
-
-
-def lens_position_to_metres(position: float) -> float | None:
-    """LensPosition is given in dioptres, i.e. 1 / distance in metres."""
-    return None if position <= 0 else round(1.0 / position, 2)
 
 
 def build_libcamera_controls(settings: dict[str, Any], include_af: bool = False) -> dict[str, Any]:
@@ -325,7 +324,7 @@ def build_libcamera_controls(settings: dict[str, Any], include_af: bool = False)
         controls["AfMode"] = af_mode
         if af_mode == 0:
             # Manual focus is what a booth wants: guests always stand at the
-            # same distance, and a hunting autofocus in dim light misses.
+            # same distance, and an autofocus between two pictures may hunt.
             controls["LensPosition"] = float(settings.get("lens_position", LENS_DEFAULT))
 
     return controls
@@ -519,54 +518,81 @@ class PiCamera(CameraBase):
                 self.last_error = f"set_controls: {exc}"
                 log.exception("Applying camera controls failed")
 
-    def autofocus(self) -> dict[str, Any]:
-        """Run one autofocus cycle and report the position it settled on.
+    #: What to tell the host when the sharp position was not found: what
+    #: happened, and what helps. The old value stays in every case.
+    FOCUS_HELP = ("Die bisherige Schärfe bleibt. Stell dich an den Platz der Gäste, "
+                  "halt ein Blatt mit Text vor dich und miss noch einmal ein.")
+    FOCUS_NOTES = {
+        # The housing is here for a reason: the lens of the first booth could
+        # not move because the module touched it, and every picture was soft.
+        "blank": ("Die Box hat nichts gefunden, worauf sie scharf stellen kann. "
+                  f"{FOCUS_HELP} Bleibt es dabei, steht vielleicht die Kamera am "
+                  "Gehäuse an."),
+        "near": f"Da war jemand zu nah an der Box. {FOCUS_HELP}",
+        "moved": f"Beim Scharfstellen hat sich im Bild etwas bewegt. {FOCUS_HELP}",
+    }
 
-        The intended workflow: put someone at the real standing distance, run
-        this once, then copy the value into the manual field and lock it.
+    def autofocus(self) -> dict[str, Any]:
+        """Find the lens position at which the guests are sharp, and keep it.
+
+        Not with the autofocus of the camera. That one always comes back with
+        an answer, also from a blank wall, and nothing in the answer says
+        which of the two it was. Here every position is photographed and the
+        picture decides, see focus.py. What it found is then set and checked
+        on one more frame.
         """
         with self.lock:
             if self.picam2 is None:
                 raise RuntimeError("Kamera ist nicht gestartet")
             if not self.has_autofocus:
                 raise RuntimeError("Diese Kamera hat keinen Fokusmotor (z. B. HQ Camera).")
-        self._let_controls_land()
-        with self.lock:
-            self.picam2.set_controls({"AfMode": 1})
-            success = bool(self.picam2.autofocus_cycle())
-            metadata = self._metadata()
-        position = float(metadata.get("LensPosition", 0.0))
         controls = self.config.section("camera").setdefault("controls", {})
-        vorher = float(controls.get("lens_position", LENS_DEFAULT) or LENS_DEFAULT)
-        metres = lens_position_to_metres(position)
-        nah, weit = LENS_RANGE_M
-        if not success or metres is None or not (nah <= metres <= weit):
-            log.warning("Autofocus settled at %.3f dpt (%s m), outside %s - keeping %.3f",
-                        position, metres, LENS_RANGE_M, vorher)
-            controls["af_mode"] = 0
-            controls["lens_position"] = round(vorher, 3)
-            self.apply_controls(controls)
-            self.config.save()
-            return {
-                "ok": False,
-                "lens_position": round(vorher, 3),
-                "distance_m": lens_position_to_metres(vorher),
-                "measured_distance_m": metres,
-                "note": ("Der Fokus hat sich auf "
-                         f"{metres} m eingestellt, das liegt außerhalb von "
-                         f"{nah} bis {weit} m. Der bisherige Wert bleibt. "
-                         "Beim Einmessen sollte jemand dort stehen, wo später "
-                         "die Gäste stehen."),
-            }
+        self._let_controls_land()
+        # Twice, because one person walking past must not cost a calibration.
+        for _attempt in range(2):
+            found, why = self._search_focus()
+            if why != "moved":
+                break
         controls["af_mode"] = 0
-        controls["lens_position"] = round(position, 3)
+        if found is not None:
+            controls["lens_position"] = found.lens
         self.apply_controls(controls)
         self.config.save()
-        return {
-            "success": success,
-            "lens_position": round(position, 3),
-            "distance_m": lens_position_to_metres(position),
-        }
+        if found is None:
+            return {"ok": False, "settled": False, "reason": why,
+                    "lens_position": controls.get("lens_position", LENS_DEFAULT),
+                    "note": self.FOCUS_NOTES[why]}
+        return {"ok": True, "settled": True, "lens_position": found.lens,
+                "tiles": int(found.tiles.sum())}
+
+    def _search_focus(self) -> tuple[Any, str]:
+        """One pass over the lens positions: what was found, or why nothing was."""
+        from . import focus  # noqa: PLC0415 - needs numpy, which a desktop may not have
+
+        seen = [focus.structure(self._frame_at(lens)) for lens in focus.SWEEP]
+        found = focus.sharpest(focus.SWEEP, seen)
+        if found is None:
+            log.warning("Focus: nothing in the picture to focus on")
+            return None, "blank"
+        if found.lens > focus.NEAREST:
+            log.warning("Focus: sharp at %.3f, that is right at the box", found.lens)
+            return None, "near"
+        if not found.confirmed_by(focus.structure(self._frame_at(found.lens))):
+            log.warning("Focus: %.3f did not hold on the next frame", found.lens)
+            return None, "moved"
+        log.info("Focus: sharp at %.3f, %d tiles agree", found.lens, found.tiles.sum())
+        return found, ""
+
+    def _frame_at(self, lens: float, timeout: float = 3.0):
+        """One frame, taken once the lens has really arrived at this position."""
+        with self.lock:
+            self.picam2.set_controls({"AfMode": 0, "LensPosition": float(lens)})
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if abs(float(self._metadata().get("LensPosition", lens)) - lens) < 0.05:
+                break
+        self._let_controls_land(LENS_FRAMES)
+        return self.preview_array()
 
     def measure_white_balance(self, timeout: float = 14.0) -> dict[str, Any]:
         """Let the auto white balance settle once, then keep what it found.
@@ -686,14 +712,9 @@ class PiCamera(CameraBase):
     def measure_exposure(self, timeout: float = 14.0) -> dict[str, Any]:
         """Let auto exposure settle once, then keep the values it found.
 
-        Measured on the preview stream, which is not the mode the photograph
-        is taken in: the preview reads the sensor at 2304x1296 with pixels
-        combined, the still at 3888x2592 without, and at the same exposure
-        the still comes out darker. Measuring in the still mode instead was
-        tried and abandoned - the auto exposure needs 24 seconds to settle at
-        14 frames a second, which on its own overran the calibration's time
-        limit. `correct_for_still` afterwards closes the gap in about five
-        seconds by photographing instead of guessing.
+        Measured on the running stream, and the photograph is a frame of that
+        same stream: what fits here fits there. How the light is divided
+        between time and gain is not left to the camera, see split_light().
 
         Also reports the estimated illuminance in lux, which answers the
         question this whole build hinges on: is there enough light?
@@ -944,8 +965,7 @@ class MockCamera(CameraBase):
             f"Gain {settings.get('analogue_gain')}",
             f"AWB {'auto' if settings.get('awb_enable') else f'fix R{r_gain} B{b_gain}'}",
             f"Fokus {'manuell' if int(settings.get('af_mode', 0)) == 0 else 'auto'} "
-            f"LensPosition {settings.get('lens_position')} "
-            f"(~{lens_position_to_metres(float(settings.get('lens_position', LENS_DEFAULT)))} m)",
+            f"LensPosition {settings.get('lens_position', LENS_DEFAULT)}",
             datetime.now().strftime("%H:%M:%S.%f")[:-3],
         ]
         for index, text in enumerate(lines):
@@ -961,16 +981,12 @@ class MockCamera(CameraBase):
         self.last_error = None
 
     def autofocus(self) -> dict[str, Any]:
-        # Pretend the motor settled on the configured booth distance.
-        position = float(self.config.section("camera").get("controls", {})
-                         .get("lens_position", LENS_DEFAULT))
+        # Pretend that the lens already stood in the right place.
+        controls = self.config.section("camera").setdefault("controls", {})
         time.sleep(0.6)
-        return {
-            "success": True,
-            "lens_position": round(position, 3),
-            "distance_m": lens_position_to_metres(position),
-            "note": "Mock: kein echter Fokusmotor",
-        }
+        return {"ok": True, "settled": True,
+                "lens_position": round(float(controls.setdefault("lens_position",
+                                                                 LENS_DEFAULT)), 3)}
 
     def measure_white_balance(self, timeout: float = 14.0) -> dict[str, Any]:
         time.sleep(0.8)

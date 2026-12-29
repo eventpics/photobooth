@@ -1205,9 +1205,9 @@ class SettingsScreen(QWidget):
         messen.box.addSpacing(10)
         reihe = QHBoxLayout()
         reihe.setSpacing(28)
-        reihe.addWidget(label("Stell jemanden dorthin, wo später die Gäste stehen. Die Box "
-                              "stellt dann Belichtung, Farben und Schärfe ein, das gilt für "
-                              "den ganzen Abend.", "sub", wrap=True), 1)
+        reihe.addWidget(label("Stell jemanden mit einem Blatt Text dorthin, wo später die Gäste "
+                              "stehen. Die Box stellt Belichtung, Farben und Schärfe ein, das "
+                              "gilt für den ganzen Abend.", "sub", wrap=True), 1)
         reihe.addWidget(button("Automatisch einmessen", "action",
                                lambda: self._open_shot("calibrate")))
         messen.box.addLayout(reihe)
@@ -1245,7 +1245,7 @@ class SettingsScreen(QWidget):
         farben.addWidget(self._level("colour_gain_blue"))
         card.box.addLayout(farben)
         card.box.addSpacing(8)
-        card.box.addWidget(self._level("lens_position"))
+        card.box.addWidget(self._level("lens_position", self._focus_in_words))
         card.box.addSpacing(6)
         card.box.addWidget(hairline())
         card.box.addWidget(stacked([self._row(self.specs[key]) for key in
@@ -1270,6 +1270,16 @@ class SettingsScreen(QWidget):
             return "normal"
         wort = "Stufe" if abs(stufen) == 1 else "Stufen"
         return f"{abs(stufen)} {wort} {'heller' if stufen > 0 else 'dunkler'}"
+
+    def _focus_in_words(self, value: float) -> str:
+        """The lens as steps from where it belongs. The number means nothing."""
+        ctl = self.controls.get("camera.lens_position")
+        mark, _, name = ctl.hint if ctl is not None else (value, value, "normal")
+        stufen = round((value - mark) / self.specs["lens_position"]["nudge"])
+        if not stufen:
+            return name
+        wort = "Stufe" if abs(stufen) == 1 else "Stufen"
+        return f"{abs(stufen)} {wort} {'näher' if stufen > 0 else 'weiter weg'}"
 
     #: How strong the lamp of the first booth is when its pictures come out
     #: right. The other kinds are too different from each other for a figure.
@@ -1333,10 +1343,12 @@ class SettingsScreen(QWidget):
         for key in self.backend.MEASURED:
             wert = (gemessen or {}).get(key)
             ctl = self.controls.get(f"camera.{key}")
-            if ctl is None or not wert:
+            if ctl is None:
                 continue
-            zeigt = round(1 / wert, 2) if key == "lens_position" else wert
-            ctl.set_hint(zeigt, zeigt, "gemessen")
+            if wert:
+                ctl.set_hint(wert, wert, "gemessen")
+            elif ctl.spec.get("normal"):
+                ctl.set_hint(*ctl.spec["normal"], "normal")
         self.back_to_measured.setEnabled(self.backend.by_hand())
         such = self.controls.get("gpio.light_auto_search")
         if such is not None:
@@ -1356,6 +1368,12 @@ class SettingsScreen(QWidget):
         if found["changed"]:
             return (f"Eingemessen {wann}, seitdem ist das Licht beim Foto verstellt. "
                     "Bitte neu einmessen.", theme.WARN)
+        if not found.get("lamp", True):
+            return (f"Eingemessen {wann}, aber ohne die Leuchte. Bitte noch einmal, sobald "
+                    "sie an ist.", theme.WARN)
+        if not found.get("sharp", True):
+            return (f"Eingemessen {wann}, aber ohne die Schärfe. Bitte noch einmal, mit "
+                    "einem Blatt Text am Platz der Gäste.", theme.WARN)
         return f"Passt. Eingemessen {wann}.", theme.SAGE
 
     def _restore_measured(self) -> None:
@@ -2058,7 +2076,7 @@ class SettingsScreen(QWidget):
             ctl = Segments([(n, str(n)) for n in range(spec["min"], spec["max"] + 1)],
                            int(value if value is not None else spec["min"]), width=48)
             ctl.changed.connect(lambda v, p=path: self._value_changed(p, v))
-        elif kind in ("slider", "distance"):
+        elif kind == "slider":
             ctl = SliderControl(spec, value)
             ctl.changed.connect(lambda v, p=path: self._value_changed(p, v))
         elif kind in ("number", "percent"):

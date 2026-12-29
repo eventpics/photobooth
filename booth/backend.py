@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 from booth.hardware import printer as printer_mod
 from booth.hardware import printer_setup
-from booth.hardware.camera import create_camera, exposure_bias
+from booth.hardware.camera import SHARP_US, create_camera, exposure_bias
 from booth.hardware.config import Config
 from booth.hardware.gpio import create_gpio
 from booth.hardware.leds import create_leds
@@ -476,10 +476,12 @@ class Backend:
         duty = float(self.config.section("gpio").get(key, 0.2))
         self.session._set_light(max(0.0, min(1.0, duty)))
 
-    #: What the light search aims for. 8 ms is 1/125 s, which freezes an arm
-    #: being thrown around, and it sits well under the 12 ms at which the
-    #: screen starts calling the light tight.
-    LIGHT_TARGET_US = 8000.0
+    #: What the light search aims for, as exposure time multiplied by gain: the
+    #: short frame of SHARP_US, with a gain of four making up for a dimmer
+    #: lamp. That much gain costs a good tenth of the detail and nobody sees it
+    #: on a print. This used to ask for the short frame without any gain, and
+    #: from two metres away only a lamp at full power delivers that.
+    LIGHT_TARGET_US = 4.0 * SHARP_US
     #: Close enough to stop searching. Chasing the last few per cent would
     #: cost another measurement for a difference nobody sees.
     LIGHT_TOLERANCE = 0.25
@@ -487,6 +489,21 @@ class Backend:
     LIGHT_MIN_DUTY = 0.05
     #: Measurements the search may spend. Each one costs a few seconds.
     LIGHT_TRIES = 3
+    #: How long a calibration waits for a lamp that is still being connected.
+    #: On a box that was only just switched on that takes half a minute.
+    LAMP_WAIT_S = 20.0
+
+    def _lamp_ready(self) -> bool:
+        """Whether the lamp can be told anything at all."""
+        light = self.light
+        if not getattr(light, "monitored", False):
+            return True
+        if not light.connected:
+            self._calibrate_step("Leuchte wird verbunden")
+            until = time.monotonic() + self.LAMP_WAIT_S
+            while not light.connected and time.monotonic() < until:
+                time.sleep(0.2)
+        return bool(light.connected)
 
     def _tune_capture_light(self, start: float, ramp_s: float) -> dict[str, Any]:
         """Find the dimmest capture light that still freezes movement.
@@ -536,7 +553,7 @@ class Backend:
         for _ in range(self.LIGHT_TRIES - 1):
             neu = duty * bedarf / self.LIGHT_TARGET_US
             neu = max(self.LIGHT_MIN_DUTY, min(1.0, neu))
-            if abs(neu - duty) < 0.03:
+            if abs(neu - duty) < max(0.03, 0.1 * duty):
                 break
             neu_bedarf = miss(neu)
             if neu_bedarf is None:
@@ -647,10 +664,19 @@ class Backend:
         """
         gpio_cfg = self.config.section("gpio")
         capture_duty = float(gpio_cfg.get("light_capture_duty", 1.0))
-        ramp_s = float(gpio_cfg.get("light_ramp_ms", 200)) / 1000.0
+        ramp_s = self.session._light_ramp_s()
         result: dict[str, Any] = {}
         self._calibrate_step("Licht wird gesucht" if tune_light else "Wird vorbereitet")
-        # The search raises the lamp until a moving hand is frozen. That is
+        lamp = self._lamp_ready()
+        if not lamp:
+            # Measured all the same: with a broken lamp the light of the room
+            # is what the evening has. But it has to be said, because once the
+            # lamp is back every picture would be far too bright.
+            tune_light = False
+            result["lamp"] = {"note": "Die Leuchte war nicht verbunden, gemessen wurde ohne "
+                                      "sie. Sobald sie an ist, bitte noch einmal einmessen."}
+            self.events.add("Einmessen: Leuchte nicht verbunden, ohne sie gemessen", "warn")
+        # The search sets the lamp so that a moving hand is frozen. That is
         # the right default for somebody setting up their first booth, and
         # the wrong one for a host who has already chosen how bright the
         # pictures should be - so it can be switched off and then nothing
@@ -676,8 +702,12 @@ class Backend:
             # looking at, so it is that brightness already.
             schritte = [("exposure", "Belichtung wird gemessen", camera.measure_exposure),
                         ("white_balance", "Weißabgleich wird gemessen",
-                         camera.measure_white_balance),
-                        ("focus", "Fokus wird gesucht", camera.autofocus)]
+                         camera.measure_white_balance)]
+            if camera.has_autofocus:
+                # Last, because it looks at the picture: by now that has the
+                # brightness it will have in the evening.
+                schritte.append(("focus", "Schärfe wird gesucht, bitte still stehen",
+                                 camera.autofocus))
             for name, sagen, func in schritte:
                 self._calibrate_step(sagen)
                 try:
@@ -687,19 +717,21 @@ class Backend:
                     result[name] = {"error": str(exc) or exc.__class__.__name__}
         finally:
             self.session._set_light(self.idle_light())
-        for name, label in (("exposure", "Belichtung"), ("white_balance", "Weißabgleich"),
-                            ("focus", "Fokus")):
+        for name, label, missed in (("exposure", "Belichtung", "kam nicht zur Ruhe"),
+                                    ("white_balance", "Weißabgleich", "kam nicht zur Ruhe"),
+                                    ("focus", "Schärfe", "nicht gefunden")):
             step = result.get(name) or {}
             if step.get("error"):
                 self.events.add(f"Einmessen: {label} fehlgeschlagen: {step['error']}", "error")
             elif step.get("settled") is False:
-                self.events.add(f"Einmessen: {label} kam nicht zur Ruhe, alter Wert bleibt",
-                                "warn")
+                self.events.add(f"Einmessen: {label} {missed}, alter Wert bleibt", "warn")
         exposure = result.get("exposure") or {}
+        sharp = bool((result.get("focus") or {}).get("ok"))
         if exposure.get("settled"):
-            self.events.add("Eingemessen: {} µs, Verstärkung {}, {} lx".format(
+            self.events.add("Eingemessen: {} µs, Verstärkung {}, {} lx{}".format(
                 exposure.get("exposure_time_us"), exposure.get("analogue_gain"),
-                exposure.get("lux")), "good")
+                exposure.get("lux"),
+                f", Linse {result['focus']['lens_position']}" if sharp else ""), "good")
         licht = result.get("light")
         if licht and abs(licht["after"] - licht["before"]) > 0.005:
             gpio_cfg["light_capture_duty"] = licht["after"]
@@ -713,7 +745,13 @@ class Backend:
             camera_cfg["measured"] = {
                 "at": round(time.time()), "light": self._photo_light(),
                 "exposure_bias_ev": exposure_bias(controls),
-                **{key: controls.get(key) for key in self.MEASURED}}
+                **{key: controls.get(key) for key in self.MEASURED},
+                # What was not found is not a measurement, even though a value
+                # is still in use.
+                "sharp": sharp or not camera.has_autofocus,
+                "lamp": lamp}
+            if not sharp:
+                camera_cfg["measured"]["lens_position"] = None
         self.config.save()
         return {"ok": True, **result}
 

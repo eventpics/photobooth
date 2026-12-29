@@ -55,6 +55,10 @@ class LightBase:
     #: whatever white it was bought as, and a slider for it would be a lie.
     tunable = False
 
+    #: Seconds from the command until the light is all there. The shutter
+    #: waits at least this long, whatever lead time the settings ask for.
+    rise_s = 0.0
+
     def __init__(self, config) -> None:
         self.config = config
         self.value = 0.0
@@ -282,6 +286,13 @@ class GodoxLight(LightBase):
     monitored = True
     tunable = True
 
+    #: Measured with the camera on the first booth: the lamp answers after a
+    #: tenth of a second, then climbs from 5 to 100 per cent in a straight
+    #: line that takes four tenths. That booth had a lead time of 0.2 seconds,
+    #: so every photograph was taken on the way up, at a fraction of the light
+    #: its exposure had been measured in.
+    rise_s = 0.7
+
     #: What the lamp is set to when nothing says otherwise. 5600 K is what a
     #: Godox leaves the factory on, so a box that never touches the setting
     #: behaves exactly as before.
@@ -478,6 +489,14 @@ class GodoxLight(LightBase):
                     self._gesendet = None
                     runde, verpasst = 0, 0
                     while not self._stop.is_set():
+                        # Cleared before the values are read, never after they
+                        # were sent. A change that comes in while a command is
+                        # on its way then rings again. The other way round it
+                        # was wiped out: "down" followed at once by "up" left
+                        # the lamp down until the next heartbeat, and whatever
+                        # was measured or photographed in those twenty seconds
+                        # was measured in the dark.
+                        self._changed.clear()
                         jetzt = (self._wanted, self.cct())
                         if self._gesendet != jetzt:
                             self._gesendet = jetzt
@@ -487,7 +506,6 @@ class GodoxLight(LightBase):
                             await leuchte.set_params(brightness=round(jetzt[0] * 100),
                                                      cct=jetzt[1])
                             self._verbindung(True)
-                        self._changed.clear()
                         try:
                             await asyncio.wait_for(self._changed.wait(),
                                                    timeout=self.HEARTBEAT_S)

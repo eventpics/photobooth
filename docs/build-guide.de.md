@@ -363,12 +363,12 @@ Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.
    Für den CP1500 gibt es in Gutenprint 5.3 noch keinen eigenen Treiber, der
    des CP1300 passt und druckt richtig. Danach steht der Drucker in den
    Einstellungen zur Auswahl.
-3. **Einmessen.** Stell jemanden dorthin, wo später die Gäste stehen, mach das
-   Licht wie am Abend und tippe unter „Kamera und Licht" auf „Automatisch
-   einmessen". Die Box sucht sich das Licht für das Foto und misst darunter
-   Belichtung, Weißabgleich und Fokus. Das dauert etwa zehn Sekunden. Sind dir
-   die Fotos danach zu hell oder zu dunkel, stellst du das gleich darunter bei
-   „Nach Geschmack" ein, es wirkt sofort.
+3. **Einmessen.** Stell jemanden dorthin, wo später die Gäste stehen, mit einem
+   bedruckten Blatt vor sich. Mach das Licht wie am Abend und tippe unter „Kamera
+   und Licht" auf „Automatisch einmessen". Die Box sucht sich das Licht für das
+   Foto und misst darunter Belichtung, Weißabgleich und Schärfe. Das dauert etwa
+   eine halbe Minute. Sind dir die Fotos danach zu hell oder zu dunkel, stellst
+   du das gleich darunter bei „Nach Geschmack" ein, es wirkt sofort.
 4. **EventPics.** Den API-Schlüssel des Events als QR-Code vor die Kamera
    halten. Danach Event und Album auswählen.
 5. **USB-Stick.** Einen Stick anstecken, die Box legt dort jede Aufnahme ab.

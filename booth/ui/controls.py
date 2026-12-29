@@ -469,8 +469,6 @@ class SliderControl(QWidget):
 
     def text(self) -> str:
         v = self.value
-        if self.spec.get("type") == "distance":
-            return f"{v:.1f} m".replace(".", ",")
         if self.spec.get("unit"):
             return f"{round(v)} {self.spec['unit']}"
         return f"{round(v * 100) / 100:g}".replace(".", ",")

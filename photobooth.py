@@ -16,9 +16,35 @@ should have received a copy of the licence along with this program; it is in
 the file LICENSE, and also at <https://www.gnu.org/licenses/>.
 """
 
+import os
 import sys
+from importlib import import_module
+from pathlib import Path
 
-from booth.ui.app import main
+#: A tool that needs the screen and the camera for itself is named in this file
+#: by whoever wants to run it. It counts for one start: the file is gone before
+#: the tool runs, so a crash or a power cut always ends with the booth again.
+RUN_ONCE = Path(__file__).resolve().parent / ".run-once"
+
+
+def booked_tool() -> str:
+    try:
+        name = RUN_ONCE.read_text(encoding="utf-8").strip()
+        RUN_ONCE.unlink()
+    except OSError:
+        name = ""       # the ordinary start: nobody booked anything
+    if name:
+        # Remembered here for a tool that starts itself again for the screen.
+        os.environ["PHOTOBOOTH_TOOL"] = name
+    return os.environ.get("PHOTOBOOTH_TOOL", "")
+
 
 if __name__ == "__main__":
+    tool = booked_tool()
+    if tool:
+        # "camera-test" is tools/camera_test.py. A name that does not exist
+        # ends this start, and the next one is the booth.
+        main = import_module("tools." + tool.replace("-", "_")).main
+    else:
+        from booth.ui.app import main
     sys.exit(main())

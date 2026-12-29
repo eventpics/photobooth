@@ -25,7 +25,7 @@
       "saturation": 1.0,
       "sharpness": 1.0,
       "af_mode": 0,
-      "lens_position": 0.556,
+      "lens_position": 1.0,
       "noise_reduction": "fast"
     },
     "sensor": "IMX708 (Camera Module 3 Standard, 76 Grad)",

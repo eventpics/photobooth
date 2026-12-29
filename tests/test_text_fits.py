@@ -203,6 +203,7 @@ import booth.backend as backend_module
 from booth.ui import controls, figures, guest, keyboard, log, pin, scan, settings, sheets
 from booth.ui import shot, splash, templates, widgets, window
 from booth.admin import all_fields
+from booth.hardware.camera import PiCamera
 from booth.overlays import BACKGROUNDS
 from booth.scenes import build_scenes
 
@@ -521,14 +522,16 @@ look("bild druck")
 
 # Every lamp there is, and every state the measuring can be in.
 lamp = backend.light
+type(lamp).tunable = True                # like the lamp of the first booth
 record = {"at": time.time() - 9e5, "light": backend._photo_light(), "exposure_bias_ev": -0.25,
           "exposure_time_us": 33000, "analogue_gain": 7.75, "colour_gain_red": 2.35,
-          "colour_gain_blue": 2.15, "lens_position": 0.541}
+          "colour_gain_blue": 2.15, "lens_position": 1.083, "sharp": True}
 camera_cfg = backend.config.section("camera")
-type(lamp).tunable = True                # like the lamp of the first booth
 for i, (found, lux, light) in enumerate((
         (None, None, "Leuchte nicht erreichbar: Bluetooth-Adresse fehlt"), (None, 123.4, ""),
-        (record, 123.4, ""), ({**record, "light": {"kind": "other"}}, 123.4, ""))):
+        (record, 123.4, ""), ({**record, "light": {"kind": "other"}}, 123.4, ""),
+        ({**record, "lens_position": None, "sharp": False}, 123.4, ""),
+        ({**record, "lamp": False}, 123.4, ""))):
     camera_cfg["measured"], camera_cfg["controls"]["calibrated_lux"] = found, lux
     lamp.note = light
     s.go("capture")
@@ -543,7 +546,7 @@ look("kamera feineinstellung")
 for path, spec in all_fields().items():
     level = s.controls.get(path)
     if isinstance(level, controls.LevelControl):
-        for value in (level.minimum, level.maximum):
+        for value in (level.minimum, level.minimum + level.step, level.maximum):
             level.set_value(value)
             look("kamera regler", picture=False)
 type(lamp).tunable = False
@@ -670,10 +673,14 @@ s.shot._show_only(s.shot.busy, s.shot.clock)
 look("aufnahme misst")
 measured = {"exposure": {"lux": 123.4, "exposure_time_us": 33000, "analogue_gain": 12.75},
             "white_balance": {"colour_gain_red": 2.35, "colour_gain_blue": 2.15},
-            "focus": {"distance_m": 1.85}, "light": {"before": 1.0, "after": 0.35}}
-for i, result in enumerate((measured, {**measured, "focus": {"error":
-        "Der Autofokus hat nicht scharf gestellt"}},
-        {"ok": False, "error": "Einmessen nach 75 Sekunden abgebrochen. Letzter Schritt: "
+            "focus": {"ok": True, "lens_position": 1.083},
+            "light": {"before": 1.0, "after": 0.35}}
+missed = [{**measured, "focus": {"ok": False, "note": note}}
+          for note in PiCamera.FOCUS_NOTES.values()]
+missed.append({**missed[0], "lamp": {"note": "Die Leuchte war nicht verbunden, gemessen wurde "
+               "ohne sie. Sobald sie an ist, bitte noch einmal einmessen."}})
+for i, result in enumerate((measured, *missed,
+        {"ok": False, "error": "Einmessen nach 120 Sekunden abgebrochen. Letzter Schritt: "
                                "helligkeit. Die Box bitte neu starten und erneut einmessen."})):
     s.shot.running = True
     s.shot._done(result)
