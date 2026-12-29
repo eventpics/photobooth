@@ -145,6 +145,9 @@ durchgefahren.
   langsam dreht. Kürzer als 1/100 s geht nicht ohne Streifen: Lampen am
   Stromnetz flackern hundertmal in der Sekunde. Den Rest gleicht die Verstärkung
   aus. Vier kostet gut ein Zehntel der Einzelheiten, acht ein Fünftel.
+  Geprüft am 30.12.2026 mit einer Person etwa 1,4 Meter vor der Box: Das Gesicht
+  bleibt auch beim Winken scharf, die Hand verwischt um rund 22 Pixel, im Druck
+  gut ein halber Millimeter. Bei 1/30 s wäre es mehr als eine Fingerbreite.
 - **Die Lichtsuche verlangt weniger Leuchte.** Sie wollte 1/125 s ganz ohne
   Verstärkung, das schafft auf zwei Meter nur die volle Leuchte. Jetzt rechnet
   sie mit einer Verstärkung von vier.
