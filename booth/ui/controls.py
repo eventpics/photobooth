@@ -14,8 +14,8 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QConicalGradient, QFont, QFontMetricsF, QImage,
                            QMouseEvent, QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QPushButton, QScrollArea, QScroller, QScrollerProperties,
-                               QSizePolicy, QVBoxLayout, QWidget)
+                               QLayout, QPushButton, QScrollArea, QScroller,
+                               QScrollerProperties, QSizePolicy, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
 from . import theme
@@ -1053,6 +1053,21 @@ def touch_scrolling(area: QScrollArea) -> None:
     scroller.setScrollerProperties(props)
 
 
+def clear(box: QLayout) -> None:
+    """Take everything out of a layout, and out of the rows inside it as well.
+
+    What is left in a row stays where it was, under whatever comes next, and
+    nobody sees it: every look at the colours once left fifty dots behind.
+    """
+    while box.count():
+        item = box.takeAt(0)
+        if item.widget() is not None:
+            item.widget().deleteLater()
+        elif item.layout() is not None:
+            clear(item.layout())
+            item.layout().deleteLater()
+
+
 class ChooserOverlay(QWidget):
     """A list to pick from, big enough for a fingertip.
 
@@ -1092,10 +1107,7 @@ class ChooserOverlay(QWidget):
 
     def ask(self, title: str, options: list[tuple[str, str]], current: str,
             on_done: Callable[[str], None]) -> None:
-        while self.box.count():
-            item = self.box.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        clear(self.box)
         self.head.setText(title)
         gewaehlt = None
         for value, name in options:
@@ -1235,10 +1247,7 @@ class ConfirmOverlay(QWidget):
     def ask(self, title: str, text: str, confirm: str,
             on_confirm: Callable[[], None], cancel: str = "Abbrechen",
             on_cancel: Callable[[], None] | None = None, danger: bool = True) -> None:
-        while self.box.count():
-            item = self.box.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        clear(self.box)
         head = label(title, "label")
         head.setStyleSheet("font-size: 24px; font-weight: 700;")
         self.box.addWidget(head)
@@ -1753,10 +1762,7 @@ class ColourPickerOverlay(QWidget):
 
     def ask(self, title: str, current: str, on_done: Callable[[str | None], None],
             none: str = "Aus dem Schema") -> None:
-        while self.box.count():
-            item = self.box.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        clear(self.box)
         head = label(title, "label")
         head.setStyleSheet("font-size: 22px; font-weight: 600;")
         self.box.addWidget(head)

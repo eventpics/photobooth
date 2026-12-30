@@ -30,8 +30,8 @@ from .controls import (AlignControl, Card, ChoiceControl, ChoiceTile, ChooserOve
                        FontControl, LevelControl, MenuRow, MoreColoursDot,
                        NumberControl, SchemeTile, Segments, SliderControl,
                        StateLine, TabStrip, TextControl, Toggle,
-                       button, field, grid, hairline, label, set_on, setting_row, stacked,
-                       step_head, style, tile_rows, touch_scrolling)
+                       button, clear, field, grid, hairline, label, set_on, setting_row,
+                       stacked, step_head, style, tile_rows, touch_scrolling)
 from .keyboard import KeyboardOverlay
 from .notice import WORDS, explained
 from .pictures import load
@@ -1759,10 +1759,7 @@ class SettingsScreen(QWidget):
 
     def _fill_light(self) -> None:
         """Refill the light step: after a change of lamp it looks different."""
-        while self.light_body.count():
-            item = self.light_body.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        clear(self.light_body)
         for path in ("gpio.light_idle_duty", "gpio.light_capture_duty", "light.cct"):
             self.controls.pop(path, None)
         lampe = self.backend.light
@@ -2308,10 +2305,7 @@ class SettingsScreen(QWidget):
         self.wlan_scan_btn.setEnabled(not busy and zustand.get("available", True))
         self.wlan_trennen_btn.setVisible(bool(zustand.get("connected")))
 
-        while self.wlan_liste.count():
-            item = self.wlan_liste.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        clear(self.wlan_liste)
         for i, netz in enumerate(netze):
             teile = [f"{netz['signal']} %"]
             teile.append("gesichert" if netz["secure"] else "offen")

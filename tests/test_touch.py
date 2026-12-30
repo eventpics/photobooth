@@ -647,6 +647,12 @@ check(not s.font_chooser.isVisible() and look(SAND).font == "script",
 s.more_colours.click()
 turn()
 check(s.colour_picker.isVisible(), "hinter dem letzten Punkt liegen alle anderen Farben")
+parts = len(s.findChildren(QWidget))
+for _ in range(5):
+    s.colour_picker._pick(None)
+    s.more_colours.click()
+    turn()
+check(len(s.findChildren(QWidget)) == parts, "und jedes Mal dieselben, von früher bleibt keiner übrig")
 s.colour_picker._pick("#2D7D46")
 turn()
 check(look(SAND).colour == "#2D7D46" and s.more_colours.selected
