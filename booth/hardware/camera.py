@@ -18,6 +18,7 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import CancelledError
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -44,6 +45,8 @@ class CameraBase:
 
     backend = "base"
     has_autofocus = False
+    #: How many frames have come in so far, None where nobody counts them.
+    frames: int | None = None
 
     def __init__(self, config, capture_dir: Path) -> None:
         self.config = config
@@ -63,6 +66,9 @@ class CameraBase:
 
     def stop(self) -> None:
         raise NotImplementedError
+
+    def revive(self) -> None:
+        """Start a sensor again from which no more frames come. Interface thread only."""
 
     # -- controls ----------------------------------------------------------
     def apply_controls(self, controls: dict[str, Any]) -> None:
@@ -351,12 +357,16 @@ def _lores_size(voll: tuple[int, int], wunsch: tuple[int, int]) -> tuple[int, in
 
 
 class CameraStalled(RuntimeError):
-    """The sensor stopped delivering frames."""
+    """The sensor stopped delivering frames. The text is for the guests."""
+
+    TEXT = "Die Kamera setzt gerade aus. Versucht es gleich noch einmal."
 
 
-#: Longest wait for the next frame's metadata. The sensor delivers thirty a
-#: second, so anything past a few seconds means it has stopped.
-FRAME_TIMEOUT_S = 5.0
+#: Longest wait for the next frame. The sensor delivers a dozen a second. When
+#: it stops, the window notices after five or six seconds and starts it again,
+#: and whoever is waiting gets the frame after all. This is for when that did
+#: not help.
+FRAME_TIMEOUT_S = 10.0
 
 #: How long libcamera itself waits for a frame before it gives the sensor up,
 #: in milliseconds. Its own answer is one second, and that is too short here:
@@ -394,9 +404,6 @@ class PiCamera(CameraBase):
         super().__init__(config, capture_dir)
         self.picam2 = None
         self._video_config = None
-        #: What the status panel needs to tell a stalled sensor from a slow one.
-        self.stalls = 0
-        self.stalled_at: float | None = None
         self._crop: tuple[int, int, int, int] | None = None
         self._writes: list[threading.Thread] = []
         self._write_errors: list[str] = []
@@ -500,6 +507,26 @@ class PiCamera(CameraBase):
                 self.picam2.close()
                 self.picam2 = None
 
+    @property
+    def frames(self) -> int | None:
+        """Counted by picamera2 as they come in, so nobody has to wait for one."""
+        return self.picam2.frames if self.picam2 is not None else None
+
+    def revive(self) -> None:
+        """Stop the sensor and start it again, the way it was.
+
+        Once libcamera has given it up ("Camera frontend has timed out"), it
+        stays dark until this. `self.lock` is left alone on purpose: somebody
+        is waiting for a frame inside of it, and frames only come in while
+        this thread is free to take them.
+        """
+        controls = build_libcamera_controls(self.config.section("camera").get("controls", {}),
+                                            include_af=self.has_autofocus)
+        self.picam2.cancel_all_and_flush()
+        self.picam2.stop()
+        self.picam2.set_controls({**self._video_config["controls"], **controls})
+        self.picam2.start()
+
     # -- waiting with a limit -------------------------------------------------------
     def _job(self, start, timeout: float, was: str):
         """Run a picamera2 call that waits for frames, but give up in time.
@@ -515,16 +542,17 @@ class PiCamera(CameraBase):
         waited on with a timeout. So the box now notices a dead sensor in
         seconds and says so, instead of standing there.
         """
-        job = start()
-        try:
-            return self.picam2.wait(job, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - TimeoutError and whatever else
-            self.stalled_at = time.time()
-            self.stalls += 1
-            log.error("Die Kamera antwortet nicht (%s, %.0f s gewartet)", was, timeout)
-            raise CameraStalled(
-                "Die Kamera liefert keine Bilder mehr. "
-                "Meist hilft nur ein Neustart der Box.") from exc
+        while True:
+            job = start()
+            try:
+                return self.picam2.wait(job, timeout=timeout)
+            except CancelledError:
+                # The sensor has been started again, see revive(). The frames
+                # come from now on, so ask for one again.
+                log.info("Asking the camera again (%s)", was)
+            except Exception as exc:  # noqa: BLE001 - TimeoutError and whatever else
+                log.error("Die Kamera antwortet nicht (%s, %.0f s gewartet)", was, timeout)
+                raise CameraStalled(CameraStalled.TEXT) from exc
 
     def _metadata(self, timeout: float = FRAME_TIMEOUT_S) -> dict:
         return self._job(lambda: self.picam2.capture_metadata(wait=False), timeout, "Messwerte")

@@ -28,6 +28,14 @@ log = logging.getLogger(__name__)
 #: Exit code the app uses to end itself on purpose, so that systemd restarts it.
 RESTART_CODE = 3
 
+#: So many looks in a row, one a second, without a new frame: the camera has
+#: stopped. libcamera gives the sensor up after four seconds by itself.
+DARK_LOOKS = 5
+
+#: So often within so many seconds the camera is started again. If it still
+#: stops after that, the whole booth is.
+REVIVALS, WITHIN_S = 3, 600
+
 
 class MainWindow(QWidget):
     def __init__(self, backend) -> None:
@@ -51,6 +59,14 @@ class MainWindow(QWidget):
         self.health = QTimer(self)
         self.health.timeout.connect(self._check_health)
         self.health.start(5000)
+        #: What the last looks at the camera have seen, and when it had to be
+        #: started again.
+        self.frames_seen: int | None = None
+        self.dark_looks = 0
+        self.revived: list[float] = []
+        self.camera_watch = QTimer(self)
+        self.camera_watch.timeout.connect(self._watch_camera)
+        self.camera_watch.start(1000)
 
     # -- self healing ----------------------------------------------------------------
     def _state_changed(self, state: str, previous: str | None) -> None:
@@ -59,14 +75,45 @@ class MainWindow(QWidget):
         elif state == "review":
             self.failures_in_row = 0
 
+    def _watch_camera(self) -> None:
+        """Start the camera again when no more frames come out of it.
+
+        A box that is overloaded for some seconds loses its camera: libcamera
+        gives the sensor up and never asks it again. Restarting the booth
+        helped as well, but took more than a minute, and two groups had stood
+        in front of it in vain before it even began. This way the live picture
+        stands still for some seconds, and a photograph comes that much later.
+        """
+        camera = self.backend.camera
+        frames = camera.frames
+        if frames is None or not camera.running:
+            return
+        if frames != self.frames_seen:
+            if self.dark_looks >= DARK_LOOKS:
+                self.backend.events.add("Die Kamera läuft wieder", "good")
+            self.frames_seen, self.dark_looks = frames, 0
+            return
+        self.dark_looks += 1
+        now = time.monotonic()
+        self.revived = [at for at in self.revived if now - at < WITHIN_S]
+        if self.dark_looks % DARK_LOOKS or len(self.revived) >= REVIVALS:
+            return
+        self.revived.append(now)
+        log.error("No frame for %d s, starting the camera again", self.dark_looks)
+        self.backend.events.add("Die Kamera ist stehen geblieben und wird neu gestartet", "warn")
+        try:
+            camera.revive()
+        except Exception:  # noqa: BLE001 - there is still the restart of the booth
+            log.exception("Could not start the camera again")
+
     def _check_health(self) -> None:
         """Restart when the box can no longer take pictures by itself.
 
-        Two cases: the camera was unavailable at startup (still held by the
-        previous instance, for example), or two shots in a row failed - usually
-        a camera that stopped answering halfway through the evening. A restart
-        often gets it back either way. Only as a service, where systemd will
-        start it again, and only while nobody is using the box.
+        Three cases: the camera was unavailable at startup (still held by the
+        previous instance, for example), it stays dark although it has been
+        started again, or two shots in a row failed. A restart often gets it
+        back either way. Only as a service, where systemd will start it again,
+        and only while nobody is using the box.
         """
         if "INVOCATION_ID" not in os.environ:
             return
@@ -75,6 +122,8 @@ class MainWindow(QWidget):
         reason = None
         if self.guest.camera_lost() and time.monotonic() - self.started > 60:
             reason = "Kamera nicht erreichbar"
+        elif self.dark_looks > DARK_LOOKS and len(self.revived) >= REVIVALS:
+            reason = "Kamera liefert keine Bilder"
         elif self.failures_in_row >= 2:
             reason = f"{self.failures_in_row} Aufnahmen in Folge fehlgeschlagen"
         if reason is None:

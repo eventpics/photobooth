@@ -205,7 +205,7 @@ import booth.backend as backend_module
 from booth.ui import controls, figures, guest, keyboard, log, pin, scan, settings, sheets
 from booth.ui import shot, splash, templates, widgets, window
 from booth.admin import all_fields
-from booth.hardware.camera import PiCamera
+from booth.hardware.camera import CameraStalled, PiCamera
 from booth.overlays import BACKGROUNDS
 from booth.scenes import build_scenes
 
@@ -388,8 +388,9 @@ for note in ("Wird gedruckt …", "6 Bilder werden gedruckt …"):
     look(f"gaeste {note}")
 view("choose")
 look("gaeste auswahl")
-view("failed", error="Aufnahme ließ sich nicht rechtzeitig speichern")
-look("gaeste fehler")
+for error in ("Aufnahme ließ sich nicht rechtzeitig speichern", CameraStalled.TEXT):
+    view("failed", error=error)
+    look(f"gaeste fehler {error[:12]}")
 
 view("idle")
 g.camera_banner.show()

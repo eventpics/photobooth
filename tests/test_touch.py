@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import CancelledError, Future
 from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -29,6 +30,7 @@ app = QApplication([])
 
 import booth.backend as backend_module
 import booth.session as session_module
+from booth.hardware.camera import PiCamera
 from booth.hardware.light import NoLight
 from booth.later import later, wait_for_writes
 from booth.ui import guest, pictures, scan, settings, theme, window
@@ -991,6 +993,91 @@ check(until(lambda: session.state == "review", 30), "nach der dritten Aufnahme k
 check(begun == [2], "vorbereitet wurde es ein einziges Mal, vor der letzten Aufnahme")
 check(session.result_path.stat().st_size > 50_000, "und das Bild ist da")
 session.discard()
+
+# -- the camera stops halfway through the evening ----------------------------------------
+class Sensor:
+    """Stands in for the picamera2 of a real camera: frames, and jobs that wait for them."""
+
+    camera_controls: dict = {}
+
+    def __init__(self) -> None:
+        self.frames, self.jobs, self.done = 0, [], []
+
+    def capture_arrays(self, _names, wait):
+        self.jobs.append(Future())
+        return self.jobs[-1]
+
+    def wait(self, job, timeout):
+        return job.result(timeout)
+
+    def cancel_all_and_flush(self) -> None:
+        for job in self.jobs:
+            job.set_exception(CancelledError())
+        self.jobs = []
+        self.done.append("flush")
+
+    def frame(self) -> None:
+        self.frames += 1
+        for job in self.jobs:
+            job.set_result((["Bild"], {}))
+        self.jobs = []
+
+    def stop(self) -> None:
+        self.done.append("stop")
+
+    def set_controls(self, controls) -> None:
+        self.done.append(sorted(controls))
+
+    def start(self) -> None:
+        self.done.append("start")
+
+
+camera = PiCamera(backend.config, backend.capture_dir)
+camera.picam2, camera._video_config, camera.running = Sensor(), {"controls": {"FrameRate": 12}}, True
+sensor, mock = camera.picam2, backend.camera
+mock.stop()
+backend.camera, session.camera = camera, camera
+win.camera_watch.stop()                     # this test counts the seconds itself
+
+
+def seconds(count: int, frames: bool) -> None:
+    for _ in range(count):
+        if frames:
+            sensor.frame()
+        win._watch_camera()
+
+
+seconds(60, True)
+check(not sensor.done, "solange Bilder kommen, lässt die Box die Kamera in Ruhe")
+seconds(4, False)
+seconds(1, True)
+check(not sensor.done, "vier Sekunden ohne Bild sind noch kein Ausfall")
+taken: list = []
+threading.Thread(target=lambda: taken.append(camera._frame("main")), daemon=True).start()
+check(until(lambda: sensor.jobs), "jemand löst aus, und es kommt kein Bild")
+seconds(5, False)
+check(sensor.done[:2] == ["flush", "stop"] and sensor.done[-1] == "start"
+      and {"FrameRate", "ExposureTime", "ColourGains"} <= set(sensor.done[2]),
+      "nach fünf Sekunden startet die Box die Kamera neu, mit den eingemessenen Werten")
+check(until(lambda: sensor.jobs) and not taken, "wer auf sein Foto wartet, wartet weiter")
+seconds(1, True)
+check(until(lambda: taken) and taken[0][0] == "Bild", "und bekommt es, sobald sie wieder läuft")
+said = [each["text"] for each in backend.events.recent(2)]
+check(any("neu gestartet" in each for each in said) and any("läuft wieder" in each for each in said),
+      "beides steht in den Meldungen")
+
+ended: list = []
+os.environ["INVOCATION_ID"] = "test"
+window.QApplication = type("Ended", (), {"exit": staticmethod(ended.append)})
+sensor.done.clear()
+seconds(11, False)
+check(sensor.done.count("start") == 2, "bleibt sie dunkel, versucht es die Box noch zweimal")
+seconds(30, False)
+check(sensor.done.count("start") == 2, "dann lässt sie es sein")
+win._check_health()
+check(ended == [window.RESTART_CODE], "und startet sich selbst neu")
+window.QApplication = QApplication
+del os.environ["INVOCATION_ID"]
 
 print(f"\n{checks} Prüfungen, alle bestanden.")
 finish(0)
