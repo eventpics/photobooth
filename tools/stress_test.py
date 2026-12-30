@@ -184,6 +184,9 @@ class Driver:
         # tick to release its frames: if it stalls, so does the shot.
         self.lag_last = time.monotonic()
         self.lags: list[tuple[float, float]] = []
+        #: Where every thread stands while the interface does not answer.
+        self.stacks = (folder / "hangs.txt").open("a", encoding="utf-8")
+        self.watched_from = 0.0
         self.lag_timer = QTimer()
         self.lag_timer.timeout.connect(self._lag)
         self.lag_timer.start(20)
@@ -197,7 +200,15 @@ class Driver:
         late = now - self.lag_last
         if late > 0.12:
             self.lags = [*self.lags[-400:], (self.lag_last, now)]
+        if now - self.watched_from > 0.25:
+            # Written by a thread of the C library, so it comes even when
+            # Python itself is stuck. As long as this is called it stays quiet.
+            faulthandler.dump_traceback_later(self.HANG_S, repeat=True, file=self.stacks)
+            self.watched_from = now
         if late > self.HANG_S:
+            self.stacks.write(f"^^^ {time.strftime('%H:%M:%S')} {late:.1f} s, "
+                              f"{self.g.state}\n\n")
+            self.stacks.flush()
             self.record.write("hang", ms=round(late * 1000), state=self.g.state,
                               host=self.fidget.doing and (self.fidget.s.page or "start"),
                               before=list(self.finger.trail)[-3:])
@@ -399,10 +410,7 @@ class Driver:
         now, memory, system = time.monotonic(), meminfo(), self.b.sysmon
         gallery, stick = (self.b.journal.stats(sink) for sink in ("eventpics", "usb"))
         self.running = False
-        try:
-            handles = len(os.listdir("/proc/self/fd"))
-        except OSError:
-            handles = 0
+        handles = open_files()
         self.record.write(
             "series", n=self.series, phase=EVENING[min(self.phase, len(EVENING) - 1)][1],
             template=self.template, result=self.result, restless=self.restless,
@@ -415,7 +423,9 @@ class Driver:
             cma_mb=memory.get("CmaFree"), temp=system.temperature(), cpu=system.cpu_percent(),
             throttled=throttled(), lamp=self.b.light.note,
             lux=(self.g.status.get("light") or {}).get("lux"),
-            widgets=len(self.app.allWidgets()), threads=threading.active_count(), files=handles,
+            widgets=len(self.app.allWidgets()), threads=threading.active_count(),
+            files=sum(handles.values()), kinds_of_files=dict(handles.most_common(6)),
+            memory=memory_kinds(),
             gallery=[gallery["done"], gallery["pending"], gallery["failed"]],
             stick=[stick["done"], stick["pending"], stick["failed"]])
         low, high = EVENING[min(self.phase, len(EVENING) - 1)][2]
@@ -443,6 +453,46 @@ class Driver:
                           things=len(self.finger.kinds),
                           kinds=dict(self.finger.kinds.most_common(200)),
                           trouble=dict(self.errors.seen.most_common(40)))
+
+
+def open_files() -> Counter:
+    """What this program has open, by kind."""
+    found: Counter = Counter()
+    try:
+        for each in os.listdir("/proc/self/fd"):
+            try:
+                name = os.readlink(f"/proc/self/fd/{each}")
+            except OSError:
+                continue
+            found["".join(c for c in Path(name).name if not c.isdigit())[:24]] += 1
+    except OSError:
+        pass
+    return found
+
+
+def memory_kinds() -> dict[str, int]:
+    """What the memory of this program consists of, in megabytes."""
+    found = {}
+    try:
+        for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition(":")
+            if name in ("RssAnon", "RssFile", "RssShmem", "VmSwap"):
+                found[name] = int(value.split()[0]) // 1024
+        import ctypes  # noqa: PLC0415
+
+        class Info(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_size_t) for n in (
+                "arena", "ordblks", "smblks", "hblks", "hblkhd", "usmblks", "fsmblks",
+                "uordblks", "fordblks", "keepcost")]
+
+        ask = ctypes.CDLL("libc.so.6").mallinfo2
+        ask.restype = Info
+        info = ask()
+        found.update(heap=info.arena >> 20, large=info.hblkhd >> 20, used=info.uordblks >> 20,
+                     idle=info.fordblks >> 20)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return found
 
 
 # -- running it ----------------------------------------------------------------------------

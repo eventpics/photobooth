@@ -495,6 +495,8 @@ class Backend:
                 zustand = self.journal.state_for(Path(name).name, "eventpics")
             except Exception:  # noqa: BLE001 - a missing answer must not stop the screen
                 log.debug("Upload state for %s unreadable", name, exc_info=True)
+        if zustand is None and self.session.keeping(name):
+            zustand = "pending"         # kept, but not in the journal yet
         if zustand in ("pending", "working"):
             netz = self.eventpics_reachable()
             return {"state": "laeuft" if netz else "wartet"}
@@ -1333,18 +1335,11 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
         nur_blatt = bool(vorlage and vorlage.full_bleed and vorlage.shots == 1
                          and vorlage.text_area is None)
 
-        stamp = result.stem
-        for shot in [] if nur_blatt else shots:
-            if not shot.exists():
-                continue
-            z = ziele("shot")
-            if z:
-                journal.add(shot, "shot", z, session=stamp,
-                            taken_at=shot.stat().st_mtime, target=eventpics.destination())
-        z = ziele("result")
-        if z:
-            journal.add(result, "result", z, session=stamp,
-                        taken_at=result.stat().st_mtime, target=eventpics.destination())
+        pictures = [(each, "shot") for each in ([] if nur_blatt else shots) if each.exists()]
+        pictures.append((result, "result"))
+        journal.add_all([(path, kind, ziele(kind), path.stat().st_mtime)
+                         for path, kind in pictures if ziele(kind)],
+                        session=result.stem, target=eventpics.destination())
 
     session = BoothSession(config, camera, gpio, capture_dir, on_keep=_on_keep,
                            events=events, light=light, usb=usb)

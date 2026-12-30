@@ -137,7 +137,7 @@ class Finger:
 def picture(folder, name: str) -> None:
     """The screen as it is now, half the size."""
     try:
-        subprocess.Popen(["grim", "-s", "0.5", "-t", "jpeg", str(folder / f"{name}.jpg")],
+        subprocess.Popen(["grim", "-s", "0.5", "-l", "1", str(folder / f"{name}.png")],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass        # no grim, no picture

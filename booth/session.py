@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .choices import Choice, resolve as resolve_choices
+from . import memory
 from .layouts import compose
 from .overlays import build_background
 from .scenes import build_scenes
@@ -111,6 +112,8 @@ class BoothSession:
 
         self._lock = threading.RLock()
         self._thread: threading.Thread | None = None
+        #: Writes the last kept picture into the journal, named after it.
+        self._keeping: threading.Thread | None = None
         self._cancel = threading.Event()
         #: Aborted rather than merely ended: the shots taken so far are then
         #: deleted. Set on the UI thread, cleaned up on the session thread -
@@ -383,16 +386,31 @@ class BoothSession:
                 return {"ok": False, "error": "Gerade gibt es nichts zu behalten", "stale": True}
             self.state = DONE
             self._arm(self.settings.done_s)
-            result, shots = self.result_path, list(self.shot_paths)
-        if result:
-            self._merke_sitzung(result, shots)
+            result, shots, layout_id = self.result_path, list(self.shot_paths), self.layout_id
         self._note(f"Bild behalten: {result.name if result else '?'}", "good")
-        if self.on_keep and result:
+        if result:
+            # Not here: this is the interface, and the memory card is still
+            # busy with the pictures. It took up to four seconds, with a
+            # screen that did not answer. No daemon, so that a shutdown in
+            # this very moment waits for it.
+            self._keeping = threading.Thread(target=self._put_away, name=result.name,
+                                             args=(result, shots, layout_id))
+            self._keeping.start()
+        return {"ok": True, "state": DONE}
+
+    def _put_away(self, result: Path, shots: list[Path], layout_id: str | None) -> None:
+        """Write down what was kept, and where all of it still has to go."""
+        self._merke_sitzung(result, shots)
+        if self.on_keep:
             try:
-                self.on_keep(result, shots, self.layout_id)
+                self.on_keep(result, shots, layout_id)
             except Exception:  # noqa: BLE001 - a queue problem must not break the booth
                 log.exception("on_keep handler failed")
-        return {"ok": True, "state": DONE}
+
+    def keeping(self, name: str) -> bool:
+        """Whether this sheet is being written down at this moment."""
+        return self._keeping is not None and self._keeping.is_alive() \
+            and self._keeping.name == name
 
     def discard(self) -> dict[str, Any]:
         with self._lock:
@@ -917,6 +935,9 @@ class BoothSession:
             background = build_background(
                 layout.canvas, choice.design, self.result_dir / f"bg-{choice.design}.png")
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        return compose(layout, self.shot_paths, background_path=background,
-                       words=choice.words(settings),
-                       output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")
+        try:
+            return compose(layout, self.shot_paths, background_path=background,
+                           words=choice.words(settings),
+                           output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")
+        finally:
+            memory.give_back()

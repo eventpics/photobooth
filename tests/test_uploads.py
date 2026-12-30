@@ -92,7 +92,7 @@ def run(worker: SinkWorker, hours: float = 0.0) -> None:
     while True:
         while worker.step():
             pass
-        with worker.journal._connect() as db:
+        with worker.journal._open() as db:
             due = db.execute("SELECT MIN(not_before) FROM sink_state WHERE state != 'done' "
                              "AND not_before > ?", (clock.now,)).fetchone()[0]
         if due is None or due > end:

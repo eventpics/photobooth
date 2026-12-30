@@ -14,8 +14,9 @@ import logging
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 log = logging.getLogger(__name__)
 
@@ -59,40 +60,99 @@ class Journal:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        with self._connect() as db:
-            db.executescript(_SCHEMA)
+        self._kept: sqlite3.Connection | None = None
+        self._look_lock = threading.RLock()
+        self._looking: sqlite3.Connection | None = None
+        with self._open() as db:
             if "target" not in {row["name"] for row in db.execute("PRAGMA table_info(items)")}:
                 db.execute("ALTER TABLE items ADD COLUMN target TEXT")
 
+    @contextmanager
+    def _open(self) -> Iterator[sqlite3.Connection]:
+        """The journal, for one thread at a time. All of it counts, or none.
+
+        One connection for the whole evening. There used to be a new one for
+        every look, twice a second, and Python does not close those by itself:
+        each left two files and 150 kB behind until the next big clean-up. A
+        thousand open files are the limit, and then nothing opens any more.
+
+        One transaction, because the card is waited for at the end of each. A
+        kept series used to be a dozen of them, up to four seconds in all.
+        """
+        with self._lock:
+            if self._kept is None:
+                self._kept = self._connect()
+            db = self._kept
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+                db.execute("COMMIT")
+            except BaseException as exc:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                if isinstance(exc, sqlite3.Error):
+                    # Perhaps only this connection has had enough of the file.
+                    db.close()
+                    self._kept = None
+                raise
+
+    @contextmanager
+    def _look(self) -> Iterator[sqlite3.Connection]:
+        """The journal, only for reading, on a connection of its own.
+
+        The guest screen asks while a worker is writing. Behind the same lock
+        it would wait for the memory card along with the worker, and the
+        screen would stand still for as long.
+        """
+        with self._look_lock:
+            if self._looking is None:
+                self._looking = self._connect()
+            try:
+                yield self._looking
+            except sqlite3.Error:
+                self._looking.close()
+                self._looking = None
+                raise
+
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None,
+                             check_same_thread=False)
         db.row_factory = sqlite3.Row
         # WAL survives a power cut far better than the default journal mode.
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=FULL")
+        db.executescript(_SCHEMA)
         return db
 
     def add(self, path: Path, kind: str, sinks: Iterable[str],
             session: str = "", taken_at: float | None = None, target: str = "") -> int:
-        """Remember a picture and everywhere it still has to go.
+        """Remember one picture and everywhere it still has to go."""
+        return self.add_all([(path, kind, sinks, taken_at)], session, target)[0]
+
+    def add_all(self, pictures: Iterable[tuple[Path, str, Iterable[str], float | None]],
+                session: str = "", target: str = "") -> list[int]:
+        """Remember what belongs together: path, kind, sinks, time taken of each.
 
         `target` is the gallery of the evening. Pictures may wait for days
         until there is a network again, and by then the next event is often
         set up. They still belong to the party they were taken at.
         """
-        now = time.time()
-        with self._lock, self._connect() as db:
-            cur = db.execute(
-                "INSERT INTO items (path, kind, session, taken_at, created, target) "
-                "VALUES (?,?,?,?,?,?)",
-                (str(path), kind, session, taken_at or now, now, target))
-            item_id = int(cur.lastrowid)
-            for sink in sinks:
-                db.execute("INSERT OR REPLACE INTO sink_state "
-                           "(item_id, sink, state, attempts, not_before, updated) "
-                           "VALUES (?,?,?,0,0,?)", (item_id, sink, PENDING, now))
-        log.info("Journal: %s (%s) queued for %s", Path(path).name, kind, ", ".join(sinks))
-        return item_id
+        now, ids, said = time.time(), [], []
+        with self._open() as db:
+            for path, kind, sinks, taken_at in pictures:
+                cur = db.execute(
+                    "INSERT INTO items (path, kind, session, taken_at, created, target) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (str(path), kind, session, taken_at or now, now, target))
+                ids.append(int(cur.lastrowid))
+                for sink in sinks:
+                    db.execute("INSERT OR REPLACE INTO sink_state "
+                               "(item_id, sink, state, attempts, not_before, updated) "
+                               "VALUES (?,?,?,0,0,?)", (ids[-1], sink, PENDING, now))
+                said.append((Path(path).name, kind, ", ".join(sinks)))
+        for each in said:
+            log.info("Journal: %s (%s) queued for %s", *each)
+        return ids
 
     def claim_next(self, sink: str, strict_order: bool = False,
                    after: int = 0) -> dict[str, Any] | None:
@@ -109,7 +169,7 @@ class Journal:
         or not. The worker uses it to find out who is at fault.
         """
         now = time.time()
-        with self._lock, self._connect() as db:
+        with self._open() as db:
             row = db.execute(
                 "SELECT i.*, s.state, s.attempts, s.not_before FROM items i "
                 "JOIN sink_state s ON s.item_id = i.id "
@@ -126,7 +186,7 @@ class Journal:
     def done(self, item_id: int, sink: str, sent: bool = True) -> None:
         """Nothing owed any more, because it was `sent` or because it is gone."""
         now = time.time()
-        with self._lock, self._connect() as db:
+        with self._open() as db:
             db.execute("UPDATE sink_state SET state=?, last_error=NULL, updated=? "
                        "WHERE item_id=? AND sink=?", (DONE, now, item_id, sink))
             if sent:
@@ -141,7 +201,7 @@ class Journal:
         aside, and the others go past it.
         """
         now = time.time()
-        with self._lock, self._connect() as db:
+        with self._open() as db:
             row = db.execute("SELECT state, attempts FROM sink_state WHERE item_id=? AND sink=?",
                              (item_id, sink)).fetchone()
             attempts = (row["attempts"] if row else 0) + 1
@@ -156,7 +216,7 @@ class Journal:
 
     def step_aside(self, item_id: int, sink: str) -> None:
         """Another one went through right after this one failed: its own fault."""
-        with self._lock, self._connect() as db:
+        with self._open() as db:
             db.execute("UPDATE sink_state SET state=?, attempts=1, not_before=? "
                        "WHERE item_id=? AND sink=?",
                        (FAILED, time.time() + ALONE, item_id, sink))
@@ -164,13 +224,13 @@ class Journal:
 
     def wake(self, sink: str) -> int:
         """No more waiting: the network is back, or the access has changed."""
-        with self._lock, self._connect() as db:
+        with self._open() as db:
             return db.execute("UPDATE sink_state SET attempts=0, not_before=0 "
                               "WHERE sink=? AND state IN (?, ?) AND not_before>0",
                               (sink, PENDING, FAILED)).rowcount
 
     def stats(self, sink: str) -> dict[str, Any]:
-        with self._lock, self._connect() as db:
+        with self._look() as db:
             rows = db.execute("SELECT state, COUNT(*) n FROM sink_state WHERE sink=? "
                               "GROUP BY state", (sink,)).fetchall()
             counts = {r["state"]: r["n"] for r in rows}
@@ -199,7 +259,7 @@ class Journal:
         silently: guests saw an empty space where the QR code would appear,
         with nothing saying that anything was happening at all.
         """
-        with self._lock, self._connect() as db:
+        with self._look() as db:
             row = db.execute(
                 "SELECT s.state FROM sink_state s JOIN items i ON i.id = s.item_id "
                 "WHERE s.sink = ? AND i.path LIKE ? ORDER BY i.id DESC LIMIT 1",
@@ -208,6 +268,6 @@ class Journal:
 
     def start_over(self) -> None:
         """After a restart nothing is in flight, and everything gets a new chance."""
-        with self._lock, self._connect() as db:
+        with self._open() as db:
             db.execute("UPDATE sink_state SET state=?, attempts=0, not_before=0 WHERE state!=?",
                        (PENDING, DONE))

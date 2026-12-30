@@ -42,6 +42,9 @@ def booked_tool() -> str:
 
 
 if __name__ == "__main__":
+    from booth.memory import keep_little
+
+    keep_little()       # first, because it only counts for threads still to come
     tool = booked_tool()
     if tool:
         # "camera-test" is tools/camera_test.py. A name that does not exist
