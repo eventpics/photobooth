@@ -30,4 +30,7 @@ vendor/
 # The start and shutdown screens, rendered on the box for its own display.
 .splash-cache/
 
+# Finished memory cards, see tools/build-image.sh.
+dist/
+
 .DS_Store

@@ -43,6 +43,7 @@ NUR_AUF_DER_BOX=(
     --exclude='.venv'
     --exclude='venv'
     --exclude='vendor'                      # fetched by install-pi.sh
+    --exclude='dist'                        # finished memory cards
     --exclude='config.json'                 # holds the PIN and the API key
     --exclude='config.local.json'
     --exclude='godox-mesh-state.json'       # the lamp's mesh keys

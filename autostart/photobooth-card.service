@@ -1,0 +1,24 @@
+[Unit]
+Description=EventPics Photobooth memory card
+Documentation=file://@DIR@/autostart/card.sh
+# Before the booth reads its configuration, because this may change it, and
+# before it needs the room that the first start makes.
+Before=photobooth.service
+RequiresMountsFor=/boot/firmware
+# Any one of these is enough. Without them the script does not run at all,
+# which is every start but the first.
+ConditionPathExists=|/var/lib/photobooth/grow-card
+ConditionPathExistsGlob=|/boot/firmware/[Nn][Ee][Ww]-[Pp][Ii][Nn]*
+ConditionPathExists=|/boot/firmware/ssh-key.pub
+
+[Service]
+Type=oneshot
+ExecStart=-/bin/bash @DIR@/autostart/card.sh @DIR@ @USER@
+SyslogIdentifier=photobooth-card
+# A slow card of 256 GB takes its time, a booth that never starts would be worse.
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

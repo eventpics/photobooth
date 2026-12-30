@@ -113,12 +113,8 @@ echo "   ohne grafischen Startbildschirm"
 
 # Quieten the console. What disappears here is the four raspberries in the
 # top left, the kernel messages at boot and the service lines at shutdown -
-# everything that tells a guest there is a hobbyist computer in the box.
-#
-# Deliberately not "console=tty3": that would hide a genuine error too, and
-# somebody building their first box needs a message at exactly that moment.
-# "quiet" leaves errors standing and only clears away the routine. Everything
-# can be read back with  journalctl -b  regardless.
+# everything that tells a guest there is a hobbyist computer in the box. All
+# of it can be read back with  journalctl -b  regardless.
 #
 # The line is split into words and reassembled rather than rewritten in place:
 # that way every switch appears exactly once at the end, on a second run too,
@@ -127,11 +123,16 @@ echo "   ohne grafischen Startbildschirm"
 # come from systemd itself and need their own switch - which is exactly what
 # was still visible on the test box after raspberries and kernel messages had
 # gone.
-STILL="quiet loglevel=3 logo.nologo vt.global_cursor_default=0 systemd.show_status=0"
+#
+# The console itself moves to terminal 3. The booth lives on terminal 1, and
+# at shutdown the console would write over the picture that says when the plug
+# may be pulled. The README has the measurements.
+STILL="quiet loglevel=3 logo.nologo vt.global_cursor_default=0 systemd.show_status=error"
 rest=""
 for wort in $(cat "$FW/cmdline.txt"); do
     case "$wort" in
         quiet|loglevel=*|logo.nologo|vt.global_cursor_default=*|systemd.show_status=*) continue ;;
+        console=tty1) wort=console=tty3 ;;
     esac
     rest="$rest $wort"
 done

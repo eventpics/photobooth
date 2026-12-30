@@ -12,16 +12,17 @@ ORDNER="$(cd "$(dirname "$0")/.." && pwd)"
 BENUTZER="$(id -un)"
 UNITS=/etc/systemd/system
 
-#: Everything that starts by itself: the start screen, the touch bridge, the
-#: booth, the watchdog and the two halves of the shutdown screen.
-SERVICES=(photobooth-splash photobooth-touch photobooth photobooth-watchdog
-          photobooth-shutdown photobooth-shutdown-late)
+#: Everything that starts by itself: the start screen, the care for the memory
+#: card, the touch bridge, the booth, the watchdog and the two halves of the
+#: shutdown screen.
+SERVICES=(photobooth-splash photobooth-card photobooth-touch photobooth
+          photobooth-watchdog photobooth-shutdown photobooth-shutdown-late)
 
 # A fresh clone has no config.json: the file carries the PIN and the API key
 # and is therefore not in the repository. Everything below reads from it, and
 # so does the booth itself, so it is made here, once, from the example.
 if [ ! -f "$ORDNER/config.json" ] && [ -f "$ORDNER/config.example.json" ]; then
-    cp "$ORDNER/config.example.json" "$ORDNER/config.json"
+    install -m 600 "$ORDNER/config.example.json" "$ORDNER/config.json"
     echo "Konfiguration angelegt: config.json aus config.example.json"
 fi
 
