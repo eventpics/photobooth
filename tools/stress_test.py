@@ -29,11 +29,13 @@ import argparse
 import faulthandler
 import json
 import logging
+import mmap
 import os
 import random
 import signal
 import sqlite3
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 TESTS = ROOT / "captures" / "long-test"
+#: For files that must not touch the card. Only Linux has it.
+IN_MEMORY = "/dev/shm" if Path("/dev/shm").is_dir() else None
 
 #: The evening: minutes, what goes on, seconds between two groups, network.
 EVENING = [
@@ -137,13 +141,17 @@ class Record:
     def __init__(self, folder: Path) -> None:
         self.path = folder / "log.jsonl"
 
-    def write(self, event: str, **more) -> None:
+    def write(self, event: str, look=dict, **more) -> None:
+        """`look` finds out what takes a moment to find out.
+
+        None of it on the interface's thread, or the test finds hangs of its
+        own making.
+        """
         from booth.later import later  # noqa: PLC0415
 
-        line = json.dumps({"at": round(time.time(), 1), "event": event, **more},
-                          ensure_ascii=False)
-        # Not on the interface's thread, or the test finds hangs of its own making.
-        later(lambda: self._append(line))
+        at = round(time.time(), 1)
+        later(lambda: self._append(json.dumps({"at": at, "event": event, **more, **look()},
+                                              ensure_ascii=False)))
 
     def _append(self, line: str) -> None:
         with self.path.open("a", encoding="utf-8") as fh:
@@ -164,9 +172,14 @@ class Driver:
     #: The booth has to notice, and a host has to get from there to a new
     #: calibration.
     DAYLIGHT = ((0.0, 0.65), (0.1, 0.0))
+    #: With --cut no more pictures come out of the camera at these parts of the
+    #: test, as it happened once by itself: first while nobody is there, then
+    #: while a group is waiting for its photograph.
+    CUTS = ((0.25, "idle"), (0.55, "countdown"))
 
     def __init__(self, app, window, backend, record: Record, folder: Path,
-                 minutes: float, already: float = 0.0, dusk: bool = False) -> None:
+                 minutes: float, already: float = 0.0, dusk: bool = False,
+                 cut: bool = False) -> None:
         from PySide6.QtCore import QTimer  # noqa: PLC0415
 
         from tools.stress_fingers import Errors, Fidget, Finger, tame  # noqa: PLC0415
@@ -195,6 +208,8 @@ class Driver:
         self.last_state: str | None = None
         self.since = time.monotonic()
         self.over_since = 0.0
+        #: Pictures still to be uploaded, counted once the last group is gone.
+        self.waiting: int | None = None
         self.driver_errors = 0
         self.turn: list[str] = []
         self.seen: set[str] = set()
@@ -219,6 +234,9 @@ class Driver:
 
         backend.camera.capture_still = timed_capture
         self.dusk, self.daylight, self.said, self.said_at = dusk, 0.0, "", 0.0
+        self.cuts = [each for each in self.CUTS if cut and each[0] > already / minutes]
+        #: When the camera was cut off, and from which frame on it is back.
+        self.cut_at: tuple[float, int] | None = None
         shine = backend.light.set
         backend.light.set = lambda duty: shine(min(1.0, duty + self.daylight))
         send = backend.eventpics.upload
@@ -238,6 +256,12 @@ class Driver:
         self.waited, self.brought_in, self.asked_at = waited(), brought_in(), 0.0
         self.over = threading.Event()
         threading.Thread(target=self._watch, name="hangs", daemon=True).start()
+        #: The time of the last turn, for whoever watches from outside.
+        self.pulse = tempfile.TemporaryFile(dir=IN_MEMORY)
+        self.pulse.truncate(8)
+        self.beat = mmap.mmap(self.pulse.fileno(), 8)
+        if Path("/proc/self/task").is_dir():
+            threading.Thread(target=self._outside, name="outside", daemon=True).start()
         self.lag_timer = QTimer()
         self.lag_timer.timeout.connect(self._lag)
         self.lag_timer.start(20)
@@ -250,6 +274,7 @@ class Driver:
         from booth.later import later  # noqa: PLC0415
 
         now = time.monotonic()
+        struct.pack_into("d", self.beat, 0, now)
         late = now - self.lag_last
         if late > 0.12:
             self.lags = [*self.lags[-400:], (self.lag_last, now)]
@@ -277,12 +302,14 @@ class Driver:
         """
         from booth.later import later  # noqa: PLC0415
 
-        ram = "/dev/shm" if Path("/dev/shm").is_dir() else None
-        written = 0.0
+        written, named = 0.0, {threading.main_thread()}
         # Not straight onto the card: that may be what everybody is waiting for.
-        with tempfile.TemporaryFile(dir=ram, buffering=0) as page:
+        with tempfile.TemporaryFile(dir=IN_MEMORY, buffering=0) as page:
             while not self.over.wait(0.1):
                 now = time.monotonic()
+                for new in set(threading.enumerate()) - named:
+                    named.add(new)
+                    self._introduce(new)
                 if min(now - self.lag_last, now - written) < self.HANG_S - 0.1:
                     continue
                 written = now
@@ -292,6 +319,22 @@ class Driver:
                 page.seek(0)
                 stacks = page.read().decode("utf-8", "replace")
                 later(lambda stacks=stacks: self._note(stacks + "\n"))
+
+    @staticmethod
+    def _introduce(thread: threading.Thread) -> None:
+        """Tell the kernel what Python calls a thread, for the watcher outside."""
+        try:
+            Path(f"/proc/self/task/{thread.native_id}/comm").write_text(thread.name[:15], "utf-8")
+        except OSError:
+            pass            # it has just ended, or this is not Linux
+
+    def _outside(self) -> None:
+        """Take down what the watcher in tools/stress_watch.py says about each hang."""
+        with subprocess.Popen([sys.executable, "-SE", str(ROOT / "tools" / "stress_watch.py"),
+                               str(self.pulse.fileno())], pass_fds=[self.pulse.fileno()],
+                              stdout=subprocess.PIPE, text=True) as watcher:
+            for line in watcher.stdout or ():
+                self.record.write("stood", **json.loads(line))
 
     def _note(self, text: str) -> None:
         with (self.folder / "hangs.txt").open("a", encoding="utf-8") as fh:
@@ -303,7 +346,13 @@ class Driver:
                                 default=0.0))
 
     # -- the evening -------------------------------------------------------------------
+    def _waiting(self) -> int:
+        """How many pictures are still to be uploaded."""
+        return self.b.journal.stats("eventpics")["pending"] if self.b.eventpics.enabled() else 0
+
     def _next_phase(self, now: float) -> None:
+        from booth.later import later  # noqa: PLC0415
+
         online = self.online
         while now >= self.phase_ends and self.phase < len(EVENING):
             self.phase += 1
@@ -317,11 +366,10 @@ class Driver:
                           minutes=round((self.phase_ends - now) / 60, 1))
         if online != self.online:
             self.online = online
-            self.record.write("network", online=online,
-                              waiting=self.b.journal.stats("eventpics")["pending"])
+            self.record.write("network", lambda: {"waiting": self._waiting()}, online=online)
             if online:
                 # What the booth does itself as soon as it sees the network.
-                self.b.journal.wake("eventpics")
+                later(lambda: self.b.journal.wake("eventpics"))
 
     @property
     def rush(self) -> bool:
@@ -384,6 +432,7 @@ class Driver:
         if now >= self.phase_ends and self.phase < len(EVENING):
             self._next_phase(now)
         self._light(now)
+        self._cut(now, state)
         if self.fidget.doing:
             if not self.fidget.visit():
                 self.wait_until = time.monotonic() + 1.5
@@ -422,6 +471,25 @@ class Driver:
         if said != self.said and self.g.state == "idle" and self.b.guests_allowed.is_set():
             self.said, self.said_at = said, now
             self.record.write("notice", says=said, drift=self.b.drift.state())
+
+    def _cut(self, now: float, state: str) -> None:
+        """Take the camera away from the booth, and see how long it takes to get it back."""
+        camera = self.b.camera
+        if self.cut_at is not None:
+            since, back = self.cut_at
+            if camera.frames >= back:
+                self.cut_at = None
+                self.record.write("pictures-back", seconds=round(now - since, 1), state=state)
+        elif self.cuts and state == self.cuts[0][1] and not self.fidget.doing \
+                and (now - self.begun) / 60 / self.minutes >= self.cuts[0][0]:
+            self.cuts.pop(0)
+            if camera.frames is None:
+                return                  # a stand-in has none to lose
+            # Behind the back of picamera2, which goes on waiting for them. What
+            # was already under way still arrives.
+            camera.picam2.camera.stop()
+            self.cut_at = now, camera.frames + 8
+            self.record.write("cut", state=state)
 
     def _follow(self, state: str, previous: str | None, now: float) -> None:
         """Keep the books: where a series begins, and what became of it."""
@@ -511,27 +579,18 @@ class Driver:
         self.fidget.measured = True             # tried once, whatever came of it
 
     def _end_series(self) -> None:
-        now, memory, system = time.monotonic(), meminfo(), self.b.sysmon
-        gallery, stick = (self.b.journal.stats(sink) for sink in ("eventpics", "usb"))
+        now = time.monotonic()
         self.running = False
-        handles = open_files()
         self.record.write(
-            "series", n=self.series, phase=EVENING[min(self.phase, len(EVENING) - 1)][1],
+            "series", lambda: condition(self.b), n=self.series,
+            phase=EVENING[min(self.phase, len(EVENING) - 1)][1],
             template=self.template, result=self.result, restless=self.restless,
             seconds=round(now - self.series_start, 1), redos=self.redos,
             shots=[{key: info.get(key) for key in ("file", "duration_ms", "save_ms", "look")}
                    for info in self.shots],
             stalls_ms=[self.stall_ms(a, b) for a, b in self.captures],
-            rss_mb=rss_mb(), free_mb=memory.get("MemAvailable"),
-            swap_mb=memory.get("SwapTotal", 0) - memory.get("SwapFree", 0),
-            cma_mb=memory.get("CmaFree"), temp=system.temperature(), cpu=system.cpu_percent(),
-            throttled=throttled(), lamp=self.b.light.note,
-            lux=(self.g.status.get("light") or {}).get("lux"), drift=self.b.drift.state(),
-            widgets=len(self.app.allWidgets()), threads=threading.active_count(),
-            files=sum(handles.values()), kinds_of_files=dict(handles.most_common(6)),
-            memory=memory_kinds(),
-            gallery=[gallery["done"], gallery["pending"], gallery["failed"]],
-            stick=[stick["done"], stick["pending"], stick["failed"]])
+            lamp=self.b.light.note, lux=(self.g.status.get("light") or {}).get("lux"),
+            drift=self.b.drift.state(), widgets=len(self.app.allWidgets()))
         low, high = EVENING[min(self.phase, len(EVENING) - 1)][2]
         self.wait_until = now + random.uniform(low, high) * min(1.0, self.squeeze)
         self.restless = random.random() < self.RESTLESS
@@ -541,15 +600,18 @@ class Driver:
 
     def _finish(self, now: float) -> None:
         """The last group is gone. Wait for the uploads, then hand the booth back."""
+        from booth.later import later  # noqa: PLC0415
+
         self.over_since = self.over_since or now
-        waiting = self.b.journal.stats("eventpics")["pending"] if self.b.eventpics.enabled() else 0
-        if waiting and now - self.over_since < LAST_UPLOADS_S:
+        # None until it has been counted for the first time.
+        if self.waiting != 0 and now - self.over_since < LAST_UPLOADS_S:
+            later(lambda: setattr(self, "waiting", self._waiting()))
             self.wait_until = now + 2
             return
         self.timer.stop()
         self.write_presses()
         self.record.write("finished", series=self.series, driver_errors=self.driver_errors,
-                          waiting=waiting, rss_mb=rss_mb())
+                          waiting=self.waiting, rss_mb=rss_mb())
         self.app.exit(0)
 
     def write_presses(self) -> None:
@@ -597,6 +659,19 @@ def memory_kinds() -> dict[str, int]:
     except (OSError, AttributeError, ValueError):
         pass
     return found
+
+
+def condition(backend) -> dict[str, object]:
+    """How the box is doing: memory, heat, power, and how far the pictures are."""
+    memory, handles, system = meminfo(), open_files(), backend.sysmon
+    far = {name: [each["done"], each["pending"], each["failed"]] for name, each in (
+        ("gallery", backend.journal.stats("eventpics")), ("stick", backend.journal.stats("usb")))}
+    return dict(
+        far, rss_mb=rss_mb(), free_mb=memory.get("MemAvailable"),
+        swap_mb=memory.get("SwapTotal", 0) - memory.get("SwapFree", 0),
+        cma_mb=memory.get("CmaFree"), temp=system.temperature(), cpu=system.cpu_percent(),
+        throttled=throttled(), threads=threading.active_count(), files=sum(handles.values()),
+        kinds_of_files=dict(handles.most_common(6)), memory=memory_kinds())
 
 
 # -- running it ----------------------------------------------------------------------------
@@ -680,7 +755,8 @@ def notice(stage, minutes: float):
     return says
 
 
-def run(minutes: float, source: Path, into: str = "", dusk: bool = False) -> int:
+def run(minutes: float, source: Path, into: str = "", dusk: bool = False,
+        cut: bool = False) -> int:
     before = entries(TESTS / into) if into else []
     starts = [i for i, each in enumerate(before) if each["event"] == "start"]
     if starts and (len(starts) >= STARTS or before[starts[-1]].get("boot") != boot_id()):
@@ -751,10 +827,10 @@ def run(minutes: float, source: Path, into: str = "", dusk: bool = False) -> int
     if "INVOCATION_ID" in os.environ:
         # As a service it is started again after a crash, and then goes on.
         again.write_text(f"stress-test --minutes {minutes:g} --into {folder.name}"
-                         + (" --dusk" if dusk else "") + "\n", encoding="utf-8")
+                         + " --dusk" * dusk + " --cut" * cut + "\n", encoding="utf-8")
     drivers: list[Driver] = []      # held here, or Python would take it down
     QTimer.singleShot(int(8000 * min(1.0, 4 * minutes / WHOLE)) + 2000, lambda: drivers.append(
-        Driver(app, window, backend, record, folder, minutes, already, dusk)))
+        Driver(app, window, backend, record, folder, minutes, already, dusk, cut)))
     code = app.exec()
     for driver in drivers:
         driver.over.set()
@@ -854,11 +930,16 @@ def report(folder: Path) -> int:
               f"{sum(e['ms'] > 1000 for e in hangs)} Mal länger als eine ganze, am längsten "
               f"{worst['ms'] / 1000:.1f} s um {clock(worst['at'])} "
               f"({worst.get('host') or worst.get('state')})")
-        for e in sorted(hangs, key=lambda e: -e["ms"])[:5]:
+        for e in sorted(hangs, key=lambda e: -e["ms"])[:8]:
             print(f"  {time.strftime('%H:%M:%S', time.localtime(e['at']))} {e['ms']} ms "
                   f"({e.get('host') or e.get('state')}): {e.get('at_work', 0)} ms gerechnet, "
                   f"{e.get('queued', 0)} ms angestanden, {e.get('fetched', 0)} Mal Speicher "
                   f"nachgeladen, {e.get('read_mb', 0)} MB von den Karten")
+            for each in kinds.get("stood", []):
+                if abs(each["at"] - e["at"]) < 2:
+                    for who, what in each["who"].items():
+                        print(f"      {who}: " + ", ".join(
+                            f"{doing} {100 * n // each['looks']} %" for doing, n in what.items()))
     tenth = max(1, len(series) // 10)
     rss = [e["rss_mb"] for e in series]
     print(f"Speicher: am Anfang {statistics.median(rss[:tenth]):.0f} MB, am Ende "
@@ -879,6 +960,12 @@ def report(folder: Path) -> int:
         print(f"Hinweis auf der Startseite: um {clock(e['at'])} "
               + (f"„{WORDS[e['says']].card}“, Licht {e['drift']['stops']} Blenden, "
                  f"Farbe {e['drift'].get('colour')}" if e["says"] else "wieder weg"))
+    back = kinds.get("pictures-back", [])
+    for e in kinds.get("cut", []):
+        after = next((each for each in back if each["at"] >= e["at"]), None)
+        print(f"Kamera angehalten um {clock(e['at'])} ({e['state']}): "
+              + (f"nach {after['seconds']} Sekunden kamen wieder Bilder" if after
+                 else "sie kam nicht wieder"))
     light = kinds.get("light", [])
     for before, e in zip(light, light[1:]):
         says = "dark" if e["more"] < before["more"] else "bright"
@@ -947,11 +1034,13 @@ def main() -> int:
     parser.add_argument("--into", default="", help="setzt einen unterbrochenen Test fort")
     parser.add_argument("--dusk", action="store_true",
                         help="die Leuchte spielt Tageslicht, das zwischendurch verschwindet")
+    parser.add_argument("--cut", action="store_true",
+                        help="die Kamera setzt zwischendurch aus")
     parser.add_argument("--report", action="store_true",
                         help="zeigt, was beim letzten Test herauskam")
     args = parser.parse_args()
     if not args.report:
-        return run(args.minutes, args.config, args.into, args.dusk)
+        return run(args.minutes, args.config, args.into, args.dusk, args.cut)
     tests = sorted(p.parent for p in TESTS.glob("*/log.jsonl"))
     if not tests:
         print("Es gab noch keinen langen Test.")
