@@ -109,9 +109,12 @@ def close_over_picture(parent, *, on_click=None, icon_ratio: float = 0.40, shado
     with a white symbol, which reads on a bright wall and on a dark suit alike.
     One red and one grey X for the same gesture was a difference without a
     meaning.
+
+    The glass is dark whatever the scheme. It used to take the colour of the
+    text, and in the dark scheme that is white: a white X on white glass.
     """
-    return Button(parent, shape="circle", bg=theme.with_alpha(theme.BONE, 0.72),
-                  fg=QColor("#FFFFFF"), border=None, icon=theme.ICON_CLOSE,
+    return Button(parent, shape="circle", bg=theme.GLASS,
+                  fg=QColor("#FFFFFF"), border=QColor(255, 255, 255, 70), icon=theme.ICON_CLOSE,
                   icon_ratio=icon_ratio, shadow=shadow, on_click=on_click)
 
 
@@ -586,6 +589,10 @@ class GuestScreen(QWidget):
                                     "Kamerakabel prüfen und die Box neu starten.")
         place(self.camera_banner, PREVIEW[0] + 175, PREVIEW[1] + 300, PREVIEW[2] - 350, 300)
         self.camera_banner.setVisible(self.camera_lost())
+        #: What there is to say in front of the live image. Letters straight
+        #: on it vanish, pale ones on a white wall, dark ones in a dark room.
+        self.says = Banner(self, "", "")
+        place(self.says, PREVIEW[0] + 175, PREVIEW[1] + 300, PREVIEW[2] - 350, 300)
         # No stick, no pictures. This has to sit above everything, the live
         # image and the buttons included - otherwise somebody taps START and
         # wonders why nothing happens.
@@ -667,7 +674,7 @@ class GuestScreen(QWidget):
         self.copy_btns: list[Button] = []
         self.print_cancel = self._ghost("Zurück", lambda: self._print_step("ask"))
         self.done_btn = answer(self, text="Fertig", on_click=lambda: self._act("cancel"))
-        self.back_btn = self._ghost("Zurück", lambda: self._act("cancel"))
+        self.back_btn = answer(self, text="Zurück", on_click=lambda: self._act("cancel"))
         self.layout_btns: list[Button] = []
         #: The format switch at the top of the start screen. One chip per
         #: enabled format; with a single one enabled there is nothing to
@@ -691,7 +698,7 @@ class GuestScreen(QWidget):
         self.row_left.hide()
         self.row_right.hide()
         self.format_zoom = FormatZoom(self)
-        self.actions = [self.kicker, self.start_btn, self.redo_btn, self.keep_btn,
+        self.actions = [self.kicker, self.says, self.start_btn, self.redo_btn, self.keep_btn,
                         self.discard_btn, self.done_btn, self.back_btn,
                         self.print_yes, self.print_no, self.print_cancel]
         for w in self.actions:
@@ -734,9 +741,13 @@ class GuestScreen(QWidget):
 
         self.toast = Toast(self)
 
-    def _ghost(self, text: str, on_click) -> Button:
-        return Button(self, shape="pill", bg=None, fg=theme.DIM, border=theme.LINE, border_w=2,
+    def _ghost(self, text: str, on_click, bg=None) -> Button:
+        return Button(self, shape="pill", bg=bg, fg=theme.DIM, border=theme.LINE, border_w=2,
                       font=theme.font(20), text=text, shadow=None, on_click=on_click)
+
+    def _say(self, title: str, text: str) -> None:
+        self.says.set_text(title, text)
+        self.says.show()
 
     def _sync_light_buttons(self) -> None:
         """The three light buttons only exist when the box can dim the lamp.
@@ -1630,10 +1641,10 @@ class GuestScreen(QWidget):
                 self.done_btn.set_text("Fertig")
                 row.append((self.done_btn, PILL_W, PILL_H))
         elif state == "choose":
-            self.kicker.set_text("Was soll es werden?")
+            self._say("Was soll es werden?", "Tippt auf eine Vorlage.")
             layouts = self.session.available_layouts()
             while len(self.layout_btns) < len(layouts):
-                btn = self._ghost("", None)
+                btn = self._ghost("", None, bg=theme.INK_2)
                 btn.layout_id = None
                 btn.clicked.connect(lambda _=False, b=btn: self._act("start", b.layout_id))
                 self.layout_btns.append(btn)
@@ -1643,9 +1654,8 @@ class GuestScreen(QWidget):
                 size = btn.natural_size(44, 18)
                 row.append((btn, size.width(), size.height()))
         elif state == "failed":
-            self.kicker.set_text(view.get("error") or "Da ging etwas schief")
-            size = self.back_btn.natural_size(44, 18)
-            row.append((self.back_btn, size.width(), size.height()))
+            self._say("Das hat nicht geklappt", view.get("error") or "Versucht es noch einmal.")
+            row.append((self.back_btn, PILL_W, PILL_H))
 
         if not row:
             return

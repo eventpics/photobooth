@@ -634,7 +634,7 @@ class Banner(QWidget):
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         rect = QRectF(self.rect())
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(30, 25, 18, 225))
+        p.setBrush(theme.GLASS)
         p.drawRoundedRect(rect, 18, 18)
         p.setPen(QColor("#FFFFFF"))
         p.setFont(theme.font(40, bold=True))

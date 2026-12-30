@@ -106,7 +106,7 @@ class Notice(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(62, 54, 42, 235) if self.isDown() else QColor(30, 25, 18, 220))
+        p.setBrush(QColor(62, 54, 42, 235) if self.isDown() else theme.GLASS)
         p.drawRoundedRect(QRectF(self.rect()), 26, 26)
         middle = self.H / 2
         p.setBrush(QColor("#F5A524"))

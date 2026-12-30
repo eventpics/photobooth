@@ -12,9 +12,13 @@ Run it after changing the typeface, a text or the size of a box:
     python3 tests/test_text_fits.py
     python3 tests/test_text_fits.py --pictures /tmp/screens
 
-The second form also saves every screen, to look at them all. Needs no
-camera, no printer and no config.json, and leaves the booth's own journal,
-log and settings alone.
+    python3 tests/test_text_fits.py --scheme night
+
+The second form also saves every screen, to look at them all. The third walks
+through them in another colour scheme. In each one every text has to stand
+out from what it is written on: white letters on a white ground fit perfectly
+and still say nothing. Needs no camera, no printer and no config.json, and
+leaves the booth's own journal, log and settings alone.
 """
 from __future__ import annotations
 
@@ -35,11 +39,13 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from PIL import Image
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QFontInfo, QFontMetrics, QFontMetricsF,
                            QImage, QPainter, QPixmap, QRawFont)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QPushButton,
                                QStyle, QStyleOptionButton, QWidget)
+from shiboken6 import isValid
 
 app = QApplication([])
 
@@ -54,6 +60,16 @@ if "--pictures" in sys.argv:
 
 #: Room a drawn button keeps between its word and its edge, on each side.
 AIR = 10
+
+SCHEME = sys.argv[sys.argv.index("--scheme") + 1] if "--scheme" in sys.argv else ""
+
+#: How much letters have to stand out from their ground. theme.on() aims for
+#: 3.0, and a key that has nothing to do right now is a shade below that.
+STANDS_OUT = 2.8
+#: The texts painted in this look: who, where, in which colour. And those that
+#: have been compared with their ground already.
+painted: list = []
+compared: set = set()
 
 checked: set = set()
 faults: dict[str, str] = {}
@@ -109,6 +125,11 @@ def drawn(p: QPainter, widget: QWidget | QPixmap, where, *rest) -> None:
         return
     font = p.font()
     metrics = QFontMetricsF(font)
+    if isinstance(widget, QWidget) and widget.isEnabled() and p.opacity() == 1:
+        flags = int(rest[0]) if len(rest) > 1 else 0
+        spot = metrics.boundingRect(where, flags, text) if isinstance(where, QRectF) \
+            else metrics.tightBoundingRect(text).translated(QPointF(where))
+        painted.append((widget, p.transform().mapRect(spot), p.pen().color(), text))
     key = (type(widget).__name__, text, font.key(), str(where), widget.width())
     if key in checked:
         return
@@ -163,6 +184,63 @@ def watch_shortening(base):
     return Metrics
 
 
+def covered(widget: QWidget, window: QWidget, at) -> bool:
+    """Whether something else lies on top of this widget there."""
+    top = window.childAt(at)
+    if top is None or top is widget or top.isAncestorOf(widget) or widget.isAncestorOf(top):
+        return False
+    mine, other = widget, top
+    while not mine.parentWidget().isAncestorOf(top):
+        mine = mine.parentWidget()
+    while other.parentWidget() is not mine.parentWidget():
+        other = other.parentWidget()
+    order = mine.parentWidget().children()
+    return order.index(other) > order.index(mine)
+
+
+def stands_out(grabbed: QPixmap, window: QWidget, wall: str = "") -> None:
+    """Whether the letters painted just now can be told from what is under them."""
+    ratio = grabbed.devicePixelRatio()
+    image = grabbed.toImage().convertToFormat(QImage.Format.Format_RGB888)
+    picture = Image.frombuffer("RGB", (image.width(), image.height()), bytes(image.constBits()),
+                               "raw", "RGB", image.bytesPerLine(), 1)
+    for widget, spot, colour, text in painted:
+        if not isValid(widget) or not widget.isVisible() or not (
+                widget is window or window.isAncestorOf(widget)):
+            continue
+        spot = spot.intersected(QRectF(widget.visibleRegion().boundingRect()))
+        spot = QRectF(widget.mapTo(window, spot.topLeft().toPoint()), spot.size())
+        key = (text, colour.rgb(), str(spot), type(widget).__name__, wall)
+        if key in compared or spot.width() < 4 or spot.height() < 8 \
+                or covered(widget, window, spot.center().toPoint()):
+            continue
+        compared.add(key)
+        area = QRectF(spot.topLeft() * ratio, spot.size() * ratio).toAlignedRect() \
+            .intersected(image.rect())
+        if area.isEmpty():
+            continue
+        part = picture.crop((area.left(), area.top(), area.right() + 1, area.bottom() + 1))
+        pen = (colour.red(), colour.green(), colour.blue())
+        letters = every = 0
+        ground: dict = {}                # what shows through a pane is never one colour
+        for count, at in part.getcolors(part.width * part.height):
+            every += count
+            if max(abs(a - b) for a, b in zip(at, pen)) < 12:
+                letters += count
+            else:
+                place = ground.setdefault(tuple(part // 24 for part in at), [0, at])
+                place[0] += count
+        if not letters:
+            continue                     # it was painted over again in the meantime
+        # Letters never fill the box around them. If they seem to, the ground
+        # has their colour.
+        under = colour if letters > 0.9 * every else QColor(*max(ground.values())[1])
+        # The figures in the grey places of a sheet are meant to be faint.
+        if theme.contrast(colour, under) < (2.0 if text.isdigit() else STANDS_OUT):
+            fault(text, f"{colour.name()} auf {under.name()}, Kontrast nur "
+                        f"{theme.contrast(colour, under):.1f} ({type(widget).__name__})")
+
+
 def standard_widgets(window: QWidget) -> None:
     """The labels and buttons Qt draws itself, from the stylesheet."""
     for w in window.findChildren(QLabel) + window.findChildren(QPushButton):
@@ -175,6 +253,8 @@ def standard_widgets(window: QWidget) -> None:
             continue
         checked.add(key)
         borrowed(w.font(), re.sub(r"<[^>]*>", " ", text) if text.startswith("<") else text)
+        if w.isEnabled() and not text.startswith("<"):
+            painted.append((w, QRectF(w.contentsRect()), w.palette().color(w.foregroundRole()), text))
         if isinstance(w, QLabel):
             if text.startswith("<"):         # a line of the log, a small table
                 need = w.heightForWidth(w.width())
@@ -203,7 +283,7 @@ def standard_widgets(window: QWidget) -> None:
 # -- the booth, without its hardware and without its files ---------------------
 import booth.backend as backend_module
 from booth.ui import controls, figures, guest, keyboard, log, pin, scan, settings, sheets
-from booth.ui import shot, splash, templates, widgets, window
+from booth.ui import preview, shot, splash, templates, widgets, window
 from booth.admin import all_fields
 from booth.hardware.camera import CameraStalled, PiCamera
 from booth.overlays import BACKGROUNDS
@@ -221,6 +301,8 @@ work = Path(tempfile.mkdtemp(prefix="text-fits-"))
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
 cfg["app"].update(mock=True, capture_dir=str(work / "captures"))
 cfg["usb"]["enabled"] = False
+if SCHEME:
+    cfg.setdefault("theme", {})["scheme"] = SCHEME
 cfg["booth"].update(print_max_copies=6, guest_choices=(
     [{"scene": key} for key in build_scenes()]
     + [{"design": key, "layout": "grid4"} for key in BACKGROUNDS]
@@ -245,7 +327,23 @@ settings.SettingsScreen._wlan_arbeit = lambda self, *_: None
 settings.SettingsScreen._printer_task = lambda self, *_: None
 settings.SettingsScreen._eventpics_task = lambda self, *_: None
 
+
+
+class Wall(preview.MockPreview):
+    """The live picture, or one colour in its place."""
+
+    wall = None
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt name
+        if self.wall is None:
+            super().paintEvent(event)
+        else:
+            QPainter(self).fillRect(self.rect(), self.wall)
+
+
+preview.MockPreview = Wall
 backend = backend_module.build_backend(work / "config.json")
+theme.apply(backend.config)
 win = window.MainWindow(backend)
 win.resize(theme.STAGE_W, theme.STAGE_H)
 win.show()
@@ -265,8 +363,16 @@ def look(name: str, target: QWidget | None = None, picture: bool = True) -> None
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         app.processEvents()
     shown = target or win
+    painted.clear()
     grabbed = shown.grab()
     standard_widgets(shown)
+    stands_out(grabbed, shown)
+    if shown is win and g.preview.isVisible():
+        # Whoever puts words on the live picture does not know what is in it.
+        for wall in ("#FFFFFF", "#000000"):
+            preview.MockPreview.wall = QColor(wall)
+            stands_out(shown.grab(), shown, wall)
+        preview.MockPreview.wall = None
     # Whatever is scrolled out of sight was not painted just now.
     for w in shown.findChildren(QAbstractButton):
         if w.isVisible() and not isinstance(w, QPushButton):
@@ -487,7 +593,7 @@ s.preview_timer.stop()
 if PICTURES:
     s._compose_preview()
     patience = time.monotonic() + 6
-    while time.monotonic() < patience and s.preview_image.pixmap is None:
+    while time.monotonic() < patience and s.preview_image.sheet is None:
         app.processEvents()
         time.sleep(0.1)
 look("bild vorlagen")

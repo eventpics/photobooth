@@ -189,6 +189,11 @@ ERR_INK = QColor("#8E2B23")    # derived: bad as readable text
 LINE_2 = QColor("#CFD4DB")     # derived: the stronger hairline, around inputs
 PRESSED = QColor("#E5E7EB")    # derived: the fill of a button being held
 
+#: The ground of whatever stands on a picture, with white on it. Not part of
+#: the palette and the same in every scheme: what is behind it is a wall or a
+#: suit, and no scheme knows which.
+GLASS = QColor(30, 25, 18, 222)
+
 
 def apply(config=None) -> dict[str, str]:
     """Put a palette into effect. Call before anything is drawn.
