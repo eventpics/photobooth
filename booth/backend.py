@@ -253,7 +253,7 @@ def sheet_base(capture_dir: Path, choice: Choice, settings: Any,
 
 
 def warm_backgrounds(capture_dir: Path, layout_ids: list[str], size_mm: float,
-                     width: int = PREVIEW_W) -> int:
+                     width: int = PREVIEW_W, pause: Any = lambda: None) -> int:
     """Draw every background into the cache, at the sizes the settings use.
 
     Without this the host pays about half a second the first time they tap
@@ -261,6 +261,7 @@ def warm_backgrounds(capture_dir: Path, layout_ids: list[str], size_mm: float,
     Drawn here, in the quiet minutes after the start, all of them are ready.
     The paths and sizes must match what compose_sheet_preview and
     Backend.background_swatch ask for, or this warms a cache nobody reads.
+    `pause` is called before each of them and may take its time.
     """
     import dataclasses  # noqa: PLC0415
 
@@ -279,6 +280,7 @@ def warm_backgrounds(capture_dir: Path, layout_ids: list[str], size_mm: float,
     gezeichnet = 0
     for style in BACKGROUNDS:
         for canvas in canvases:
+            pause()
             build_background(canvas, style, out_dir / f"bg-{style}-{canvas[0]}.png")
             gezeichnet += 1
         build_background((360, 240), style, out_dir / f"swatch-{style}.png")
@@ -1261,6 +1263,7 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
                 name = choice.scene or choice.layout
                 if name in previews:
                     continue
+                session.wait_for_series()
                 preview = compose_sheet_preview(capture_dir, choice, settings)
                 if preview is not None:
                     previews[name] = ((choice, choice.words(settings)), preview)
@@ -1273,6 +1276,7 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
             for choice in choices:
                 voll = None if choice.scene else choice.template(settings)
                 if voll is not None and not voll.full_bleed and choice.design:
+                    session.wait_for_series()
                     build_background(voll.canvas, choice.design,
                                      capture_dir / "sessions" / f"bg-{choice.design}.png")
             # Only now, with the sheets that get used already drawn: the rest
@@ -1280,19 +1284,18 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
             # Every format, not only the released ones: the host designs
             # the others on the same page, and they cost nothing extra here
             # because the formats share their proportions.
-            anzahl = warm_backgrounds(capture_dir, list(build_layouts(mm)), mm)
+            anzahl = warm_backgrounds(capture_dir, list(build_layouts(mm)), mm,
+                                      pause=session.wait_for_series)
             log.info("Backgrounds drawn ahead: %d", anzahl)
             # The ages get their number painted in on first use. All three
             # dozen of them at once would hold up the page they stand on.
             for scene_id in build_scenes():
+                session.wait_for_series()
                 thumbnail(scene_id, capture_dir / "layouts")
             wanted = {sheet_base(capture_dir, c, settings, draw=False) for c in choices}
             log.info("Old sheets deleted: %d", drop_old_sheets(capture_dir, wanted))
         except Exception:  # noqa: BLE001 - a cold cache must never stop the booth
             log.debug("Preview warm-up failed", exc_info=True)
-
-    threading.Thread(target=_warm_layout_preview, name="preview-warmup",
-                     daemon=True).start()
 
     def _on_keep(result: Path, shots: list[Path], layout_id: str | None = None) -> None:
         """A picture is only queued once the guests decided to keep it.
@@ -1345,6 +1348,8 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
 
     session = BoothSession(config, camera, gpio, capture_dir, on_keep=_on_keep,
                            events=events, light=light, usb=usb)
+    threading.Thread(target=_warm_layout_preview, name="preview-warmup",
+                     daemon=True).start()
     guests_allowed = threading.Event()
     guests_allowed.set()
 

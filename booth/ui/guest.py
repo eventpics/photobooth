@@ -928,6 +928,7 @@ class GuestScreen(QWidget):
                 if offen is None:
                     return
                 blatt = None
+                self.session.wait_for_series()
                 try:
                     blatt = self.backend.sheet_base(offen)
                 except Exception:  # noqa: BLE001 - a cold cache must never stop the booth

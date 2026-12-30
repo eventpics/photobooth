@@ -141,6 +141,21 @@ class BoothSession:
         #: Absolute moment of the shutter, while the countdown is running.
         self.shutter_at: float | None = None
 
+    # -- the computer belongs to the guests --------------------------------
+    #: While these last, the camera and the sheet need all of the box.
+    WORKING = (COUNTDOWN, CAPTURING, AWAIT, COMPOSING)
+
+    def wait_for_series(self) -> None:
+        """Called before every sheet that is drawn ahead: waits out a series.
+
+        Drawing ahead takes all four cores and most of the memory. Beside a
+        series it made one sheet take twenty-one seconds, and the thread that
+        fetches the camera's frames stood still for so long that libcamera
+        gave the sensor up. The picture went black until the next start.
+        """
+        while self.state in self.WORKING:
+            time.sleep(0.3)
+
     # -- settings ----------------------------------------------------------
     @property
     def settings(self) -> BoothSettings:

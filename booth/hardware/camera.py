@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import io
 import logging
+import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -350,6 +352,32 @@ class CameraStalled(RuntimeError):
 #: second, so anything past a few seconds means it has stopped.
 FRAME_TIMEOUT_S = 5.0
 
+#: How long libcamera itself waits for a frame before it gives the sensor up,
+#: in milliseconds. Its own answer is one second, and that is too short here:
+#: with the memory full, the thread that fetches the frames was once held up for
+#: longer than that, and a sensor that was given up stays dark.
+PIPELINE_PATIENCE_MS = 4000
+
+
+def _teach_patience() -> None:
+    """Hand libcamera its own settings with the longer wait written in.
+
+    It reads them from the file this variable names, once, when the camera is
+    opened. picamera2 fills it in when it is imported.
+    """
+    name = "LIBCAMERA_RPI_CONFIG_FILE"
+    try:
+        text = Path(os.environ[name]).read_text(encoding="utf-8")
+        text, found = re.subn(r'(?:#\s*)?"camera_timeout_value_ms"\s*:\s*\d+',
+                              f'"camera_timeout_value_ms": {PIPELINE_PATIENCE_MS}', text)
+        if not found:
+            raise ValueError("no such setting")
+        own = Path("/dev/shm/photobooth-camera.yaml")
+        own.write_text(text, encoding="utf-8")
+        os.environ[name] = str(own)
+    except (KeyError, OSError, ValueError) as exc:
+        log.info("libcamera keeps its own timeout: %r", exc)
+
 
 class PiCamera(CameraBase):
     """picamera2 backed implementation."""
@@ -387,6 +415,7 @@ class PiCamera(CameraBase):
         from libcamera import Transform  # noqa: PLC0415 - Pi only import
         from picamera2 import Picamera2  # noqa: PLC0415
 
+        _teach_patience()
         cam = self.config.section("camera")
         transform = Transform(
             hflip=bool(cam.get("hflip", False)),

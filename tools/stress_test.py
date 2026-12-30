@@ -25,6 +25,7 @@ as long as they are open the driver waits. How it went, also while it runs:
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
 import logging
 import os
@@ -34,6 +35,7 @@ import sqlite3
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from collections import Counter
@@ -107,33 +109,52 @@ class Record:
 
 
 class Driver:
-    """The guests. Looks at the screen five times a second and presses what is there."""
+    """The guests. Looks at the screen ten times a second and presses what is there."""
+
+    #: How many groups cannot keep their hands still, and how often somebody
+    #: walks through the settings between two groups.
+    RESTLESS, HOSTS = 0.45, 0.22
+    #: A press this late is one the guests notice.
+    HANG_S = 1.0
 
     def __init__(self, app, window, backend, record: Record, folder: Path,
-                 minutes: float) -> None:
+                 minutes: float, already: float = 0.0) -> None:
         from PySide6.QtCore import QTimer  # noqa: PLC0415
 
-        self.app, self.g, self.b = app, window.guest, backend
+        from tools.stress_fingers import Errors, Fidget, Finger, tame  # noqa: PLC0415
+
+        self.app, self.g, self.b, self.window = app, window.guest, backend, window
         self.record, self.folder = record, folder
+        self.finger = Finger(window.stage)
+        self.errors = Errors(record, self.finger, folder)
+        tame(window, backend, record)
+        self.fidget = Fidget(window, backend, record, self.finger, folder)
+        self.fidget.measured = (folder / "measured.json").exists()
         #: A short test is the same evening with everything closer together.
         self.squeeze = minutes / WHOLE
+        self.begun = time.monotonic() - already * 60
         self.phase = -1
-        self.phase_ends = time.monotonic()
+        self.phase_ends = 0.0
         self.online = True
         self.series = 0
         self.series_start = 0.0
-        #: START was pressed, and nothing has come of it so far.
-        self.asked = False
+        self.running = False
+        self.result = ""
+        #: START was pressed at this moment, and nothing has come of it so far.
+        self.asked = 0.0
         self.redos = 0
         self.wait_until = 0.0
         self.last_state: str | None = None
         self.since = time.monotonic()
         self.over_since = 0.0
-        self.errors = 0
+        self.driver_errors = 0
         self.turn: list[str] = []
         self.seen: set[str] = set()
         self.template = ""
-        self.last_file = ""
+        #: Whether this group fidgets, how many presses are left of it, and when.
+        self.restless = False
+        self.fidgets = 0
+        self.fidget_at = 0.0
         self.shots: list[dict] = []
         self.captures: list[tuple[float, float]] = []
 
@@ -142,7 +163,9 @@ class Driver:
         def timed_capture():
             start = time.monotonic()
             try:
-                return original()
+                info = original()
+                self.shots.append(info)
+                return info
             finally:
                 self.captures.append((start, time.monotonic()))
 
@@ -166,13 +189,18 @@ class Driver:
         self.lag_timer.start(20)
         self.timer = QTimer()
         self.timer.timeout.connect(self.step)
-        self.timer.start(200)
+        self.timer.start(100)
 
     # -- measuring ---------------------------------------------------------------------
     def _lag(self) -> None:
         now = time.monotonic()
-        if now - self.lag_last > 0.12:
+        late = now - self.lag_last
+        if late > 0.12:
             self.lags = [*self.lags[-400:], (self.lag_last, now)]
+        if late > self.HANG_S:
+            self.record.write("hang", ms=round(late * 1000), state=self.g.state,
+                              host=self.fidget.doing and (self.fidget.s.page or "start"),
+                              before=list(self.finger.trail)[-3:])
         self.lag_last = now
 
     def stall_ms(self, start: float, end: float) -> int:
@@ -180,28 +208,19 @@ class Driver:
         return round(1000 * max((b - a for a, b in self.lags if b >= start and a <= end),
                                 default=0.0))
 
-    def _note_shot(self) -> None:
-        info = self.b.camera.last_capture or {}
-        if info.get("file") and info["file"] != self.last_file:
-            self.last_file = info["file"]
-            self.shots.append({key: info.get(key) for key in
-                               ("file", "duration_ms", "camera_ms", "save_ms")})
-
-    def _picture_of_screen(self, name: str) -> None:
-        try:
-            subprocess.Popen(["grim", "-s", "0.5", str(self.folder / f"{name}.png")],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            pass        # no grim, no picture: the sheets themselves are there
-
     # -- the evening -------------------------------------------------------------------
     def _next_phase(self, now: float) -> None:
-        self.phase += 1
+        online = self.online
+        while now >= self.phase_ends and self.phase < len(EVENING):
+            self.phase += 1
+            if self.phase < len(EVENING):
+                minutes = sum(each[0] for each in EVENING[:self.phase + 1])
+                self.phase_ends = self.begun + minutes * 60 * self.squeeze
+                online = EVENING[self.phase][3]
         if self.phase >= len(EVENING):
             return
-        minutes, name, _, online = EVENING[self.phase]
-        self.phase_ends = now + minutes * 60 * self.squeeze
-        self.record.write("phase", name=name, minutes=round(minutes * self.squeeze, 1))
+        self.record.write("phase", name=EVENING[self.phase][1],
+                          minutes=round((self.phase_ends - now) / 60, 1))
         if online != self.online:
             self.online = online
             self.record.write("network", online=online,
@@ -210,11 +229,13 @@ class Driver:
                 # What the booth does itself as soon as it sees the network.
                 self.b.journal.wake("eventpics")
 
+    @property
+    def rush(self) -> bool:
+        return EVENING[min(self.phase, len(EVENING) - 1)][1] == "Andrang"
+
     def _pause(self, calm: tuple[float, float], rush: tuple[float, float]) -> None:
         """Between two taps of the same group."""
-        name = EVENING[min(self.phase, len(EVENING) - 1)][1]
-        self.wait_until = time.monotonic() + random.uniform(*(rush if name == "Andrang"
-                                                              else calm))
+        self.wait_until = time.monotonic() + random.uniform(*(rush if self.rush else calm))
 
     def _pick_template(self) -> None:
         """Every released template in turn, each round in another order."""
@@ -222,95 +243,187 @@ class Driver:
         self.turn = [each for each in self.turn if each in released] \
             or random.sample(released, len(released))
         choice = self.turn.pop()
-        self.g._pick_format(choice)
-        chosen = self.b.session.choice_for(choice)
-        self.template = chosen.scene or f"{chosen.design}/{chosen.layout}"
+        tile = next((t for t in self.g.format_btns
+                     if t.isVisible() and t.layout_id == choice), None)
+        if tile is not None and self.finger.lies_on_top(tile):
+            self.finger.tap(*self.finger.middle(tile))
+        else:
+            self.g._pick_format(choice)         # further along in the row
+
+    def _press(self, widget) -> None:
+        """A finger on the middle of a button, and a note if something lies over it."""
+        from tools.stress_fingers import describe, picture  # noqa: PLC0415
+
+        if not widget.isVisible():
+            return
+        if self.finger.lies_on_top(widget):
+            self.finger.tap(*self.finger.middle(widget))
+            return
+        over = self.finger.stage.childAt(*(round(v) for v in self.finger.middle(widget)))
+        self.record.write("covered", what=describe(widget), by=describe(over),
+                          state=self.g.state)
+        picture(self.folder, f"covered-{time.strftime('%H%M%S')}")
+        widget.click()
 
     # -- one look at the screen --------------------------------------------------------
     def step(self) -> None:
         try:
             self._step()
         except Exception:  # noqa: BLE001 - goes into the record, the evening goes on
-            self.errors += 1
+            self.driver_errors += 1
             self.record.write("driver-error", trace=traceback.format_exc()[-800:])
             self.wait_until = time.monotonic() + 5
 
     def _step(self) -> None:
-        g, now, state = self.g, time.monotonic(), self.g.state
+        now, state = time.monotonic(), self.g.state
         if state != self.last_state:
-            self.last_state, self.since = state, now
+            previous, self.last_state, self.since = self.last_state, state, now
             if state == "failed":
-                self.record.write("failed", error=g.view.get("error"), series=self.series)
+                self.record.write("failed", error=self.g.view.get("error"), series=self.series)
+            if not self.fidget.doing:
+                self._follow(state, previous, now)
         if state in BUSY and now - self.since > STUCK_S:
+            from tools.stress_fingers import picture  # noqa: PLC0415
             self.record.write("stuck", state=state, seconds=round(now - self.since))
-            self._picture_of_screen(f"stuck-{self.series}")
+            picture(self.folder, f"stuck-{self.series}")
             self.since = now
         if now >= self.phase_ends and self.phase < len(EVENING):
             self._next_phase(now)
-        if state != "idle":
-            self.asked = False
-        if now < self.wait_until or not self.b.guests_allowed.is_set():
-            return                          # in between, or somebody is in the settings
+        if self.fidget.doing:
+            if not self.fidget.visit():
+                self.wait_until = time.monotonic() + 1.5
+            return
+        if self.finger.busy:
+            return
+        if not self.b.guests_allowed.is_set():
+            # A restless guest at the PIN goes back by itself. Whoever is
+            # inside the settings now is a real person, and has the booth.
+            if self.window.pin.isVisible() and self.fidget.at_pin and now >= self.fidget_at:
+                self.fidget_at = now + random.uniform(0.2, 0.8)
+                self.fidget.guest()
+            return
+        if self.restless and self.fidgets > 0:
+            if now >= self.fidget_at:
+                self.fidgets -= 1
+                self.fidget_at = now + random.uniform(0.15, 1.2)
+                self.fidget.guest()
+            return
+        if now >= self.wait_until:
+            self._press_on(state, now)
 
+    def _follow(self, state: str, previous: str | None, now: float) -> None:
+        """Keep the books: where a series begins, and what became of it."""
+        if state == "countdown" and previous not in ("await", "capturing", "countdown"):
+            if self.running:
+                self._end_series()
+            self.running, self.result = True, "aborted"
+            self.series += 1
+            self.series_start, self.redos, self.shots, self.captures = now, 0, [], []
+            chosen = self.b.session.choice_for(self.b.session.chosen_layout)
+            self.template = chosen.scene or f"{chosen.design}/{chosen.layout}" if chosen else "?"
+        elif previous == "review" and state in ("done", "idle"):
+            self.result = "kept" if state == "done" else "discarded"
+        elif state == "failed":
+            self.result = "failed"
+        if state == "idle" and self.running:
+            self._end_series()
+        self.asked = 0.0
+        self.fidgets = random.randint(0, 6) if self.restless else 0
+
+    def _press_on(self, state: str, now: float) -> None:
+        """What the group does next, when it does what it is supposed to."""
+        g = self.g
         if state == "idle":
-            if self.asked:
+            if self.fidget.put_away():
+                self.wait_until = now + 0.4
+            elif self.asked:
+                if now - self.asked < 2:
+                    return
                 # The booth says why on the screen: no stick, for example.
-                self.asked = False
-                self.series -= 1
+                self.asked = 0.0
                 self.record.write("no-start", why=g.toast.text)
                 self.wait_until = now + 20 * min(1.0, 4 * self.squeeze)
             elif self.phase >= len(EVENING):
                 self._finish(now)
-            elif not g.camera_lost():
+            elif not self.fidget.measured:
+                self._measure_first(now)
+            elif g.camera_lost():
+                return
+            elif self.template and not self.rush and random.random() < self.HOSTS:
+                self.template = ""              # one visit, then a group again
+                self.fidget.go_in("wander")
+            else:
                 self._pick_template()
-                self.asked = True
-                self.series += 1
-                self.series_start, self.redos, self.shots, self.captures = now, 0, [], []
-                g.start_btn.click()
-                self._pause((0.5, 1), (0.2, 0.5))
+                self.asked = now + 0.3
+                self.wait_until = now + 0.5
+                self._press_start()
         elif state == "await":
-            self._note_shot()
             if g.redo_btn.isVisible() and self.redos < 2 and random.random() < 0.12:
                 self.redos += 1
-                g.redo_btn.click()
+                self._press(g.redo_btn)
             else:
-                g.start_btn.click()
+                self._press(g.start_btn)
             self._pause((1.5, 5), (0.2, 1))
         elif state == "review":
-            self._note_shot()
             if self.template not in self.seen:
+                from tools.stress_fingers import picture  # noqa: PLC0415
                 self.seen.add(self.template)
-                self._picture_of_screen(f"review-{self.template.replace('/', '-')}")
+                picture(self.folder, f"review-{self.template.replace('/', '-')}")
                 self.wait_until = now + 1.5
                 return
-            keep = random.random() > 0.15
-            (g.keep_btn if keep else g.discard_btn).click()
-            if not keep:
-                self._end_series("discarded")
+            self._press(g.keep_btn if random.random() > 0.15 else g.discard_btn)
             self._pause((2, 6), (0.3, 1))
         elif state == "done":
-            g.done_btn.click()
-            self._end_series("kept")
+            self._press(g.done_btn)
+            self.wait_until = now + 0.5
         elif state == "failed":
-            g.back_btn.click()
-            self._end_series("failed")
+            self._press(g.back_btn)
+            self.wait_until = now + 0.5
 
-    def _end_series(self, result: str) -> None:
+    def _press_start(self) -> None:
+        """START, once the tap on the template has gone through."""
+        from PySide6.QtCore import QTimer  # noqa: PLC0415
+        QTimer.singleShot(250, lambda: self.g.state == "idle" and self._press(self.g.start_btn))
+
+    def _measure_first(self, now: float) -> None:
+        """Before the guests come somebody measures, as the guide says."""
+        lamp = self.b.light
+        if getattr(lamp, "monitored", False) and not lamp.connected \
+                and now - self.begun < 90:
+            self.wait_until = now + 1           # it is still being connected
+            return
+        self.fidget.go_in("measure")
+        self.fidget.measured = True             # tried once, whatever came of it
+
+    def _end_series(self) -> None:
         now, memory, system = time.monotonic(), meminfo(), self.b.sysmon
         gallery, stick = (self.b.journal.stats(sink) for sink in ("eventpics", "usb"))
+        self.running = False
+        try:
+            handles = len(os.listdir("/proc/self/fd"))
+        except OSError:
+            handles = 0
         self.record.write(
             "series", n=self.series, phase=EVENING[min(self.phase, len(EVENING) - 1)][1],
-            template=self.template, result=result, seconds=round(now - self.series_start, 1),
-            redos=self.redos, shots=self.shots,
+            template=self.template, result=self.result, restless=self.restless,
+            seconds=round(now - self.series_start, 1), redos=self.redos,
+            shots=[{key: info.get(key) for key in ("file", "duration_ms", "save_ms")}
+                   for info in self.shots],
             stalls_ms=[self.stall_ms(a, b) for a, b in self.captures],
             rss_mb=rss_mb(), free_mb=memory.get("MemAvailable"),
             swap_mb=memory.get("SwapTotal", 0) - memory.get("SwapFree", 0),
             cma_mb=memory.get("CmaFree"), temp=system.temperature(), cpu=system.cpu_percent(),
             throttled=throttled(), lamp=self.b.light.note,
+            lux=(self.g.status.get("light") or {}).get("lux"),
+            widgets=len(self.app.allWidgets()), threads=threading.active_count(), files=handles,
             gallery=[gallery["done"], gallery["pending"], gallery["failed"]],
             stick=[stick["done"], stick["pending"], stick["failed"]])
         low, high = EVENING[min(self.phase, len(EVENING) - 1)][2]
         self.wait_until = now + random.uniform(low, high) * min(1.0, self.squeeze)
+        self.restless = random.random() < self.RESTLESS
+        # The next group plays with the start screen first.
+        self.fidgets = random.randint(3, 14) if self.restless else 0
+        self.fidget_at = self.wait_until - random.uniform(0, 8)
 
     def _finish(self, now: float) -> None:
         """The last group is gone. Wait for the uploads, then hand the booth back."""
@@ -320,22 +433,43 @@ class Driver:
             self.wait_until = now + 2
             return
         self.timer.stop()
-        self.record.write("finished", series=self.series, driver_errors=self.errors,
+        self.write_presses()
+        self.record.write("finished", series=self.series, driver_errors=self.driver_errors,
                           waiting=waiting, rss_mb=rss_mb())
         self.app.quit()
+
+    def write_presses(self) -> None:
+        self.record.write("presses", count=self.finger.count, visits=self.fidget.visits,
+                          things=len(self.finger.kinds),
+                          kinds=dict(self.finger.kinds.most_common(200)),
+                          trouble=dict(self.errors.seen.most_common(40)))
 
 
 # -- running it ----------------------------------------------------------------------------
 def own_config(source: Path, folder: Path) -> Path:
     """The booth's settings, with everything the test writes kept apart."""
     data = json.loads(source.read_text(encoding="utf-8"))
+    drawn = ROOT / data.get("app", {}).get("capture_dir", "captures")
     data.setdefault("app", {})["capture_dir"] = str(folder / "pictures")
     data.setdefault("booth", {})["printing_enabled"] = False
     data.setdefault("usb", {})["folder"] = "Langer Test"
     data.setdefault("eventpics", {})["link_store"] = str(folder / "links.json")
+    if (folder / "measured.json").exists():
+        # The second half of a test that was interrupted.
+        data.setdefault("camera", {})["controls"] = json.loads(
+            (folder / "measured.json").read_text(encoding="utf-8"))
     path = folder / "config.json"
     path.touch(mode=0o600)
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    # The sheets a booth in use has long since drawn come along. Drawing them
+    # all again takes a minute and most of the memory, and no booth does that
+    # while guests are standing in front of it.
+    for name in ("layouts", "sessions"):
+        for each in (drawn / name).glob("*" if name == "layouts" else "bg-*"):
+            there = folder / "pictures" / name / each.name
+            there.parent.mkdir(parents=True, exist_ok=True)
+            if each.is_file() and not there.exists():
+                os.link(each, there)
     return path
 
 
@@ -357,7 +491,7 @@ def notice(stage, minutes: float):
     return says
 
 
-def run(minutes: float, source: Path) -> int:
+def run(minutes: float, source: Path, into: str = "") -> int:
     from PySide6.QtCore import Qt, QTimer  # noqa: PLC0415
     from PySide6.QtWidgets import QApplication  # noqa: PLC0415
 
@@ -365,7 +499,7 @@ def run(minutes: float, source: Path) -> int:
     from booth.health import health  # noqa: PLC0415
     from booth.ui import theme  # noqa: PLC0415
     from booth.ui.app import _shutdown, _stage_factor, heartbeat  # noqa: PLC0415
-    from booth.ui.window import MainWindow  # noqa: PLC0415
+    from booth.ui.window import RESTART_CODE, MainWindow  # noqa: PLC0415
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
@@ -380,13 +514,20 @@ def run(minutes: float, source: Path) -> int:
     heartbeat()
     app.setOverrideCursor(Qt.CursorShape.BlankCursor)
 
-    folder = TESTS / time.strftime("%Y%m%d-%H%M%S")
-    (folder / "pictures").mkdir(parents=True)
+    folder = TESTS / (into or time.strftime("%Y%m%d-%H%M%S"))
+    (folder / "pictures").mkdir(parents=True, exist_ok=True)
     record = Record(folder)
+    already = 0.0
+    if record.path.exists():
+        with record.path.open(encoding="utf-8") as fh:
+            already = (time.time() - json.loads(fh.readline())["at"]) / 60
+    # A crash inside Qt or the camera leaves no Python error, only this.
+    crash = (folder / "crash.txt").open("a", encoding="utf-8")
+    faulthandler.enable(crash)
     backend = build_backend(own_config(source, folder), data_dir=folder)
     theme.apply(backend.config)
     window = MainWindow(backend)
-    says = notice(window.stage, minutes)
+    says = notice(window.stage, minutes - already)
     window.showFullScreen()
 
     for each in (signal.SIGINT, signal.SIGTERM):
@@ -404,8 +545,16 @@ def run(minutes: float, source: Path) -> int:
     record.write("start", minutes=minutes, rss_mb=rss_mb(), throttled=throttled())
     drivers: list[Driver] = []      # held here, or Python would take it down
     QTimer.singleShot(int(8000 * min(1.0, 4 * minutes / WHOLE)) + 2000, lambda: drivers.append(
-        Driver(app, window, backend, record, folder, minutes)))
+        Driver(app, window, backend, record, folder, minutes, already)))
     code = app.exec()
+    if drivers and code:
+        drivers[0].write_presses()
+    if code == RESTART_CODE:
+        # The booth healed itself, as it would on any other evening. The test
+        # goes on where it was.
+        record.write("restarted", why=(backend.events.last() or {}).get("text"))
+        (ROOT / ".run-once").write_text(f"stress-test --minutes {minutes:g} "
+                                        f"--into {folder.name}\n", encoding="utf-8")
     _shutdown(backend)
     # It holds the PIN and the key, and nobody needs it any more.
     (folder / "config.json").unlink(missing_ok=True)
@@ -413,59 +562,93 @@ def run(minutes: float, source: Path) -> int:
 
 
 # -- what came out -------------------------------------------------------------------------
-def brightness(path: Path) -> float | None:
-    from PIL import Image, ImageStat  # noqa: PLC0415
+def brightness(path: Path) -> tuple[float, float] | None:
+    """How bright a picture is, 0 to 255, and how much of it is blown out."""
+    from PIL import Image  # noqa: PLC0415
 
     try:
         with Image.open(path) as im:
             im.draft("L", (486, 324))
-            return ImageStat.Stat(im.convert("L")).mean[0]
+            counts = im.convert("L").histogram()
     except OSError:
         return None
+    total = sum(counts)
+    return sum(i * n for i, n in enumerate(counts)) / total, sum(counts[250:]) / total
 
 
 def clock(at: float) -> str:
     return time.strftime("%H:%M", time.localtime(at))
 
 
+#: What the record calls a trouble, and what the report calls it.
+TROUBLE = (("exception", "Fehler im Programm", "text"), ("error", "Fehlermeldung", "text"),
+           ("qt", "Meldung der Oberfläche", "text"),
+           ("failed", "Aufnahme fehlgeschlagen", "error"), ("stuck", "hing fest", "state"),
+           ("no-start", "Start ging nicht", "why"), ("covered", "verdeckt", "what"),
+           ("lost-in-settings", "in den Einstellungen verlaufen", "page"),
+           ("no-way-out", "kam nicht aus den Einstellungen", "page"),
+           ("restarted", "Neustart", "why"), ("driver-error", "Fehler im Test", "trace"))
+
+
 def report(folder: Path) -> int:
     """How it went, as far as it has come. Returns 1 when something was wrong."""
     entries = [json.loads(line) for line in
                (folder / "log.jsonl").read_text(encoding="utf-8").splitlines()]
-    kinds = {kind: [e for e in entries if e["event"] == kind]
-             for kind in ("start", "series", "network", "failed", "stuck", "no-start",
-                          "driver-error", "finished")}
-    series, wrong = kinds["series"], []
+    kinds: dict[str, list[dict]] = {}
+    for entry in entries:
+        kinds.setdefault(entry["event"], []).append(entry)
+    series, wrong = kinds.get("series", []), []
     begun, last = entries[0]["at"], entries[-1]["at"]
     print(f"Langer Test {folder.name}: von {clock(begun)} bis {clock(last)} Uhr, "
           f"{(last - begun) / 3600:.1f} Stunden"
-          + ("" if kinds["finished"] else ", noch nicht zu Ende oder abgebrochen"))
+          + ("" if "finished" in kinds else ", noch nicht zu Ende oder abgebrochen"))
     if not series:
         print("Noch keine Serie.")
         return 1
     results = Counter(e["result"] for e in series)
     shots = [shot for e in series for shot in e["shots"]]
     print(f"Serien: {len(series)} (behalten {results['kept']}, verworfen {results['discarded']}, "
-          f"fehlgeschlagen {results['failed']}), Aufnahmen: {len(shots)}, "
-          f"wiederholt {sum(e['redos'] for e in series)}, "
+          f"abgebrochen {results['aborted']}, fehlgeschlagen {results['failed']}), "
+          f"Aufnahmen: {len(shots)}, wiederholt {sum(e['redos'] for e in series)}, "
           f"Vorlagen: {len({e['template'] for e in series})}")
-    for kind, what, why in (("failed", "Aufnahme fehlgeschlagen", "error"),
-                            ("stuck", "hing fest", "state"),
-                            ("no-start", "Start ging nicht", "why"),
-                            ("driver-error", "Fehler im Test", "trace")):
-        wrong += [f"{clock(e['at'])} {what}: {e[why]}" for e in kinds[kind]]
+    pressed = kinds.get("presses", [])
+    visits = kinds.get("visit-over", [])
+    print(f"Unruhige Gruppen: {sum(bool(e.get('restless')) for e in series)}, "
+          f"Besuche in den Einstellungen: {len(visits)}"
+          + (f", gedrückt: {sum(e['count'] for e in pressed)} Mal auf "
+             f"{max(e['things'] for e in pressed)} verschiedene Dinge" if pressed else ""))
+    for e in kinds.get("measured", []):
+        print(f"Eingemessen um {clock(e['at'])}: {e['says']}")
+    for kind, what, why in TROUBLE:
+        for e in kinds.get(kind, []):
+            says = str(e.get(why) or "").strip().splitlines() or [""]
+            wrong.append(f"{clock(e['at'])} {what}: {says[-1][:200]}"
+                         + (f" (von {e['by']})" if kind == "covered" else "")
+                         + (f", {says[0][:120]}" if kind == "error" and len(says) > 1 else ""))
+    wrong += [f"{clock(e['at'])} nach den Einstellungen: {', '.join(e['wrong'])}"
+              for e in visits if e.get("wrong")]
 
     took = sorted(s["duration_ms"] for s in shots if s["duration_ms"])
     stalls = [ms for e in series for ms in e["stalls_ms"]]
     if took:
         print(f"Aufnahme: im Median {statistics.median(took):.0f} ms, höchstens {took[-1]} ms. "
               f"Die Anzeige stand dabei höchstens {max(stalls, default=0)} ms")
+    hangs = kinds.get("hang", [])
+    if hangs:
+        worst = max(hangs, key=lambda e: e["ms"])
+        print(f"Anzeige: {len(hangs)} Mal länger als eine Sekunde gestanden, am längsten "
+              f"{worst['ms'] / 1000:.1f} s um {clock(worst['at'])} "
+              f"({worst.get('host') or worst.get('state')})")
     tenth = max(1, len(series) // 10)
     rss = [e["rss_mb"] for e in series]
     print(f"Speicher: am Anfang {statistics.median(rss[:tenth]):.0f} MB, am Ende "
           f"{statistics.median(rss[-tenth:]):.0f} MB, höchstens {max(rss):.0f} MB. "
           f"Frei mindestens {min(e['free_mb'] or 0 for e in series)} MB, "
           f"ausgelagert höchstens {max(e['swap_mb'] for e in series)} MB")
+    if "widgets" in series[0]:
+        print("Aufgehoben (Anfang, Ende): " + ", ".join(
+            f"{name} {series[0][key]}, {series[-1][key]}" for key, name in
+            (("widgets", "Bedienelemente"), ("threads", "Fäden"), ("files", "offene Dateien"))))
     temps = [e["temp"] for e in series if e["temp"]]
     print(f"Temperatur: höchstens {max(temps, default=0):.0f} °C, "
           f"Meldungen zum Strom: {', '.join(sorted({e['throttled'] for e in series}))}")
@@ -488,7 +671,8 @@ def report(folder: Path) -> int:
             if sink == "eventpics":
                 if sent != sorted(sent):
                     wrong.append("Die Galerie bekam die Bilder nicht der Reihe nach")
-                for off, on in zip(kinds["network"][::2], kinds["network"][1::2]):
+                network = kinds.get("network", [])
+                for off, on in zip(network[::2], network[1::2]):
                     late = [row[2] for row in rows if row[1] == "done" and row[2] > on["at"]]
                     through = late[on["waiting"] - 1] - on["at"] if len(late) >= on["waiting"] > 0 \
                         else None
@@ -498,19 +682,26 @@ def report(folder: Path) -> int:
                              f", {through:.0f} Sekunden danach waren alle oben"))
 
     # A shot the lamp missed is much darker than those around it. Compared with
-    # its neighbours, because daylight comes and goes in eight hours.
+    # its neighbours, because daylight comes and goes in such a long time.
     pictures = sorted((folder / "pictures").rglob("capture-*.jpg"))
-    means = [(path, mean) for path in pictures if (mean := brightness(path)) is not None]
-    dark = [path.name for i, (path, mean) in enumerate(means)
-            if mean < 0.6 * statistics.median(m for _, m in means[max(0, i - 10):i + 11])]
+    means = [(path, *seen) for path in pictures if (seen := brightness(path)) is not None]
+    dark = [path.name for i, (path, mean, _) in enumerate(means)
+            if mean < 0.6 * statistics.median(m for _, m, _ in means[max(0, i - 10):i + 11])]
     print(f"Helligkeit: {len(means)} Aufnahmen angesehen, {len(dark)} auffällig dunkel")
     wrong += [f"dunkel: {name}" for name in dark]
+    quarters: dict[float, list[tuple[float, float]]] = {}
+    for path, mean, blown in means:
+        quarters.setdefault(path.stat().st_mtime // 900 * 900, []).append((mean, blown))
+    for at, seen in sorted(quarters.items()):
+        print(f"  ab {clock(at)}: im Mittel {statistics.median(m for m, _ in seen):.0f} von 255, "
+              f"überstrahlt {100 * statistics.median(b for _, b in seen):.0f} %, "
+              f"{len(seen)} Aufnahmen")
     unreadable = len(pictures) - len(means)
     if unreadable:
         wrong.append(f"{unreadable} Aufnahmen lassen sich nicht öffnen")
 
     print("\nAlles in Ordnung." if not wrong else "\nAufgefallen:")
-    for line in wrong[:40]:
+    for line in wrong[:60]:
         print("  " + line)
     return 1 if wrong else 0
 
@@ -520,11 +711,12 @@ def main() -> int:
     parser.add_argument("--minutes", type=float, default=float(WHOLE),
                         help="Dauer, sonst acht Stunden")
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
+    parser.add_argument("--into", default="", help="setzt einen unterbrochenen Test fort")
     parser.add_argument("--report", action="store_true",
                         help="zeigt, was beim letzten Test herauskam")
     args = parser.parse_args()
     if not args.report:
-        return run(args.minutes, args.config)
+        return run(args.minutes, args.config, args.into)
     tests = sorted(p.parent for p in TESTS.glob("*/log.jsonl"))
     if not tests:
         print("Es gab noch keinen langen Test.")
