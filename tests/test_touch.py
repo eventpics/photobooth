@@ -37,7 +37,7 @@ from booth.eventpics import StorageFull
 from booth.hardware.camera import PiCamera
 from booth.hardware.light import NoLight
 from booth.later import later, wait_for_writes
-from booth.ui import guest, pictures, scan, settings, theme, window
+from booth.ui import guest, networks, pictures, scan, settings, theme, window
 
 theme.load_fonts()
 
@@ -47,7 +47,7 @@ CREAM, TELEVISION = ("creme", "grid4"), ("scene", "tv-retro")
 
 work = Path(tempfile.mkdtemp(prefix="touch-"))
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
-cfg["app"].update(mock=True, capture_dir=str(work / "captures"))
+cfg["app"].update(mock=True, first_start=False, capture_dir=str(work / "captures"))
 (work / "stick").mkdir()
 cfg["usb"].update(enabled=True, search_paths=[str(work / "stick")])
 cfg["booth"].update(
@@ -71,7 +71,8 @@ guest.GuestScreen._status_loop = lambda self: None
 # The scanner looks when the test says so, not on its own clock.
 scan.ScanScreen._try_once_for_real = scan.ScanScreen._try_once
 scan.ScanScreen._try_once = lambda self: None
-for quiet in ("_wlan_arbeit", "_printer_task", "_eventpics_task"):
+networks.WifiPanel._work = lambda self, *_: None
+for quiet in ("_printer_task", "_eventpics_task"):
     setattr(settings.SettingsScreen, quiet, lambda self, *_: None)
 
 # The Mac has no program that makes QR codes. This one always makes the same.

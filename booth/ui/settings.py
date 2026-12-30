@@ -25,7 +25,7 @@ from booth.eventpics import StorageFull
 from booth.later import later
 from booth.memory import give_back
 
-from . import theme
+from . import power, theme
 from .controls import (AlignControl, Card, ChoiceControl, ChoiceTile, ChooserOverlay,
                        ColourDot, ColourPickerOverlay, ConfirmOverlay, FontChooser,
                        FontControl, LevelControl, MenuRow, MoreColoursDot,
@@ -34,6 +34,7 @@ from .controls import (AlignControl, Card, ChoiceControl, ChoiceTile, ChooserOve
                        button, clear, field, grid, hairline, label, set_on, setting_row,
                        stacked, step_head, style, tile_rows, touch_scrolling)
 from .keyboard import KeyboardOverlay
+from .networks import WifiPanel
 from .notice import WORDS, explained
 from .pictures import load
 from .scan import ScanScreen
@@ -111,7 +112,6 @@ def clock(at: float) -> str:
 
 class _Bridge(QObject):
     preview = Signal(object, object)
-    wlan = Signal(dict)
     printer = Signal(dict)
     swatch = Signal(str, object)
     uploads = Signal(dict)
@@ -390,7 +390,6 @@ class SettingsScreen(QWidget):
         self.bridge.swatch.connect(self._swatch_ready)
         self.bridge.eventpics.connect(self._eventpics_result)
         self.bridge.uploads.connect(self._uploads_counted)
-        self.bridge.wlan.connect(self._wlan_ready)
         self.bridge.printer.connect(self._printer_done)
         self.preview_timer = QTimer(self)
         self.preview_timer.setSingleShot(True)
@@ -581,7 +580,8 @@ class SettingsScreen(QWidget):
         elif self.page == "eventpics":
             column.addWidget(self._eventpics_page(schema.get("EventPics-Galerie", [])))
         elif self.page == "wlan":
-            column.addWidget(self._wlan_card())
+            self.wifi = WifiPanel(self.keyboard, lambda: self.scan.open("wifi"))
+            column.addWidget(self.wifi)
         elif self.page == "flow":
             column.addWidget(self._flow_page(schema.get("Ablauf", [])))
         elif self.page == "colours":
@@ -2057,7 +2057,7 @@ class SettingsScreen(QWidget):
         if result.get("purpose") == "wifi":
             # Join straight away rather than on the way out: the screen still
             # says "connecting", and that is where it should be true.
-            self._wlan_verbinden(result["ssid"], result.get("password"))
+            self.wifi.join(result["ssid"], result.get("password"))
             return
         self._scan_hit = True
 
@@ -2279,161 +2279,6 @@ class SettingsScreen(QWidget):
             kind.update()
 
     # -- WLAN --------------------------------------------------------------------
-    def _wlan_card(self) -> Card:
-        """Scan for networks and join one, right on the screen.
-
-        The booth may do this without any extra privilege: it runs in a real
-        local login session, and polkit grants such a session the network
-        rights by itself. The same command over SSH would be refused.
-        """
-        card = Card()
-        self.wlan_status = label("", "sub", wrap=True)
-        card.box.addWidget(self.wlan_status)
-        card.box.addSpacing(14)
-
-        reihe = QHBoxLayout()
-        reihe.setSpacing(12)
-        self.wlan_scan_btn = button("Netze suchen", "action", self._wlan_scan)
-        reihe.addWidget(self.wlan_scan_btn)
-        # Beats typing a password of twenty random characters on a
-        # touchscreen keyboard, which is what the alternative is.
-        reihe.addWidget(button("Mit QR-Code", "quiet", lambda: self.scan.open("wifi")))
-        self.wlan_trennen_btn = button("Trennen", "quiet", self._wlan_trennen)
-        reihe.addWidget(self.wlan_trennen_btn)
-        reihe.addStretch(1)
-        card.box.addLayout(reihe)
-        card.box.addSpacing(18)
-
-        self.wlan_liste = QVBoxLayout()
-        self.wlan_liste.setContentsMargins(0, 0, 0, 0)
-        self.wlan_liste.setSpacing(0)
-        card.box.addLayout(self.wlan_liste)
-
-        self._wlan_zeigen()
-        self._wlan_scan()
-        return card
-
-    def _wlan_zeigen(self) -> None:
-        """Build the status line and the network list from the last scan."""
-        daten = getattr(self, "wlan_daten", None) or {}
-        zustand = daten.get("status") or {}
-        netze = daten.get("networks") or []
-        busy = bool(daten.get("busy"))
-
-        if not daten:
-            text = "Wird gesucht …"
-        elif not zustand.get("available"):
-            text = "Diese Box hat kein WLAN-Modul. Sie läuft am Netzwerkkabel."
-        elif zustand.get("connected") and zustand.get("ssid"):
-            teile = [f"Verbunden mit {zustand['ssid']}"]
-            if zustand.get("ip"):
-                teile.append(zustand["ip"])
-            if zustand.get("signal"):
-                teile.append(f"Signal {zustand['signal']} %")
-            if zustand.get("gateway"):
-                teile.append(f"Router {zustand['gateway']}")
-            text = ", ".join(teile)
-        elif busy:
-            text = daten.get("note") or "Einen Moment …"
-        else:
-            # Not just that it failed, but why. "Nicht verbunden" on its own
-            # sent the host hunting for an afternoon while the log had said
-            # 'no-secrets' the whole time.
-            grund = zustand.get("failure") or {}
-            if grund.get("text"):
-                wo = f" mit „{grund['ssid']}“" if grund.get("ssid") else ""
-                text = f"Nicht verbunden{wo}. {grund['text']}"
-            else:
-                text = "Nicht verbunden. Am Kabel läuft die Box trotzdem."
-        if daten.get("error"):
-            text = daten["error"]
-        self.wlan_status.setText(text)
-        self.wlan_status.setStyleSheet(
-            f"color: {theme.ERR_INK.name()};" if daten.get("error") else "")
-
-        self.wlan_scan_btn.setEnabled(not busy and zustand.get("available", True))
-        self.wlan_trennen_btn.setVisible(bool(zustand.get("connected")))
-
-        clear(self.wlan_liste)
-        for i, netz in enumerate(netze):
-            teile = [f"{netz['signal']} %"]
-            teile.append("gesichert" if netz["secure"] else "offen")
-            if netz["saved"]:
-                teile.append("gespeichert")
-            if netz["active"]:
-                teile.append("verbunden")
-            zeile = MenuRow(netz["ssid"], " · ".join(teile), last=(i == len(netze) - 1))
-            zeile.setEnabled(not busy)
-            zeile.clicked.connect(lambda _=False, n=netz: self._wlan_gewaehlt(n))
-            self.wlan_liste.addWidget(zeile)
-
-    # -- In the background, never on the paint thread ------------------------------
-    def _wlan_arbeit(self, auftrag, note: str) -> None:
-        """One Wi-Fi job on its own thread, the result delivered by signal.
-
-        A scan takes seconds, connecting takes longer because DHCP has to
-        answer as well. On the paint thread the screen would stand still.
-        """
-        self.wlan_daten = {**(getattr(self, "wlan_daten", None) or {}),
-                           "busy": True, "note": note, "error": ""}
-        self._wlan_zeigen()
-        brücke = self.bridge
-
-        def arbeit() -> None:
-            from booth.hardware import wifi  # noqa: PLC0415
-
-            ergebnis: dict[str, Any] = {"busy": False, "error": ""}
-            try:
-                fehler = auftrag(wifi)
-                if fehler:
-                    ergebnis["error"] = fehler
-                ergebnis["status"] = wifi.status()
-                ergebnis["networks"] = wifi.networks(rescan=False)
-            except Exception as exc:  # noqa: BLE001 - must not take the screen down
-                log.exception("WLAN task failed")
-                ergebnis["error"] = str(exc) or exc.__class__.__name__
-            brücke.wlan.emit(ergebnis)
-
-        threading.Thread(target=arbeit, name="ui-wlan", daemon=True).start()
-
-    def _wlan_ready(self, ergebnis: dict) -> None:
-        self.wlan_daten = ergebnis
-        if self.page == "wlan":
-            self._wlan_zeigen()
-
-    def _wlan_scan(self) -> None:
-        def auftrag(wifi) -> str:
-            if not wifi.device():
-                return ""
-            if not wifi.radio_on():
-                wifi.set_radio(True)
-            wifi.networks(rescan=True)
-            return ""
-        self._wlan_arbeit(auftrag, "Wird gesucht …")
-
-    def _wlan_gewaehlt(self, netz: dict) -> None:
-        """A network was tapped: join it, and only ask when that is needed."""
-        if netz["active"]:
-            return
-        if not netz["secure"] or netz["saved"]:
-            self._wlan_verbinden(netz["ssid"], None)
-            return
-        self.keyboard.ask_text(f"Passwort für {netz['ssid']}", "",
-                               lambda wert, s=netz["ssid"]: self._wlan_verbinden(s, wert),
-                               hint="Mindestens 8 Zeichen", secret=True)
-
-    def _wlan_verbinden(self, ssid: str, passwort: str | None) -> None:
-        def auftrag(wifi) -> str:
-            ergebnis = wifi.connect(ssid, passwort)
-            return "" if ergebnis.get("ok") else (ergebnis.get("error") or "Verbinden fehlgeschlagen")
-        self._wlan_arbeit(auftrag, f"Verbinde mit {ssid} …")
-
-    def _wlan_trennen(self) -> None:
-        def auftrag(wifi) -> str:
-            wifi.disconnect()
-            return ""
-        self._wlan_arbeit(auftrag, "Wird getrennt …")
-
     # -- the printer, and what to do when it stops ----------------------------------
     def _printer_card(self) -> QWidget:
         """State, queue and two ways out.
@@ -2526,49 +2371,15 @@ class SettingsScreen(QWidget):
         return card
 
     def _power_ask(self) -> None:
-        """The question before powering off.
-
-        The computer has no power button: after a shutdown the only way back is
-        pulling the plug and putting it in again. So it says that here, before
-        anyone presses.
-        """
-        self.confirm.ask(
-            "Box ausschalten",
-            "Fährt das System sauber herunter. Das dauert etwa 30 Sekunden. Erst wenn der "
-            "Bildschirm dunkel ist, darfst du den Strom trennen, vorher nicht. Zum "
-            "Einschalten steckst du die Box einfach wieder an, einen Einschaltknopf hat "
-            "sie nicht.",
-            "Herunterfahren", self._power_now)
+        power.ask(self.confirm, self._power_now)
 
     def _power_now(self) -> None:
-        self._power_goodbye()
+        power.goodbye(self)
         try:
             self.backend.shutdown()
         except Exception as fehler:  # noqa: BLE001
             log.exception("Shutdown failed")
             self.header.flash(f"Herunterfahren fehlgeschlagen: {fehler}", bad=True)
-
-    def _power_goodbye(self) -> None:
-        """A full-screen farewell, for as long as the screen is still on."""
-        schirm = QWidget(self)
-        schirm.setGeometry(0, 0, theme.STAGE_W, theme.STAGE_H)
-        schirm.setStyleSheet(f"background: {theme.INK.name()};")
-        box = QVBoxLayout(schirm)
-        box.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        gross = label("Die Box fährt herunter", "h1")
-        gross.setStyleSheet(f"font-size: 64px; font-weight: 700; color: {theme.BONE.name()};")
-        gross.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        klein = label("Das dauert etwa 30 Sekunden. Erst wenn der Bildschirm dunkel ist, "
-                      "den Strom trennen, vorher nicht.\n"
-                      "Zum Einschalten einfach wieder anstecken.", "sub", wrap=True)
-        klein.setStyleSheet(f"font-size: 30px; color: {theme.DIM.name()};")
-        klein.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        box.addWidget(gross)
-        box.addSpacing(24)
-        box.addWidget(klein)
-        schirm.show()
-        schirm.raise_()
-        schirm.repaint()
 
     def _field(self, spec: dict[str, Any]) -> QWidget:
         """One setting in a column: name, note, and the control under them."""

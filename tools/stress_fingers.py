@@ -30,6 +30,7 @@ from shiboken6 import isValid
 from booth.later import later
 from booth.ui import theme
 from booth.ui.controls import SliderControl, style
+from booth.ui.networks import WifiPanel
 from booth.ui.preview import set_preview_background
 from booth.ui.settings import PreviewImage
 from booth.ui.sheets import Slider, StatusCard
@@ -206,8 +207,8 @@ def tame(window, backend, record) -> None:
         return nothing
 
     screen._power_now = held_back("Herunterfahren")
-    screen._wlan_verbinden = held_back("WLAN verbinden")
-    screen._wlan_trennen = held_back("WLAN trennen")
+    WifiPanel.join = held_back("WLAN verbinden")
+    WifiPanel.leave = held_back("WLAN trennen")
     backend.shutdown = held_back("Herunterfahren", {"ok": False})
     backend.reload_light = held_back("Art der Leuchte", {})
     backend.print_picture = held_back("Drucken", {"ok": False, "error": "Nicht im Test"})

@@ -1079,6 +1079,8 @@ class ChooserOverlay(QWidget):
 
     #: One row, tall enough for a fingertip and for the letters inside it.
     ROW_H = 74
+    #: Under the last row, so that the round corners of the panel stay round.
+    FOOT = 12
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -1086,7 +1088,7 @@ class ChooserOverlay(QWidget):
         self.panel = QFrame(self)
         self.panel.setObjectName("card")
         aussen = QVBoxLayout(self.panel)
-        aussen.setContentsMargins(0, 0, 0, 0)
+        aussen.setContentsMargins(0, 0, 0, self.FOOT)
         aussen.setSpacing(0)
         self.head = label("", "label")
         self.head.setStyleSheet("font-size: 22px; font-weight: 600; padding: 24px 28px 18px;")
@@ -1126,7 +1128,10 @@ class ChooserOverlay(QWidget):
         self.box.addStretch(1)
         self.on_done = on_done
         kopf = self.head.sizeHint().height()
-        height = min(theme.STAGE_H - 100, kopf + self.ROW_H * (len(options) + 1))
+        # The 2 are the hairlines around the panel. Without them the list was
+        # that much too tall for it, and came with a scroll bar.
+        height = min(theme.STAGE_H - 100,
+                     kopf + self.ROW_H * (len(options) + 1) + self.FOOT + 2)
         self.panel.setGeometry((theme.STAGE_W - 720) // 2, (theme.STAGE_H - height) // 2, 720, height)
         self.raise_()
         self.show()
@@ -1828,17 +1833,19 @@ class MenuRow(QAbstractButton):
     label gets the vertical centring wrong as soon as the text wraps.
 
     The whole row is the target. At 92 pixels tall - about 16 mm on the panel -
-    nobody has to aim.
+    nobody has to aim. `scale` makes all of it larger, for a page that is read
+    only once and by somebody who does not know it.
     """
 
     H = 92
 
-    def __init__(self, title: str, note: str, last: bool = False) -> None:
+    def __init__(self, title: str, note: str, last: bool = False, scale: float = 1.0) -> None:
         super().__init__()
         self.title = title
         self.note = note
         self.last = last
-        self.setFixedHeight(self.H)
+        self.scale = scale
+        self.setFixedHeight(round(self.H * scale))
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -1852,13 +1859,14 @@ class MenuRow(QAbstractButton):
             p.setBrush(theme.PRESSED)
             p.drawRoundedRect(rect.adjusted(-10, 0, 10, 0), 10, 10)
 
+        f = self.scale
         p.setPen(FG)
-        p.setFont(theme.font(20, weight=QFont.Weight.DemiBold))
-        p.drawText(QRectF(rect.left(), rect.top() + 20, rect.width() - 40, 26),
+        p.setFont(theme.font(20 * f, weight=QFont.Weight.DemiBold))
+        p.drawText(QRectF(rect.left(), rect.top() + 20 * f, rect.width() - 40, 26 * f),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.title)
         p.setPen(MUTED)
-        p.setFont(theme.font(14))
-        p.drawText(QRectF(rect.left(), rect.top() + 48, rect.width() - 40, 22),
+        p.setFont(theme.font(14 * f))
+        p.drawText(QRectF(rect.left(), rect.top() + 48 * f, rect.width() - 40, 22 * f),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.note)
 
         # Chevron: the only hint that a page opens behind this row. Drawn by

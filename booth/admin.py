@@ -262,6 +262,10 @@ _PIN_RE = re.compile(r"^\d{4}$")
 class AdminAuth:
     """PIN check with a lockout. A forgotten PIN is reset with set-pin.sh."""
 
+    #: What every booth starts with. It is in the public source code, so the
+    #: welcome screen does not let anybody keep it.
+    DEFAULT_PIN = "1234"
+
     def __init__(self, config) -> None:
         self.config = config
         self._failures = 0
@@ -270,7 +274,7 @@ class AdminAuth:
     # -- pin ---------------------------------------------------------------
     @property
     def pin(self) -> str:
-        return str(self.config.section("booth").get("pin", "1234"))
+        return str(self.config.section("booth").get("pin", self.DEFAULT_PIN))
 
     def set_pin(self, new: str) -> dict[str, Any]:
         if not _PIN_RE.match(new or ""):
@@ -298,7 +302,7 @@ class AdminAuth:
         return {"ok": True}
 
 
-def _eventpics_info(config) -> dict[str, Any]:
+def eventpics_info(config) -> dict[str, Any]:
     """What the interface needs to know about the gallery - minus the key."""
     from .eventpics import maskieren  # noqa: PLC0415
 
@@ -392,7 +396,7 @@ def read_settings(config) -> dict[str, Any]:
                         for k, v in BACKGROUNDS.items()],
         "groups": list(GROUPS),
         "active_background": booth_cfg.get("background_style", "creme"),
-        "eventpics": _eventpics_info(config),
+        "eventpics": eventpics_info(config),
         "fonts": [{"id": k, "name": v["name"]} for k, v in FONTS.items()],
         "caption": {"font": booth_cfg.get("caption_font", "serif"),
                     "colour": booth_cfg.get("caption_colour", ""),

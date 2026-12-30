@@ -282,8 +282,9 @@ def standard_widgets(window: QWidget) -> None:
 
 # -- the booth, without its hardware and without its files ---------------------
 import booth.backend as backend_module
-from booth.ui import controls, figures, guest, keyboard, log, pin, scan, settings, sheets
-from booth.ui import preview, shot, splash, templates, widgets, window
+from booth.ui import controls, figures, guest, keyboard, log, networks, pin, power, scan
+from booth.ui import preview, settings, sheets, shot, splash, templates, welcome, widgets
+from booth.ui import window
 from booth.admin import all_fields
 from booth.eventpics import StorageFull
 from booth.hardware.camera import CameraStalled, PiCamera
@@ -291,7 +292,7 @@ from booth.overlays import BACKGROUNDS
 from booth.scenes import build_scenes
 
 for module in (controls, figures, guest, keyboard, log, pin, scan, settings, sheets, shot,
-               splash, templates, widgets, window):
+               splash, templates, welcome, widgets, window):
     for name, stand_in in (("QPainter", Watcher),
                            ("QFontMetrics", watch_shortening(QFontMetrics)),
                            ("QFontMetricsF", watch_shortening(QFontMetricsF))):
@@ -300,7 +301,7 @@ for module in (controls, figures, guest, keyboard, log, pin, scan, settings, she
 
 work = Path(tempfile.mkdtemp(prefix="text-fits-"))
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
-cfg["app"].update(mock=True, capture_dir=str(work / "captures"))
+cfg["app"].update(mock=True, first_start=False, capture_dir=str(work / "captures"))
 cfg["usb"]["enabled"] = False
 if SCHEME:
     cfg.setdefault("theme", {})["scheme"] = SCHEME
@@ -324,7 +325,7 @@ backend_module.printer_setup.autoselect = lambda current="": {
     "printer": current, "changed": False, "found": [], "note": ""}
 guest.GuestScreen._status_loop = lambda self: None
 scan.ScanScreen._try_once = lambda self: None
-settings.SettingsScreen._wlan_arbeit = lambda self, *_: None
+networks.WifiPanel._work = lambda self, *_: None
 settings.SettingsScreen._printer_task = lambda self, *_: None
 settings.SettingsScreen._eventpics_task = lambda self, *_: None
 
@@ -577,6 +578,103 @@ look("meldung bei eigenen farben", target=g.toast)
 theme.apply(backend.config)
 g.toast.hide()
 
+# -- the welcome of a new booth ------------------------------------------------
+def through_the_networks(screen, name: str) -> None:
+    """Everything the list of networks can say, on the page it stands on."""
+    nets = [{"ssid": n, "signal": 100 - i * 9, "secure": i != 2, "saved": i < 2,
+             "active": i == 0}
+            for i, n in enumerate(("Gasthof Hirschen", "FRITZ!Box 7590 AX Gäste", "Freifunk"))]
+    for i, (state, more) in enumerate((
+            ({"available": True, "connected": True, "ssid": "Gasthof Hirschen",
+              "ip": "192.168.178.123", "signal": 100, "gateway": "192.168.178.1"}, {}),
+            ({"available": True, "failure": {"ssid": "Gasthof Hirschen", "text":
+              "Für dieses Netz ist kein Passwort hinterlegt. Einmal von Hand verbinden, "
+              "dann merkt die Box es sich."}}, {}),
+            ({"available": True}, {"cable": True}),
+            ({"available": False}, {"error": "Passwort zu kurz (mindestens 8 Zeichen)"}))):
+        screen.wifi.known = {"status": state, "networks": nets, **more}
+        screen.wifi.refresh()
+        look(f"{name} {i + 1}", picture=i < 2)
+
+
+def raised(error: str) -> list[str]:
+    """Every sentence this error is raised with, read from the source."""
+    return ["".join(ast.literal_eval(node.args[0]))
+            for path in (ROOT / "booth").rglob("*.py")
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == error]
+
+
+win.open_welcome()
+w = win.welcome
+# Nothing is really looked for, and the answers come from here.
+w._work = lambda *_: None
+look("willkommen")
+w._next()
+through_the_networks(w, "willkommen wlan")
+w._network_known({"cable": True})
+look("willkommen wlan fertig")
+w._next()
+look("willkommen pin")
+for i, typed in enumerate(("1234", "2468", "8642")):
+    w.pad.entered = typed
+    w.pad._submit()
+    look(f"willkommen pin {i + 1}")
+w.done.add("pin")
+w.go("pin")
+look("willkommen pin steht")
+w._next()
+look("willkommen eventpics")
+w._save({"values": {"eventpics.api_key": "x" * 40}})
+w._key_there()
+events = [{"linkId": f"e{i}", "title": name, "albums": []} for i, name in enumerate(
+    ("Emma & Liam's Wedding", "Sommerfest der Freiwilligen Feuerwehr Oberndorf 2027"))]
+for i, result in enumerate((
+        {"ok": False, "error": "Keine Verbindung zu event.pics. Ist die Box im Netz?"},
+        {"ok": True, "events": []}, {"ok": True, "events": events})):
+    w._events_loaded(result)
+    look(f"willkommen events {i + 1}")
+w.chooser._pick("e1")
+look("willkommen eventpics fertig")
+w._next()
+look("willkommen leuchte")
+for kind in welcome.LAMPS:
+    w._lamp_chosen(kind)
+    look(f"willkommen leuchte {kind}")
+    if kind == "godox":
+        w._pair()
+        w._lamp_says("Gefunden, die Leuchte wird übernommen …")
+        look("willkommen leuchte wird verbunden")
+        for text in raised("PairingError"):
+            w.busy = True
+            w._lamp_done({"ok": False, "error": text})
+            look(f"willkommen leuchte {text[:20]}", picture=False)
+        w.busy = True
+        w._lamp_done({"ok": True})
+        look("willkommen leuchte verbunden")
+    w._back()
+w._next()
+look("willkommen einmessen")
+w.done.add("calibrate")
+w.go("calibrate")
+look("willkommen eingemessen")
+g.camera_lost = lambda: True
+w.go("calibrate")
+look("willkommen ohne kamera")
+w._next()
+w._state_known({})
+look("willkommen fertig, alles fehlt")
+del g.camera_lost
+for i, network in enumerate(({"up": True, "kind": "WLAN", "ssid": "Gasthof Hirschen"},
+                             {"up": True, "kind": "LAN"})):
+    w._state_known({"network": network, "usb": {"present": True},
+                    "printer": {"ready": True, "queue": "Canon_SELPHY_CP1500"}})
+    look(f"willkommen fertig {i + 1}", picture=not i)
+power.ask(w.confirm, lambda: None)
+look("willkommen ausschalten")
+w.confirm._close(None)
+w._next()
+
 # -- PIN and settings ----------------------------------------------------------
 win.open_pin()
 win.pin.entered = "12"
@@ -730,18 +828,7 @@ look("auswahl event")
 s.chooser._pick(None)
 
 s.go("wlan")
-nets = [{"ssid": n, "signal": 100 - i * 9, "secure": i != 2, "saved": i < 2, "active": i == 0}
-        for i, n in enumerate(("Gasthof Hirschen", "FRITZ!Box 7590 AX Gäste", "Freifunk"))]
-for i, (state, error) in enumerate((
-        ({"available": True, "connected": True, "ssid": "Gasthof Hirschen",
-          "ip": "192.168.178.123", "signal": 100, "gateway": "192.168.178.1"}, ""),
-        ({"available": True, "failure": {"ssid": "Gasthof Hirschen", "text":
-          "Für dieses Netz ist kein Passwort hinterlegt. Einmal von Hand verbinden, "
-          "dann merkt die Box es sich."}}, ""),
-        ({"available": False}, "Passwort zu kurz (mindestens 8 Zeichen)"))):
-    s.wlan_daten = {"status": state, "networks": nets, "error": error}
-    s._wlan_zeigen()
-    look(f"wlan {i + 1}", picture=i < 2)
+through_the_networks(s, "wlan")
 
 s.go("flow")
 look("ablauf")
@@ -832,7 +919,7 @@ for i, result in enumerate((measured, *missed,
     s.shot._done(result)
     look(f"aufnahme ergebnis {i + 1}")
 s.shot.close_screen()
-s._power_goodbye()
+power.goodbye(s)
 look("auf wiedersehen")
 
 # -- the verdict ---------------------------------------------------------------

@@ -26,6 +26,7 @@ already out there.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 from pathlib import Path
@@ -37,6 +38,19 @@ log = logging.getLogger(__name__)
 
 #: What may appear in the configuration under light.kind.
 KINDS = ("pwm", "dmx", "godox", "none")
+
+
+def find_library(base_dir: Path) -> None:
+    """Make the library for Godox lamps importable, which lies beside the software."""
+    place = base_dir / "vendor" / "godox-mesh" / "src"
+    if place.is_dir() and str(place) not in sys.path:
+        sys.path.insert(0, str(place))
+
+
+def mesh_state_path(config, base_dir: Path) -> Path:
+    """Where the keys of a Godox lamp are kept."""
+    return Path(str(config.section("light").get("mesh_state", "") or "")
+                or base_dir / "godox-mesh-state.json")
 
 
 class LightBase:
@@ -244,9 +258,9 @@ class GodoxLight(LightBase):
     github.com/hirpusnoctis/ha-godox-mesh (MIT), which install-pi.sh fetches
     into vendor/godox-mesh.
 
-    Setup happens once on the command line - provisioning, binding the app
-    key - and produces a file holding the mesh keys. This class takes the path
-    to it from the configuration. The README explains how.
+    Setup happens once, on the welcome screen or on the command line, see
+    godox_pairing.py, and produces a file holding the mesh keys. This class
+    takes the path to it from the configuration.
 
     **Why a thread of its own.** The library is asynchronous, our capture is
     not. More importantly, the connection must not be rebuilt per command:
@@ -313,8 +327,7 @@ class GodoxLight(LightBase):
         cfg = config.section("light")
         self.address = str(cfg.get("address", "") or "").strip()
         self.base_dir = Path(base_dir) if base_dir else Path(__file__).resolve().parents[2]
-        self.state_path = Path(str(cfg.get("mesh_state", "") or "")
-                               or self.base_dir / "godox-mesh-state.json")
+        self.state_path = mesh_state_path(config, self.base_dir)
         self._loop: Any = None
         self._thread: threading.Thread | None = None
         self._wanted = 0.0
@@ -338,7 +351,7 @@ class GodoxLight(LightBase):
             raise ValueError("keine Bluetooth-Adresse eingetragen (light.address)")
         if not self.state_path.exists():
             raise FileNotFoundError(f"{self.state_path} fehlt - Leuchte noch nicht eingerichtet")
-        self._pfad_vorbereiten()
+        find_library(self.base_dir)
         self._thread = threading.Thread(target=self._faden, name="godox", daemon=True)
         self._thread.start()
         # Wait for the first connection, but not forever: if the lamp is off
@@ -349,14 +362,6 @@ class GodoxLight(LightBase):
             # moment the lamp answers.
             self.note = ("Godox-Leuchte wird verbunden, das dauert einen Moment. "
                          "Bleibt es dabei: ist sie eingeschaltet?")
-
-    def _pfad_vorbereiten(self) -> None:
-        """Make the bundled library importable."""
-        import sys  # noqa: PLC0415
-
-        ort = self.base_dir / "vendor" / "godox-mesh" / "src"
-        if ort.is_dir() and str(ort) not in sys.path:
-            sys.path.insert(0, str(ort))
 
     def cct(self) -> int:
         """The colour temperature, read fresh from the configuration.

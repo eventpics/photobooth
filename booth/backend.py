@@ -32,6 +32,7 @@ from booth.choices import Choice
 from booth.drift import Drift
 from booth.session import BoothSession
 from booth.journal import Journal
+from booth.later import wait_for_writes
 from booth.usb import UsbTarget
 from booth.eventpics import EventPicsTarget
 from booth.eventlog import EventLog
@@ -923,6 +924,58 @@ class Backend:
         self.events.add(f"Leuchte umgestellt auf {neu.kind}")
         return describe(neu)
 
+    def choose_lamp(self, kind: str) -> dict[str, Any]:
+        """Use this kind of lamp from now on, and have it give a sign.
+
+        Takes some seconds, so never on the interface's thread.
+        """
+        self.config.section("light")["kind"] = kind
+        self.config.save()
+        self.reload_light()
+        self.lamp_sign()
+        return {"ok": True}
+
+    def pair_lamp(self, say: Callable[[str], None]) -> dict[str, Any]:
+        """Take over a Godox lamp that has been reset, and use it from now on.
+
+        Takes half a minute, so never on the interface's thread. `say` is told
+        what is being done.
+        """
+        from booth.hardware import godox_pairing  # noqa: PLC0415
+        from booth.hardware.light import mesh_state_path  # noqa: PLC0415
+
+        if self.light.kind == "godox":
+            # Two on the air would be in each other's way. And the last word of
+            # this one is still being written: not on top of the new keys.
+            self.light.stop()
+            wait_for_writes()
+        try:
+            address = godox_pairing.pair(
+                self.base_dir, mesh_state_path(self.config, self.base_dir), say)
+        except godox_pairing.PairingError as exc:
+            self.reload_light()
+            return {"ok": False, "error": str(exc)}
+        self.config.section("light").update(kind="godox", address=address)
+        self.config.save()
+        self.reload_light()
+        if not self.light.connected:
+            return {"ok": False, "error": "Die Leuchte gehört jetzt zur Fotobox, meldet sich "
+                                          "aber nicht. Schalte sie einmal aus und wieder ein."}
+        self.lamp_sign()
+        return {"ok": True}
+
+    def lamp_sign(self) -> None:
+        """The lamp itself says that it listens: it burns brighter for two seconds."""
+        self.session._set_light(0.6)
+        time.sleep(2.0)
+        self.session._set_light(self.idle_light())
+
+    def find_printer(self) -> None:
+        """Look for a printer once more. It may have been switched on after the booth."""
+        note = _find_printer(self.config)
+        if note:
+            self.events.add(note, "good")
+
     def shutdown(self) -> dict[str, Any]:
         """Shut the system down cleanly.
 
@@ -934,8 +987,6 @@ class Backend:
         """
         import subprocess  # noqa: PLC0415
         import threading as _threading  # noqa: PLC0415
-
-        from booth.later import wait_for_writes  # noqa: PLC0415
 
         self.events.add("Box wird heruntergefahren")
 

@@ -1,8 +1,8 @@
 """The window: the fixed stage, centred and bordered when the aspect differs.
 
-The screens are stacked on it: guests, PIN, settings. There is only ever one
-live image, and it moves back and forth between the guest screen and the
-settings screen.
+The screens are stacked on it: guests, PIN, settings, and on a new booth the
+welcome. There is only ever one live image, and it is lent to whichever of them
+needs it.
 """
 
 from __future__ import annotations
@@ -67,6 +67,11 @@ class MainWindow(QWidget):
         self.camera_watch = QTimer(self)
         self.camera_watch.timeout.connect(self._watch_camera)
         self.camera_watch.start(1000)
+
+        #: Only on a new booth, until it knows everything it needs.
+        self.welcome: QWidget | None = None
+        if backend.config.get("app", "first_start", False):
+            self.open_welcome()
 
     # -- self healing ----------------------------------------------------------------
     def _state_changed(self, state: str, previous: str | None) -> None:
@@ -148,6 +153,18 @@ class MainWindow(QWidget):
         self.settings.open()
         if self.notice:
             self.settings.ask_to_calibrate(self.notice)
+
+    def open_welcome(self) -> None:
+        from .welcome import WelcomeScreen  # noqa: PLC0415 - needed once in a booth's life
+
+        self.backend.guests_allowed.clear()
+        self.welcome = WelcomeScreen(self.stage, self.backend, on_done=self._welcomed)
+        self.welcome.open()
+
+    def _welcomed(self) -> None:
+        self.welcome.deleteLater()
+        self.welcome = None
+        self.back_to_guests()
 
     def lend_preview(self, slot: QWidget) -> None:
         """Hand the one live image over to a slot on the settings screen.

@@ -59,7 +59,8 @@
   },
   "app": {
     "capture_dir": "captures",
-    "mock": "auto"
+    "mock": "auto",
+    "first_start": true
   },
   "leds": {
     "count": 12,
