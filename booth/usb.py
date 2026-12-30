@@ -119,6 +119,15 @@ class UsbTarget:
                             "good" if present else "warn")
         self._was_present = present
 
+    @property
+    def missing(self) -> bool:
+        """Whether there was no stick the last time somebody looked.
+
+        For the interface, which cannot look itself: a stick that is just being
+        written to takes its time to answer, whatever it is asked.
+        """
+        return self._was_present is False
+
     def status(self) -> dict[str, Any]:
         mount = self.find_mount()
         info: dict[str, Any] = {

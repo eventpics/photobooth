@@ -265,7 +265,9 @@ def load_fonts() -> list[str]:
 
     familien: list[str] = []
     for pfad in sorted(FONT_DIR.glob("*.ttf")):
-        kennung = QFontDatabase.addApplicationFont(str(pfad))
+        # Kept in memory, a third of a megabyte each. Left in the file, every
+        # letter in a new size would have to wait for the card.
+        kennung = QFontDatabase.addApplicationFontFromData(QByteArray(pfad.read_bytes()))
         if kennung < 0:
             log.warning("Cannot read the font %s", pfad.name)
             continue

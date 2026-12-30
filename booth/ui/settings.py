@@ -34,7 +34,7 @@ from .controls import (AlignControl, Card, ChoiceControl, ChoiceTile, ChooserOve
                        step_head, style, tile_rows, touch_scrolling)
 from .keyboard import KeyboardOverlay
 from .notice import WORDS, explained
-from .pictures import for_screen
+from .pictures import load
 from .scan import ScanScreen
 from .figures import StepArrow, StepScreen, UploadFigure
 from .shot import ShotScreen, fraction
@@ -98,7 +98,7 @@ def clock(at: float) -> str:
 
 
 class _Bridge(QObject):
-    preview = Signal(object)
+    preview = Signal(object, object)
     wlan = Signal(dict)
     printer = Signal(dict)
     swatch = Signal(str, object)
@@ -200,8 +200,11 @@ class PreviewImage(QWidget):
         self.lines: tuple[bool, bool] = (False, False)
         self.setMinimumHeight(380)
 
-    def set_preview(self, preview) -> None:
-        """Take over a freshly drawn sheet, a backend.SheetPreview or nothing."""
+    def set_preview(self, preview, pictures: tuple[QImage, ...] = ()) -> None:
+        """Take over a freshly drawn sheet, a backend.SheetPreview or nothing.
+
+        `pictures` are its parts, see _pictures_of(): nothing is read here.
+        """
         if self.pushing:
             return                  # the text hangs on the finger, that one wins
         self.waiting = False
@@ -213,10 +216,9 @@ class PreviewImage(QWidget):
             self.sheet = None
             self.message = "Für diese Vorlage gibt es keine Vorschau."
         else:
-            self.sheet = QPixmap(str(preview.sheet))
-            if preview.letters is not None:
-                self.bare = QPixmap(str(preview.bare))
-                self.letters = QPixmap(str(preview.letters))
+            self.sheet, *parts = map(QPixmap.fromImage, pictures)
+            if parts:
+                self.bare, self.letters = parts
                 self.spot = QRectF(*preview.spot)
                 self.box = QRectF(*preview.box)
                 self.split = preview.split
@@ -1570,7 +1572,7 @@ class SettingsScreen(QWidget):
                             else self.backend.background_swatch(name))
                     # Read here as well: seventy of them on the interface's
                     # thread are two seconds in which it hardly answers.
-                    image = for_screen(QImage(str(path))) if path else image
+                    image = load(path) if path else image
                 except Exception:  # noqa: BLE001
                     log.debug("Swatch %s failed", name, exc_info=True)
                 self.bridge.swatch.emit(name, image)
@@ -2632,7 +2634,7 @@ class SettingsScreen(QWidget):
             return
         if any(name.startswith("eventpics.") for name in result.get("changed") or []):
             # Another key or another event may be just what they waited for.
-            self.backend.journal.wake("eventpics")
+            later(lambda: self.backend.journal.wake("eventpics"))
         if result.get("rejected"):
             self.header.flash("Ein Wert war ungültig", bad=True)
         else:
@@ -2676,11 +2678,12 @@ class SettingsScreen(QWidget):
             started = time.monotonic()
             try:
                 sheet = self.backend.compose_preview(choice)
+                pictures = self._pictures_of(sheet)
             except Exception:  # noqa: BLE001
                 log.exception("Preview failed")
-                sheet = None
+                sheet, pictures = None, ()
             log.debug("Preview in %.0f ms", (time.monotonic() - started) * 1000)
-            self.bridge.preview.emit(sheet)
+            self.bridge.preview.emit(sheet, pictures)
 
         threading.Thread(target=work, name="ui-preview", daemon=True).start()
 
@@ -2689,7 +2692,15 @@ class SettingsScreen(QWidget):
         entry = self._entry_of(self.shown_key) or self._new_entry(self.shown_key)
         return next(iter(from_config([entry])), None)
 
-    def _preview_ready(self, sheet) -> None:
+    @staticmethod
+    def _pictures_of(sheet) -> tuple[QImage, ...]:
+        """The sheet, and where its text can be moved also the parts it is made of."""
+        if sheet is None:
+            return ()
+        return tuple(load(each) for each in (
+            (sheet.sheet, sheet.bare, sheet.letters) if sheet.letters else (sheet.sheet,)))
+
+    def _preview_ready(self, sheet, pictures: tuple[QImage, ...]) -> None:
         self.preview_busy = False
         if self.page != "picture":
             # The page was left while the sheet was still being drawn.
@@ -2701,7 +2712,7 @@ class SettingsScreen(QWidget):
             self.preview_again = False
             self._compose_soon(0)
             return
-        self.preview_image.set_preview(sheet)
+        self.preview_image.set_preview(sheet, pictures)
         self.text_mm = (self.preview_key, sheet.size_mm if sheet is not None else 0.0)
         self._show_size()
 

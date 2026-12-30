@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -194,19 +195,30 @@ def _font_file(style: str, bold: bool) -> str:
     spec = FONTS.get(style) or FONTS["serif"]
     for name in [*((spec.get("bold") or []) if bold else []), *(spec.get("files") or [])]:
         try:
-            ImageFont.truetype(name, 20)
-            return name
+            # With its folder. A bare name would be searched for every time.
+            return str(ImageFont.truetype(name, 20).path)
         except OSError:
             continue
     # Always there: it lies in this repository.
     return str(FONT_DIR / f"Inter_18pt-{'Bold' if bold else 'Regular'}.ttf")
 
 
+@lru_cache(maxsize=4)
+def _font_data(path: str) -> bytes:
+    """A font, whole and from memory.
+
+    Given the name of the file, Pillow gets it off the card bit by bit while it
+    draws, and while it waits for one no other thread gets a turn. The screen
+    stood still for as long.
+    """
+    return Path(path).read_bytes()
+
+
 def _named_font(style: str, size: int, bold: bool):
     """The chosen face, in its bold cut when the family has one."""
     from PIL import ImageFont  # noqa: PLC0415
 
-    return ImageFont.truetype(_font_file(style, bold), size)
+    return ImageFont.truetype(BytesIO(_font_data(_font_file(style, bold))), size)
 
 
 def save_atomic(image, target: Path, **options) -> None:

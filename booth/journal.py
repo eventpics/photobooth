@@ -63,6 +63,12 @@ class Journal:
         self._kept: sqlite3.Connection | None = None
         self._look_lock = threading.RLock()
         self._looking: sqlite3.Connection | None = None
+        #: How far the pictures of this evening are, see state_for(): the number
+        #: of each by its file name, and its state by number and sink.
+        self._numbers: dict[str, int] = {}
+        self._states: dict[tuple[int, str], str] = {}
+        #: The same, from a transaction that has not reached the card yet.
+        self._changed: dict[tuple[int, str], str] = {}
         with self._open() as db:
             if "target" not in {row["name"] for row in db.execute("PRAGMA table_info(items)")}:
                 db.execute("ALTER TABLE items ADD COLUMN target TEXT")
@@ -83,10 +89,12 @@ class Journal:
             if self._kept is None:
                 self._kept = self._connect()
             db = self._kept
+            self._changed = {}
             try:
                 db.execute("BEGIN IMMEDIATE")
                 yield db
                 db.execute("COMMIT")
+                self._states.update(self._changed)
             except BaseException as exc:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
@@ -100,9 +108,9 @@ class Journal:
     def _look(self) -> Iterator[sqlite3.Connection]:
         """The journal, only for reading, on a connection of its own.
 
-        The guest screen asks while a worker is writing. Behind the same lock
-        it would wait for the memory card along with the worker, and the
-        screen would stand still for as long.
+        The counts are asked for while a worker is writing. Behind the same
+        lock they would wait for the memory card along with the worker. Not for
+        the interface thread all the same, see state_for().
         """
         with self._look_lock:
             if self._looking is None:
@@ -149,7 +157,9 @@ class Journal:
                     db.execute("INSERT OR REPLACE INTO sink_state "
                                "(item_id, sink, state, attempts, not_before, updated) "
                                "VALUES (?,?,?,0,0,?)", (ids[-1], sink, PENDING, now))
+                    self._changed[ids[-1], sink] = PENDING
                 said.append((Path(path).name, kind, ", ".join(sinks)))
+        self._numbers.update((each[0], number) for each, number in zip(said, ids))
         for each in said:
             log.info("Journal: %s (%s) queued for %s", *each)
         return ids
@@ -181,6 +191,7 @@ class Journal:
                 return None                                  # wait, do not overtake
             db.execute("UPDATE sink_state SET state=?, updated=? WHERE item_id=? AND sink=?",
                        (WORKING, now, row["id"], sink))
+            self._changed[row["id"], sink] = WORKING
             return dict(row)
 
     def done(self, item_id: int, sink: str, sent: bool = True) -> None:
@@ -189,6 +200,7 @@ class Journal:
         with self._open() as db:
             db.execute("UPDATE sink_state SET state=?, last_error=NULL, updated=? "
                        "WHERE item_id=? AND sink=?", (DONE, now, item_id, sink))
+            self._changed[item_id, sink] = DONE
             if sent:
                 # One got through, so the way is clear for all that wait for it.
                 db.execute("UPDATE sink_state SET attempts=0, not_before=0 "
@@ -211,6 +223,7 @@ class Journal:
                        "last_error=?, updated=? WHERE item_id=? AND sink=?",
                        (FAILED if alone else PENDING, attempts, now + delay, error[:500], now,
                         item_id, sink))
+            self._changed[item_id, sink] = FAILED if alone else PENDING
         log.warning("Journal: %s attempt %s for item %s failed (%s), retry in %.0fs",
                     sink, attempts, item_id, error, delay)
 
@@ -220,6 +233,7 @@ class Journal:
             db.execute("UPDATE sink_state SET state=?, attempts=1, not_before=? "
                        "WHERE item_id=? AND sink=?",
                        (FAILED, time.time() + ALONE, item_id, sink))
+            self._changed[item_id, sink] = FAILED
         log.warning("Journal: %s goes on without item %s for now", sink, item_id)
 
     def wake(self, sink: str) -> int:
@@ -253,18 +267,18 @@ class Journal:
         }
 
     def state_for(self, name: str, sink: str) -> str | None:
-        """What this one picture is doing at this one sink.
+        """What this one picture of the evening is doing at this one sink.
 
         The result screen waits for the gallery link, and until now it waited
         silently: guests saw an empty space where the QR code would appear,
         with nothing saying that anything was happening at all.
+
+        From memory, because the screen asks ten times a second. In the file,
+        SQLite writes down every reader as well, and that note stands in line
+        behind whatever the card is busy with. The screen stood still for more
+        than a second over it.
         """
-        with self._look() as db:
-            row = db.execute(
-                "SELECT s.state FROM sink_state s JOIN items i ON i.id = s.item_id "
-                "WHERE s.sink = ? AND i.path LIKE ? ORDER BY i.id DESC LIMIT 1",
-                (sink, f"%{name}")).fetchone()
-        return row["state"] if row else None
+        return self._states.get((self._numbers.get(name, 0), sink))
 
     def start_over(self) -> None:
         """After a restart nothing is in flight, and everything gets a new chance."""

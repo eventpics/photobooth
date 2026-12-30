@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QWidget
 
 from . import theme
 from .notice import WORDS, what_is_wrong
-from .widgets import Button, Panel, Picture, SvgView, Label, place, put, qr_svg
+from .widgets import Button, Panel, Picture, QrCode, Label, place, put
 
 SHADOW = QColor(60, 50, 35)
 
@@ -667,7 +667,8 @@ class PictureCard(Card):
         self.path: Path | None = None
         self.picture = Picture(self, radius=8, cover=True, shadow_alpha=0)
         self.qr_panel = Panel(self)
-        self.qr = SvgView(self.qr_panel)
+        self.qr = QrCode(self.qr_panel)
+        self.qr.came.connect(self.qr_panel.show)
         place(self.qr, 14, 14, 190, 190)
         self.qr_text = Label(self.qr_panel, theme.font(16), theme.DIM)
         self.qr_text.set_text("Scannen und\naufs Handy holen")
@@ -687,8 +688,7 @@ class PictureCard(Card):
             img_w, img_h = self.MAX_H * aspect, self.MAX_H
         else:
             img_w, img_h = self.MAX_W, self.MAX_W / aspect
-        svg = qr_svg(link) if link else None
-        qr_w = 218 + 16 if svg else 0
+        qr_w = 218 + 16 if link and self.qr.possible else 0
 
         self.print_btn.set_text("Drucken", "" if can_print else reason)
         self.print_btn.setEnabled(can_print)
@@ -703,12 +703,9 @@ class PictureCard(Card):
         left = (w - img_w - qr_w) / 2
         self.picture.set_path(path)
         place(self.picture, left, oben, img_w, img_h)
-        if svg:
-            self.qr.set_svg(svg)
-            place(self.qr_panel, left + img_w + 16, oben + img_h / 2 - 135, 218, 270)
-            self.qr_panel.show()
-        else:
-            self.qr_panel.hide()
+        self.qr.set_link(link)
+        place(self.qr_panel, left + img_w + 16, oben + img_h / 2 - 135, 218, 270)
+        self.qr_panel.setVisible(self.qr.ready)     # otherwise as soon as it is
         x = (w - row_w) / 2
         cy = self.OBEN + self.MAX_H + (self.UNTEN - row_h) / 2
         put(self.print_btn, x, cy, pb.width(), pb.height())

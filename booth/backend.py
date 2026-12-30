@@ -1128,6 +1128,7 @@ class Backend:
             usb_status = self.usb.status()
             stats = self.journal.stats("usb") if self.journal else {}
             data["usb"] = {"present": usb_status["present"],
+                           "attached": usb_status["attached"],
                            "free_gb": usb_status.get("free_gb"),
                            "total_gb": usb_status.get("total_gb"),
                            "pending": stats.get("pending", 0) + stats.get("failed", 0)}
@@ -1251,6 +1252,7 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
     # The link list belongs next to the captures, not in the working directory.
     config.section("eventpics").setdefault(
         "link_store", str(capture_dir / EventPicsTarget.LINK_DATEI))
+    eventpics.links_lesen()             # now, and not when the screen asks for the first one
 
     workers: list[SinkWorker] = []
     if config.section("usb").get("enabled", True):

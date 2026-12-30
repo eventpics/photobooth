@@ -15,6 +15,8 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
+from collections import Counter
 from concurrent.futures import CancelledError, Future
 from pathlib import Path
 
@@ -23,12 +25,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 app = QApplication([])
 
 import booth.backend as backend_module
+import booth.captions as captions
 import booth.session as session_module
 from booth.hardware.camera import PiCamera
 from booth.hardware.light import NoLight
@@ -44,7 +47,8 @@ CREAM, TELEVISION = ("creme", "grid4"), ("scene", "tv-retro")
 work = Path(tempfile.mkdtemp(prefix="touch-"))
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
 cfg["app"].update(mock=True, capture_dir=str(work / "captures"))
-cfg["usb"]["enabled"] = False
+(work / "stick").mkdir()
+cfg["usb"].update(enabled=True, search_paths=[str(work / "stick")])
 cfg["booth"].update(
     event_title="Emma & Liam", event_subtitle="", printing_enabled=False,
     guest_choices=[{"design": d, "layout": lay} for d, lay in (FIR, SAND, DISCO, CREAM)]
@@ -69,12 +73,70 @@ scan.ScanScreen._try_once = lambda self: None
 for quiet in ("_wlan_arbeit", "_printer_task", "_eventpics_task"):
     setattr(settings.SettingsScreen, quiet, lambda self, *_: None)
 
+# The Mac has no program that makes QR codes. This one always makes the same.
+(work / "bin").mkdir()
+qrencode = work / "bin" / "qrencode"
+qrencode.write_text("""#!/bin/sh
+echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><path d="M0 0h1v1H0z"/></svg>'
+""", encoding="utf-8")
+qrencode.chmod(0o755)
+os.environ["PATH"] = f"{work / 'bin'}:{os.environ['PATH']}"
+
 backend = backend_module.build_backend(stored)
 win = window.MainWindow(backend)
 win.resize(theme.STAGE_W, theme.STAGE_H)
 win.show()
 g, s = win.guest, win.settings
 session = backend.session
+
+# While a photograph is being written, whoever looks at the memory card waits for
+# it, for a second or two. So that is nothing for the thread that moves the
+# screen, whatever is pressed. Everything the screens do here is watched for it.
+looked: Counter = Counter()
+
+
+def witness(what: str, path) -> None:
+    if threading.current_thread() is not threading.main_thread() \
+            or not str(path).startswith(str(work)):
+        return
+    calls = [f"{Path(f.filename).relative_to(ROOT)}:{f.lineno} {f.name}"
+             for f in traceback.extract_stack() if f.filename.startswith(str(ROOT / "booth"))]
+    if any(each.startswith("booth/ui/") for each in calls):
+        looked[f"{what} {Path(str(path)).name}: {' > '.join(calls[-3:])}"] += 1
+
+
+def noted(what: str, real):
+    def ask(first="", *args, **more):
+        witness(what, first)
+        return real(first, *args, **more) if first != "" else real(*args, **more)
+    return ask
+
+
+def heard(event: str, args: tuple) -> None:
+    if event in ("open", "os.listdir", "os.scandir", "os.remove", "os.rename"):
+        witness(event, args[0])
+    elif event == "subprocess.Popen":
+        # A program comes off the card as well, wherever it lies.
+        witness(event, work / str(args[0]))
+
+
+sys.addaudithook(heard)
+Path.stat = noted("stat", Path.stat)
+for way_in in ("_open", "_look"):
+    setattr(backend.journal, way_in, lambda real=getattr(backend.journal, way_in): (
+        witness("sqlite", backend.journal.path), real())[1])
+
+
+def reads(kind: type) -> type:
+    """The same class of Qt, but it tells when it is given a file."""
+    return type(kind.__name__, (kind,), {"__init__": lambda self, *args: (
+        witness(kind.__name__, args[0] if args else ""), kind.__init__(self, *args))[1]})
+
+
+for module in (guest, settings, pictures):
+    for kind in (QImage, QPixmap):
+        if hasattr(module, kind.__name__):
+            setattr(module, kind.__name__, reads(kind))
 
 checks = 0
 
@@ -566,10 +628,18 @@ board._finish(False)
 check(session.settings.event_title == "Hochzeit von\nEmma & Liam", "„Abbrechen“ ändert nichts")
 
 # -- choosing a face -------------------------------------------------------------------
+set_by = []
+sample = captions.sample
+captions.sample = lambda *words: set_by.append(threading.current_thread()) or sample(*words)
 click(s.font_ctl)
 turn()
 check(s.font_chooser.isVisible() and len(s.font_chooser.tiles) == len(s.font_ctl.fonts),
       "die Schriftauswahl zeigt alle Schriften")
+check(until(lambda: not any(t.picture.isNull() for t in s.font_chooser.tiles), 20)
+      and len(set_by) >= len(s.font_chooser.tiles) and threading.main_thread() not in set_by,
+      "jede an den Worten des Gastgebers, und gesetzt werden sie nicht dort, "
+      "wo der Finger bedient wird")
+captions.sample = sample
 click(next(t for t in s.font_chooser.tiles if t.font_id == "script"))
 turn()
 check(not s.font_chooser.isVisible() and look(SAND).font == "script",
@@ -930,8 +1000,8 @@ check(s.log_page.level == "error" and "100" in s.log_page.filter.buttons["error"
 
 # -- closed settings weigh nothing -----------------------------------------------------
 read_on = []
-for_screen = settings.for_screen
-settings.for_screen = lambda image: read_on.append(threading.current_thread()) or for_screen(image)
+load = settings.load
+settings.load = lambda image: read_on.append(threading.current_thread()) or load(image)
 
 
 def catalogue_is_drawn() -> bool:
@@ -972,7 +1042,6 @@ def begin(*args):
 
 session_module.prepare = begin
 session.choose_layout(next(c.id for c in session.available_choices() if c.design == "sand"))
-session.usb = None                          # no stick on a desk
 check(session.start()["ok"], "eine Dreierserie beginnt")
 
 
@@ -993,6 +1062,41 @@ check(until(lambda: session.state == "review", 30), "nach der dritten Aufnahme k
 check(begun == [2], "vorbereitet wurde es ein einziges Mal, vor der letzten Aufnahme")
 check(session.result_path.stat().st_size > 50_000, "und das Bild ist da")
 session.discard()
+
+# -- the picture is on its way into the gallery -------------------------------------------
+let_through = threading.Event()
+
+
+def upload(path: Path, _event: str) -> None:
+    let_through.wait(30)
+    backend.eventpics.link_merken(path.name, "https://example.invalid/bild")
+
+
+backend.eventpics.upload = upload
+backend.config.section("eventpics").update(enabled=True, api_key="epk_nur-ein-test",
+                                           link_id="nirgends")
+online = True
+session.choose_layout(next(c.id for c in session.available_choices()
+                           if c.design == "theme-disco"))
+check(session.start()["ok"] and until(lambda: session.state == "review", 30),
+      "ein einzelnes Bild ist gemacht")
+session.keep()
+check(until(lambda: g.qr_wait.isVisible() and "hochgeladen" in g.qr_wait.text, 10),
+      "behalten: daneben steht, dass es gerade hochgeladen wird")
+turn(1.0)
+let_through.set()
+check(until(lambda: g.qr.isVisible() and not g.qr_wait.isVisible(), 10),
+      "ist es oben, steht dort der QR-Code")
+g._view_picture(g.selected)
+check(until(g.picture_card.qr_panel.isVisible), "ebenso daneben, wenn man das Bild groß ansieht")
+g._view_picture(photos / "photo-0.jpg")
+check(not g.picture_card.qr_panel.isVisible(), "ein Bild, das nicht oben ist, hat keinen")
+g.picture_overlay.close_overlay()
+for each, times in looked.most_common(30):
+    print(f"       {times:4d} Mal {each}")
+check(not looked, "bei alldem hat die Anzeige nie auf die Speicherkarte gewartet")
+backend.config.section("eventpics")["enabled"] = False
+session.cancel()
 
 # -- the camera stops halfway through the evening ----------------------------------------
 class Sensor:

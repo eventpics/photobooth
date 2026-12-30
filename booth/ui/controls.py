@@ -16,8 +16,10 @@ from PySide6.QtGui import (QColor, QConicalGradient, QFont, QFontMetricsF, QImag
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QScrollArea, QScroller, QScrollerProperties,
                                QSizePolicy, QVBoxLayout, QWidget)
+from shiboken6 import isValid
 
 from . import theme
+from .pictures import fetcher, for_screen
 from .widgets import finger_time
 
 # The settings screen used to carry its own palette - a cool grey one, while
@@ -853,16 +855,42 @@ class ChoiceControl(QPushButton):
 
 
 # -- lettering --------------------------------------------------------------------------
-def _in_face(font: str, text: str, size: tuple[int, int], colour: QColor) -> QPixmap:
+def _in_face(font: str, text: str, size: tuple[int, int], colour: str) -> QImage:
     """A few words in one of the faces of the sheet, set by the printing code."""
     from booth.captions import sample  # noqa: PLC0415
 
-    picture = sample(font, text, size, colour.name())
-    return QPixmap.fromImage(QImage(picture.tobytes(), *size, size[0] * 4,
-                                    QImage.Format.Format_RGBA8888))
+    picture = sample(font, text, size, colour)
+    return for_screen(QImage(picture.tobytes(), *size, size[0] * 4,
+                             QImage.Format.Format_RGBA8888))
 
 
-class FontControl(QAbstractButton):
+class _Lettered(QAbstractButton):
+    """A button that shows a few words in one of the faces.
+
+    They are set by somebody else, because the face has to come off the memory
+    card first, and are there a moment later. The whole choice at once held the
+    screen for almost two seconds.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.picture = QPixmap()
+        self.asked: tuple = ()
+
+    def letter(self, *words) -> None:
+        """What _in_face() is to set: the face, the words, the size and the colour."""
+        self.asked = words
+        fetcher().fetch((self, words), lambda: _in_face(*words),
+                        lambda image: self._lettered(words, image))
+
+    def _lettered(self, words: tuple, image: QImage | None) -> None:
+        if image is not None and words == self.asked and isValid(self):
+            self.picture = QPixmap.fromImage(image)
+            self.update()
+
+
+class FontControl(_Lettered):
     """The face of the lettering, written in itself. A tap opens all of them."""
 
     changed = Signal(str)
@@ -875,17 +903,14 @@ class FontControl(QAbstractButton):
         self.fonts = fonts
         self.sample_text = sample_text
         self.current = ""
-        self.picture = QPixmap()
         self.setFixedSize(self.W, self.H)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.clicked.connect(lambda: self.chooser.ask(self.fonts, self.current,
                                                       self.sample_text(), self._chosen))
 
     def set_value(self, font: str) -> None:
         if font != self.current:
             self.current = font
-            self.picture = _in_face(font, dict(self.fonts).get(font, font), (176, 46), FG)
-            self.update()
+            self.letter(font, dict(self.fonts).get(font, font), (176, 46), FG.name())
 
     def _chosen(self, font: str) -> None:
         if font != self.current:
@@ -907,7 +932,7 @@ class FontControl(QAbstractButton):
         p.end()
 
 
-class FontTile(QAbstractButton):
+class FontTile(_Lettered):
     """One face: the host's own words in it, and what it is called."""
 
     W, H = 384, 146
@@ -916,8 +941,7 @@ class FontTile(QAbstractButton):
         super().__init__()
         self.font_id, self.name, self.on = font, name, on
         self.setFixedSize(self.W, self.H)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.picture = _in_face(font, text, (self.W - 32, self.H - 44), FG)
+        self.letter(font, text, (self.W - 32, self.H - 44), FG.name())
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)

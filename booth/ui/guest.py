@@ -23,13 +23,13 @@ from booth.session import MAX_COPIES, BoothSession, BoothSettings
 
 from . import theme
 from .notice import Notice, what_is_wrong
-from .pictures import aspect, fetcher, for_screen, picture
+from .pictures import aspect, fetcher, for_screen, know, load, picture
 from .preview import create_preview
 from .sheets import LightCard, NoteOverlay, Overlay, PictureCard, StatusCard, overall
 from .templates import BARE_PLACE, paint_template
 from .widgets import (Banner, Button, CountdownText, Flash, Label, Panel, Picture,
-                      RoundedCorners, SvgView, TimeBar, Toast, finger_time, paint_shadow,
-                      place, put, put_centered, qr_svg)
+                      QrCode, RoundedCorners, TimeBar, Toast, finger_time, paint_shadow,
+                      place, put, put_centered)
 
 log = logging.getLogger(__name__)
 
@@ -515,8 +515,6 @@ class GuestScreen(QWidget):
         #: The answer to that question, written where it was asked.
         self.print_note = ""
         self.thumb_key: tuple = ()
-        self.qr_for: tuple[str, str] | None = None
-        self.links_checked = 0.0
         self.printing = False
         self.buttons_key: tuple = ()
         self.blink_on = True
@@ -615,7 +613,7 @@ class GuestScreen(QWidget):
         self.result.hide()
 
         self.qr_panel = Panel(self)
-        self.qr = SvgView(self.qr_panel)
+        self.qr = QrCode(self.qr_panel)
         place(self.qr, 14, 14, 190, 190)
         self.qr_text = Label(self.qr_panel, theme.font(16), theme.DIM)
         self.qr_text.set_text("Scannen und\naufs Handy holen")
@@ -775,9 +773,8 @@ class GuestScreen(QWidget):
         picks the picture up.
         """
         def read() -> tuple[QImage, QColor] | None:
-            image = QImage(str(self.backend.capture_dir / "layouts" / f"swatch-{design}.png"))
-            return None if image.isNull() else (for_screen(image),
-                                                theme.place_on(theme.tone_of(image)))
+            image = load(self.backend.capture_dir / "layouts" / f"swatch-{design}.png")
+            return None if image.isNull() else (image, theme.place_on(theme.tone_of(image)))
 
         def came(found: tuple[QImage, QColor] | None) -> None:
             if found is not None:
@@ -803,8 +800,8 @@ class GuestScreen(QWidget):
         if path is None:
             return None
         art = self.backend.scene_art(layout_id)
-        flat = QImage(str(path))
-        image = flat if art is None else QImage(str(art))
+        flat = load(path)
+        image = flat if art is None else load(art)
         if flat.isNull() or image.isNull():
             # Cut short when the box was unplugged. Gone, it is drawn again.
             for broken in filter(None, (path, art)):
@@ -1192,6 +1189,8 @@ class GuestScreen(QWidget):
         path = view.get("result_path")
         if path is None:
             return True
+        wide, high = self._chosen_layout().get("canvas") or (3, 2)
+        know(path, wide / high)
         width, height = self._fit(path, theme.STAGE_W - 2 * 58, STAGE_H)
         return picture(path, round(width), round(height), False, self.result) is not None
 
@@ -1262,7 +1261,6 @@ class GuestScreen(QWidget):
             self.print_step = "ask"
             self.print_note = ""
             self.thumb_key = ()
-            self.qr_for = None
             self.qr_panel.hide()
             for t in self.thumbs:
                 t.hide()
@@ -1413,11 +1411,9 @@ class GuestScreen(QWidget):
         three and a four in them need no translation.
         """
         shots = [Path(s) for s in (view.get("shot_paths") or [])]
-        # A shot is written under another name and only moved to its own once
-        # it is whole, so a file that is there is a file that can be shown.
-        # Until it arrives the live image stays and the swap happens by
-        # itself a tick later.
-        if not shots or not shots[-1].exists():
+        # Until the shot is there, the live image stays, and the swap happens
+        # by itself.
+        if not shots or aspect(shots[-1], self._tick) is None:
             self._show_live(True)
             self._show_sheet(False)
             return False
@@ -1450,14 +1446,12 @@ class GuestScreen(QWidget):
         cannot answer it: it shows the pose of this moment, not the picture
         that was taken, so the choice was made blind.
 
-        A shot is written under another name and only moved to its own once
-        it is whole, so a file that is there is a file that can be shown.
-        Until it arrives the live image stays and the swap happens by itself
-        a tick later.
+        Until the shot is there, the live image stays, and the swap happens by
+        itself.
         """
         shots = view.get("shot_paths") or []
         last = Path(shots[-1]) if shots else None
-        if last is None or not last.exists():
+        if last is None or aspect(last, self._tick) is None:
             self._show_live(True)
             return False
         width, height = self._fit(last, theme.STAGE_W - 2 * 58, STAGE_H)
@@ -1481,7 +1475,8 @@ class GuestScreen(QWidget):
         choices = [result, *shots] if (state == "done" and len(shots) >= 2) else []
         if self.selected is None or (choices and self.selected not in choices):
             self.selected = result
-        link = self._link_for(self.selected) if state == "done" else None
+        link = (self.backend.link_for(self.selected.name)
+                if state == "done" and self.qr.possible else None)
         hochladen = (self.backend.upload_state(self.selected.name)
                      if state == "done" and self.selected and not link else {"state": "aus"})
 
@@ -1511,17 +1506,15 @@ class GuestScreen(QWidget):
             self.session.shorten(DONE_QUICK_S)
         if zeigt_feld:
             place(self.qr_panel, left + img_w + gap, cy - 135, 218, 270)
-            if link:
-                self._show_qr(self.selected, link)
-                self.qr.show()
-                self.qr_wait.hide()
+            self.qr.set_link(link)
+            self.qr.setVisible(self.qr.ready)
+            self.qr_wait.setVisible(not self.qr.ready)
+            if self.qr.ready:
                 self.qr_text.set_text("Scannen und\naufs Handy holen")
             else:
-                self.qr.hide()
                 self.qr_wait.set_text("Bild wird\nhochgeladen …"
-                                      if hochladen["state"] == "laeuft"
+                                      if link or hochladen["state"] == "laeuft"
                                       else "Kommt in die Galerie,\nsobald wieder Netz da ist")
-                self.qr_wait.show()
                 self.qr_text.set_text("")
             self.qr_panel.show()
         else:
@@ -1565,23 +1558,6 @@ class GuestScreen(QWidget):
         """Tap a thumbnail: that picture goes large in the middle."""
         self.selected = path
         self._render(self.view)
-
-    def _link_for(self, path: Path | None) -> str | None:
-        if path is None:
-            return None
-        # The link only exists once the upload is through. Looking once a
-        # second is enough; re-reading the file every time buys nothing.
-        now = time.monotonic()
-        if self.qr_for and self.qr_for[0] == path.name and now - self.links_checked < 1.0:
-            return self.qr_for[1]
-        self.links_checked = now
-        return self.backend.link_for(path.name)
-
-    def _show_qr(self, path: Path, link: str) -> None:
-        if self.qr_for == (path.name, link):
-            return
-        self.qr_for = (path.name, link)
-        self.qr.set_svg(qr_svg(link))
 
     # -- buttons at the bottom ------------------------------------------------------
     def _render_actions(self, view: dict[str, Any]) -> None:
@@ -1853,7 +1829,7 @@ class GuestScreen(QWidget):
 
     def _view_picture(self, path: Path | None) -> None:
         """One gallery picture full size, with QR code and printing, outside the sequence."""
-        if path is None or not path.exists():
+        if path is None:
             return
         can, reason = self._print_state()
         self.picture_card.show_picture(path, aspect(path) or 1.5,

@@ -665,15 +665,10 @@ class BoothSession:
 
         The pictures belong to the guest, and the guest takes them away on the
         stick. Without it, shots would be made that nobody collects and that
-        stay behind on the card - exactly what this box must not do.
+        stay behind on the card - exactly what this box must not do. The
+        banner across the screen says the same, from the same look.
         """
-        if self.usb is None:
-            return True
-        try:
-            return bool(self.usb.status().get("present"))
-        except Exception:  # noqa: BLE001 - lieber fotografieren als blockieren
-            log.debug("USB-Zustand nicht lesbar", exc_info=True)
-            return True
+        return self.usb is None or not self.usb.missing
 
     def _aufloesung_setzen(self) -> None:
         """Take the capture size from the camera configuration.

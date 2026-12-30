@@ -15,12 +15,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, QSizeF, QTimer, QVariantAnimation, Qt
+from PySide6.QtCore import (QByteArray, QEasingCurve, QPointF, QRectF, QSize, QSizeF, QTimer,
+                            QVariantAnimation, Qt, Signal)
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton, QWidget
+from shiboken6 import isValid
 
 from . import theme
-from .pictures import part, picture
+from .pictures import fetcher, part, picture
 
 log = logging.getLogger(__name__)
 
@@ -36,17 +39,10 @@ def finger_time(event) -> float:
 
 
 @lru_cache(maxsize=32)
-def qr_svg(text: str) -> bytes | None:
-    """A QR code as SVG, or nothing when qrencode is missing."""
-    if not text or not shutil.which("qrencode"):
-        return None
-    try:
-        done = subprocess.run(["qrencode", "-t", "SVG", "-m", "1", "-o", "-", text],
-                              capture_output=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        log.warning("qrencode failed", exc_info=True)
-        return None
-    return done.stdout if done.returncode == 0 and done.stdout else None
+def _qr_svg(text: str) -> bytes:
+    """A QR code as SVG. Raises when there is none, and only then is it tried again."""
+    return subprocess.run(["qrencode", "-t", "SVG", "-m", "1", "-o", "-", text],
+                          capture_output=True, timeout=30, check=True).stdout
 
 
 def _rounded(rect: QRectF, radius: float) -> QPainterPath:
@@ -672,23 +668,45 @@ class Panel(QWidget):
         p.end()
 
 
-class SvgView(QWidget):
-    """An SVG, the QR code for instance, sharp at any size."""
+class QrCode(QWidget):
+    """The QR code of a link, sharp at any size.
+
+    A program of its own makes it. That is done in no time, unless the program
+    has to come off a busy memory card first: the screen once stood still for
+    five seconds. So the code is there a moment after it was asked for.
+    """
+
+    came = Signal()
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.renderer = None
+        #: Whether this box can make one at all.
+        self.possible = shutil.which("qrencode") is not None
+        self.link: str | None = None
+        self.renderer: QSvgRenderer | None = None
 
-    def set_svg(self, data: bytes | None) -> None:
-        from PySide6.QtCore import QByteArray  # noqa: PLC0415
-        from PySide6.QtSvg import QSvgRenderer  # noqa: PLC0415
+    @property
+    def ready(self) -> bool:
+        return self.renderer is not None
 
-        self.renderer = QSvgRenderer(QByteArray(data)) if data else None
+    def set_link(self, link: str | None) -> None:
+        if link == self.link:
+            return
+        self.link, self.renderer = link, None
+        if link and self.possible:
+            fetcher().fetch((self, link), lambda: _qr_svg(link),
+                            lambda svg: self._made(link, svg))
         self.update()
 
+    def _made(self, link: str, svg: bytes | None) -> None:
+        if svg and link == self.link and isValid(self):
+            self.renderer = QSvgRenderer(QByteArray(svg))
+            self.update()
+            self.came.emit()
+
     def paintEvent(self, _event) -> None:  # noqa: N802
-        if self.renderer is None or not self.renderer.isValid():
+        if self.renderer is None:
             return
         p = QPainter(self)
         self.renderer.render(p, QRectF(self.rect()))

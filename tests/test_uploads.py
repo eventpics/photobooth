@@ -86,12 +86,24 @@ def evening(count: int, name: str) -> tuple[Journal, Gallery, SinkWorker, list[s
                                      label="EventPics", strict_order=True), names, said
 
 
+def told(book: Journal) -> dict[str, str]:
+    """What the screen hears about every picture. It has to be what the file says."""
+    with book._look() as db:
+        written = {Path(row["path"]).name: row["state"] for row in db.execute(
+            "SELECT i.path, s.state FROM items i JOIN sink_state s ON s.item_id = i.id")}
+    heard = {name: book.state_for(name, "eventpics") for name in book._numbers}
+    if heard != {name: written[name] for name in heard}:
+        check(False, f"die Anzeige hört {heard}, in der Datei steht {written}")
+    return heard
+
+
 def run(worker: SinkWorker, hours: float = 0.0) -> None:
     """Let the worker go on for so long, from one attempt straight to the next."""
     end = clock.now + hours * 3600
     while True:
         while worker.step():
-            pass
+            told(worker.journal)
+        told(worker.journal)
         with worker.journal._open() as db:
             due = db.execute("SELECT MIN(not_before) FROM sink_state WHERE state != 'done' "
                              "AND not_before > ?", (clock.now,)).fetchone()[0]
@@ -177,6 +189,36 @@ check(gallery.got == names[1:], "dann hält es sie nicht länger auf, und sie bl
 gallery.broken.clear()
 run(worker, hours=0.2)
 check(gallery.got[-1] == names[0], "und das eine kommt nach")
+
+# -- what the screen hears -------------------------------------------------------------
+book, gallery, worker, names, _ = evening(4, "screen")
+gallery.refused.add(names[0])
+run(worker, hours=0.01)
+gallery.online = False
+(work / "screen" / "new.jpg").write_bytes(b"x")
+book.add(work / "screen" / "new.jpg", "result", ["eventpics"])
+run(worker)
+check(told(book) == {names[0]: "failed", **dict.fromkeys(names[1:], "done"), "new.jpg": "pending"}
+      and book.state_for("other.jpg", "eventpics") is None
+      and book.state_for("new.jpg", "usb") is None,
+      "die Anzeige erfährt von jedem Bild, wie weit es ist")
+try:
+    with book._open() as db:
+        db.execute("UPDATE sink_state SET state='done'")
+        book._changed.update({(5, "eventpics"): "done"})
+        raise OSError("card full")
+except OSError:
+    pass
+check(told(book)["new.jpg"] == "pending", "was nicht auf die Karte kam, hört sie auch nicht")
+
+
+def busy(*_: object) -> None:
+    raise AssertionError("waits for the memory card")
+
+
+book._open = book._look = busy
+check(book.state_for("new.jpg", "eventpics") == "pending",
+      "und dafür wartet sie nie auf die Speicherkarte")
 
 # -- the plug is pulled ----------------------------------------------------------------
 book, gallery, worker, names, _ = evening(4, "restart")
