@@ -40,6 +40,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .memory import forget
 from .workers import Refused
 
 log = logging.getLogger(__name__)
@@ -419,7 +420,9 @@ class EventPicsTarget:
         # sent. Both checks below are about the file, not about the network,
         # so they happen before anything leaves the box.
         try:
-            inhalt = pfad.read_bytes()
+            with open(pfad, "rb") as file:
+                inhalt = file.read()
+                forget(file)
         except OSError as exc:
             raise PictureRefused(f"{pfad.name} lässt sich nicht lesen") from exc
         if not inhalt:

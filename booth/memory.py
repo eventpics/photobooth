@@ -5,11 +5,17 @@ library learns from the first of those blocks to keep the next ones for later,
 one stock per thread, and with two dozen threads the booth ended up with twice
 the memory it was using. On a box with one gigabyte the rest goes to the swap,
 and everything waits for it.
+
+Linux makes room as well, by throwing out what has not been used for a while.
+That is the pictures that are long on their way, but it is also the program
+itself wherever nobody has pressed anything for some minutes.
 """
 from __future__ import annotations
 
 import ctypes
 import logging
+import os
+import threading
 
 log = logging.getLogger(__name__)
 
@@ -18,6 +24,9 @@ _M_MMAP_THRESHOLD, _M_ARENA_MAX = -3, -8
 
 #: From this size on a block comes from the system and goes straight back to it.
 LARGE = 512 * 1024
+
+#: The files the interface consists of, by what is in their names.
+INTERFACE = ("libQt6", "PySide6", "libpyside6", "shiboken", "bin/python3")
 
 
 def _library():
@@ -42,3 +51,42 @@ def give_back() -> None:
     library = _library()
     if library is not None:
         library.malloc_trim(0)
+
+
+def forget(file) -> None:
+    """Nobody is going to read this open file again soon, so let go of it."""
+    try:
+        os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except (OSError, AttributeError):           # not on a Mac, not on every stick
+        log.debug("Could not let go of a file", exc_info=True)
+
+
+def fetch_back() -> threading.Thread:
+    """Have the whole interface back in memory, before somebody asks for it.
+
+    The settings are the part that nobody opens all evening. Their code is
+    long gone by then, and it came back from the card bit by bit while the
+    page was being built, with the screen standing still for a second or two.
+    In one go it takes less time than a PIN.
+    """
+    thread = threading.Thread(target=_fetch_back, name="fetch-back", daemon=True)
+    thread.start()
+    return thread
+
+
+def _fetch_back() -> None:
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as maps:
+            files = {line.split(None, 5)[-1].strip() for line in maps if "/" in line}
+    except OSError:
+        return                                  # not Linux
+    for name in sorted(files):
+        if any(part in name for part in INTERFACE):
+            try:
+                # Really read, because asking Linux to do it (WILLNEED) gets
+                # no further than the first half megabyte of each file.
+                with open(name, "rb", buffering=0) as file:
+                    while file.read(LARGE):
+                        pass
+            except OSError:
+                log.debug("Could not read %s ahead", name, exc_info=True)

@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .memory import forget
+
 log = logging.getLogger(__name__)
 
 #: Written to a stick the booth has adopted, so a guest's own stick plugged in
@@ -168,6 +170,7 @@ class UsbTarget:
             shutil.copyfileobj(src, dst, length=1024 * 512)
             dst.flush()
             os.fsync(dst.fileno())               # survive an unplug right after
+            forget(dst)
         os.replace(tmp, target)
         self.last_error = None
         return target

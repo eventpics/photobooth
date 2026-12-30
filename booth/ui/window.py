@@ -15,6 +15,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeyEvent, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
+from booth.memory import fetch_back
+
 from . import theme
 from .guest import PREVIEW, GuestScreen
 from .pin import PinScreen
@@ -91,6 +93,7 @@ class MainWindow(QWidget):
         self.notice = notice
         self.backend.guests_allowed.clear()
         self.pin.open()
+        fetch_back()
 
     def open_settings(self) -> None:
         self.settings.open()

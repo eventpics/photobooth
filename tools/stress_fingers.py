@@ -430,11 +430,12 @@ class Fidget:
             return
         typed = len(self.pin.entered)
         if typed >= 4:
-            self.wrong_first = False
             return                      # it is just being looked at
-        right = self.b.auth.pin
-        self._key(random.choice("0123456789") if self.wrong_first and typed == 3
-                  else right[typed])
+        if self.wrong_first and typed == 3:
+            self.wrong_first = False    # everybody mistypes once, and then takes care
+            self._key(random.choice("0123456789"))
+        else:
+            self._key(self.b.auth.pin[typed])
         self.pause = time.monotonic() + (0.5 if typed == 3 else 0.12)
 
     def _host_measure(self, _now: float) -> None:
