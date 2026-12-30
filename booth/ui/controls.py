@@ -11,8 +11,8 @@ import math
 from typing import Any, Callable
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QMouseEvent, QPainter,
-                           QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QColor, QConicalGradient, QFont, QFontMetricsF, QImage,
+                           QMouseEvent, QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QScrollArea, QScroller, QScrollerProperties,
                                QSizePolicy, QVBoxLayout, QWidget)
@@ -80,6 +80,18 @@ QPushButton#quiet {{ background: {CARD.name()}; color: {FG.name()};
 QPushButton#quiet:pressed {{ background: {t.PRESSED.name()}; }}
 QPushButton#quiet[on="true"] {{ background: {ACCENT.name()}; color: {t.INK_2.name()};
                                 border-color: {ACCENT.name()}; }}
+QPushButton#quiet:disabled, QPushButton#value:disabled, QPushButton#step:disabled {{
+    color: {FAINT.name()}; border-color: {LINE.name()}; }}
+QPushButton#quiet[on="true"]:disabled {{ background: {FAINT.name()}; color: {t.INK_2.name()};
+                                         border-color: {FAINT.name()}; }}
+QPushButton#chip {{ background: {CARD.name()}; color: {FG.name()}; font-size: 15px;
+                    border: 1px solid {LINE_2.name()}; border-radius: 23px;
+                    padding: 0 10px; }}
+QPushButton#chip:pressed {{ background: {t.PRESSED.name()}; }}
+QPushButton#chip[on="true"] {{ background: {ACCENT.name()}; color: {t.INK_2.name()};
+                               border-color: {ACCENT.name()}; font-weight: 600; }}
+QPushButton#chip:disabled {{ background: transparent; color: {FAINT.name()};
+                             border-color: {LINE.name()}; }}
 QPushButton#input {{ background: {CARD.name()}; border: 1px solid {LINE_2.name()};
                      border-radius: 8px; text-align: left; padding: 14px 14px;
                      font-size: 16px; }}
@@ -393,6 +405,7 @@ class Toggle(QAbstractButton):
         track = QRectF(self.width() - self.SWITCH_W, (self.height() - self.SWITCH_H) / 2,
                        self.SWITCH_W, self.SWITCH_H)
         on = self.isChecked()
+        p.setOpacity(1.0 if self.isEnabled() else 0.4)
         p.setPen(Qt.PenStyle.NoPen)
         fill = theme.SAGE if on else LINE_2
         p.setBrush(theme.mix(fill, FG, 0.18) if self.isDown() else fill)
@@ -712,10 +725,14 @@ class TabStrip(QWidget):
 
 # -- text -------------------------------------------------------------------------------
 class TextControl(QPushButton):
+    """Shows a text; a tap opens the keyboard. Several lines, if they are allowed."""
+
     changed = Signal(str)
+    #: Tall enough for this many lines. What does not fit is only hinted at.
+    SHOWN_LINES, TALL = 3, 82
 
     def __init__(self, keyboard, title: str, value: str, placeholder: str = "",
-                 secret: bool = False, hint: str = "") -> None:
+                 secret: bool = False, hint: str = "", lines: int = 1) -> None:
         super().__init__()
         self.setObjectName("input")
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -725,8 +742,12 @@ class TextControl(QPushButton):
         self.placeholder = placeholder
         self.secret = secret
         self.hint = hint
-        self.setMinimumHeight(48)
-        self.clicked.connect(self._open)
+        self.lines = lines
+        if lines > 1:
+            self.setFixedHeight(self.TALL)
+        else:
+            self.setMinimumHeight(48)
+        self.clicked.connect(self.open)
         self._show()
 
     def set_value(self, value: str) -> None:
@@ -734,17 +755,33 @@ class TextControl(QPushButton):
         self._show()
 
     def _show(self) -> None:
-        self.setText(amp(self.value or self.placeholder))
-        self.setStyleSheet("" if self.value else f"color: {FAINT.name()};")
+        text = self.value or self.placeholder
+        sheet = "" if self.value else f"color: {FAINT.name()};"
+        if self.lines > 1:
+            rows = text.split("\n")
+            if len(rows) > self.SHOWN_LINES:
+                rows = rows[:self.SHOWN_LINES]
+                rows[-1] += " …"
+            fm = QFontMetricsF(theme.font(16))
+            text = "\n".join(fm.elidedText(row, Qt.TextElideMode.ElideRight, self.width() - 32)
+                             for row in rows)
+            sheet += " padding: 4px 14px;"
+        self.setText(amp(text))
+        self.setStyleSheet(sheet)
 
-    def _open(self) -> None:
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self.lines > 1:
+            self._show()
+
+    def open(self) -> None:
         # A secret is never pre-filled: the mask is not the key.
         start = "" if self.secret else self.value
         self.keyboard.ask_text(self.title, start, self._typed, hint=self.hint,
-                               secret=self.secret)
+                               secret=self.secret, lines=self.lines)
 
     def _typed(self, text: str) -> None:
-        text = text.strip() if self.secret else text
+        text = text.strip() if self.secret or self.lines > 1 else text
         if self.secret and not text:
             return
         if text != self.value:
@@ -813,6 +850,146 @@ class ChoiceControl(QPushButton):
             self.current = value
             self._show()
             self.changed.emit(value)
+
+
+# -- lettering --------------------------------------------------------------------------
+def _in_face(font: str, text: str, size: tuple[int, int], colour: QColor) -> QPixmap:
+    """A few words in one of the faces of the sheet, set by the printing code."""
+    from booth.captions import sample  # noqa: PLC0415
+
+    picture = sample(font, text, size, colour.name())
+    return QPixmap.fromImage(QImage(picture.tobytes(), *size, size[0] * 4,
+                                    QImage.Format.Format_RGBA8888))
+
+
+class FontControl(QAbstractButton):
+    """The face of the lettering, written in itself. A tap opens all of them."""
+
+    changed = Signal(str)
+    W, H = 236, 50
+
+    def __init__(self, chooser: "FontChooser", fonts: list[tuple[str, str]],
+                 sample_text: Callable[[], str]) -> None:
+        super().__init__()
+        self.chooser = chooser
+        self.fonts = fonts
+        self.sample_text = sample_text
+        self.current = ""
+        self.picture = QPixmap()
+        self.setFixedSize(self.W, self.H)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clicked.connect(lambda: self.chooser.ask(self.fonts, self.current,
+                                                      self.sample_text(), self._chosen))
+
+    def set_value(self, font: str) -> None:
+        if font != self.current:
+            self.current = font
+            self.picture = _in_face(font, dict(self.fonts).get(font, font), (176, 46), FG)
+            self.update()
+
+    def _chosen(self, font: str) -> None:
+        if font != self.current:
+            self.set_value(font)
+            self.changed.emit(font)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(theme.AMBER if self.isDown() else LINE_2, 1))
+        p.setBrush(CARD)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 8, 8)
+        p.setOpacity(1.0 if self.isEnabled() else 0.4)
+        p.drawPixmap(12, 2, self.picture)
+        p.setPen(QPen(MUTED, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        x, y = self.width() - 25, self.height() / 2
+        p.drawPolyline([QPointF(x - 6, y - 3), QPointF(x, y + 3), QPointF(x + 6, y - 3)])
+        p.end()
+
+
+class FontTile(QAbstractButton):
+    """One face: the host's own words in it, and what it is called."""
+
+    W, H = 384, 146
+
+    def __init__(self, font: str, name: str, text: str, on: bool) -> None:
+        super().__init__()
+        self.font_id, self.name, self.on = font, name, on
+        self.setFixedSize(self.W, self.H)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.picture = _in_face(font, text, (self.W - 32, self.H - 44), FG)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(theme.AMBER if self.on else LINE_2, 3 if self.on else 1))
+        p.setBrush(theme.PRESSED if self.isDown() else CARD)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(2, 2, -2, -2), 10, 10)
+        p.drawPixmap(16, 6, self.picture)
+        p.setPen(MUTED)
+        p.setFont(theme.font(15))
+        p.drawText(QRectF(0, self.H - 40, self.W, 28), int(Qt.AlignmentFlag.AlignCenter),
+                   self.name)
+        p.end()
+
+
+class AlignControl(QWidget):
+    """Left, middle, right: three buttons with the lines of a text on them."""
+
+    changed = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.current = ""
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        self.buttons = {side: _AlignButton(side) for side in ("left", "center", "right")}
+        for side, b in self.buttons.items():
+            b.clicked.connect(lambda _=False, v=side: self._pick(v))
+            row.addWidget(b)
+        self.setFixedWidth(3 * _AlignButton.W + 2 * 8)
+
+    def set_value(self, side: str) -> None:
+        self.current = side
+        for key, b in self.buttons.items():
+            b.on = key == side
+            b.update()
+
+    def _pick(self, side: str) -> None:
+        # Again on the same one is no mistake: it takes back a push sideways.
+        self.set_value(side)
+        self.changed.emit(side)
+
+
+class _AlignButton(QAbstractButton):
+    W, H = 66, 50
+    #: Four lines of text, as shares of the widest.
+    LINES = (1.0, 0.62, 0.86, 0.5)
+
+    def __init__(self, side: str) -> None:
+        super().__init__()
+        self.side, self.on = side, False
+        self.setFixedSize(self.W, self.H)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        there = self.isEnabled()
+        fill = (ACCENT if there else FAINT) if self.on else theme.PRESSED if self.isDown() else CARD
+        p.setPen(QPen(fill if self.on else LINE_2 if there else LINE, 1))
+        p.setBrush(fill)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
+        p.setPen(QPen(theme.INK_2 if self.on else FG if there else FAINT, 3,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        full = 28.0
+        for i, share in enumerate(self.LINES):
+            free = full * (1 - share)
+            x = (self.W - full) / 2 + {"left": 0.0, "center": free / 2, "right": free}[self.side]
+            y = self.H / 2 - 11 + i * 7.4
+            p.drawLine(QPointF(x, y), QPointF(x + full * share, y))
+        p.end()
 
 
 def touch_scrolling(area: QScrollArea) -> None:
@@ -944,12 +1121,81 @@ class ChooserOverlay(QWidget):
         p.end()
 
 
+class FontChooser(QWidget):
+    """All faces at once, each with the host's own words written in it.
+
+    A list of names was a guess: nobody knows what "Bookman" looks like on
+    the sheet, and trying them out took two taps and a wait for each.
+    """
+
+    COLUMNS, GAP, PAD = 4, 14, 28
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setGeometry(0, 0, theme.STAGE_W, theme.STAGE_H)
+        self.panel = QFrame(self)
+        self.panel.setObjectName("card")
+        self.tiles: list[FontTile] = []
+        self.on_done: Callable[[str], None] | None = None
+        self.hide()
+
+    def ask(self, fonts: list[tuple[str, str]], current: str, text: str,
+            on_done: Callable[[str], None]) -> None:
+        for child in self.panel.findChildren(QWidget):
+            child.deleteLater()
+        self.on_done = on_done
+        rows = math.ceil(len(fonts) / self.COLUMNS)
+        width = self.COLUMNS * (FontTile.W + self.GAP) - self.GAP + 2 * self.PAD
+        height = 78 + rows * (FontTile.H + self.GAP) + 50 + self.PAD
+        head = label("Schrift")
+        head.setStyleSheet("font-size: 22px; font-weight: 600;")
+        head.setParent(self.panel)
+        head.setGeometry(self.PAD, 22, 600, 36)
+        self.tiles = []
+        for i, (font, name) in enumerate(fonts):
+            tile = FontTile(font, name, text, font == current)
+            tile.setParent(self.panel)
+            tile.move(self.PAD + i % self.COLUMNS * (FontTile.W + self.GAP),
+                      78 + i // self.COLUMNS * (FontTile.H + self.GAP))
+            tile.clicked.connect(lambda _=False, f=font: self._pick(f))
+            self.tiles.append(tile)
+        cancel = button("Abbrechen", "quiet", lambda: self._pick(None))
+        cancel.setParent(self.panel)
+        cancel.setGeometry(width - self.PAD - 170, height - self.PAD - 50, 170, 50)
+        for child in (head, cancel, *self.tiles):
+            child.show()
+        self.panel.setGeometry((theme.STAGE_W - width) // 2, (theme.STAGE_H - height) // 2,
+                               width, height)
+        self.raise_()
+        self.show()
+
+    def _pick(self, font: str | None) -> None:
+        self.hide()
+        callback, self.on_done = self.on_done, None
+        if font is not None and callback is not None:
+            callback(font)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self.panel.geometry().contains(event.position().toPoint()):
+            self._pick(None)
+        event.accept()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        event.accept()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(16, 24, 40, 120))
+        p.end()
+
+
 class ConfirmOverlay(QWidget):
     """A question with two buttons.
 
-    The button that does something sits on the right and is red; there is
-    always a cancel next to it. A tap beside the panel cancels as well - on a
-    touchscreen that is the commonest way of dismissing a question.
+    The button that does something sits on the right, and it is red where
+    that cannot be undone; there is always a cancel next to it. A tap beside
+    the panel only puts the question away - on a touchscreen that is the
+    commonest way of dismissing one.
     """
 
     def __init__(self, parent: QWidget) -> None:
@@ -963,7 +1209,8 @@ class ConfirmOverlay(QWidget):
         self.hide()
 
     def ask(self, title: str, text: str, confirm: str,
-            on_confirm: Callable[[], None], cancel: str = "Abbrechen") -> None:
+            on_confirm: Callable[[], None], cancel: str = "Abbrechen",
+            on_cancel: Callable[[], None] | None = None, danger: bool = True) -> None:
         while self.box.count():
             item = self.box.takeAt(0)
             if item.widget():
@@ -981,9 +1228,11 @@ class ConfirmOverlay(QWidget):
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(12)
         line.addStretch(1)
-        line.addWidget(button(cancel, "quiet", lambda: self._close(None)))
-        ja = button(confirm, "quiet", lambda: self._close(on_confirm))
-        ja.setStyleSheet(f"background: {theme.ERR.name()}; color: {theme.on(theme.ERR).name()}; font-weight: 700;")
+        line.addWidget(button(cancel, "quiet", lambda: self._close(on_cancel)))
+        ja = button(confirm, "action", lambda: self._close(on_confirm))
+        if danger:
+            ja.setStyleSheet(f"background: {theme.ERR.name()}; "
+                             f"color: {theme.on(theme.ERR).name()}; font-weight: 700;")
         line.addWidget(ja)
         self.box.addWidget(row)
 
@@ -1289,12 +1538,11 @@ class ChoiceTile(QAbstractButton):
         p.setClipPath(weg)
         dunkel = theme.is_dark(self.tone)
         if self.scene:
-            # A scene has holes in it and the pictures go behind, so the tile
-            # stacks them the same way round. Over the top, the placeholders
-            # would cover the very thing that makes a scene a scene: what the
-            # artist drew in front of an opening.
-            self._openings(p, blatt, dunkel)
+            # The small picture of a scene shows a grey stand-in in every
+            # place already, behind whatever the artist drew in front of it.
+            # Only the numbers are missing.
             self._artwork(p, blatt)
+            self._openings(p, blatt, dunkel, filled=self.pixmap is None)
         else:
             self._artwork(p, blatt)
             self._openings(p, blatt, dunkel)
@@ -1309,7 +1557,8 @@ class ChoiceTile(QAbstractButton):
         if self.pixmap is not None and not self.pixmap.isNull():
             p.drawPixmap(blatt, self.pixmap, QRectF(self.pixmap.rect()))
 
-    def _openings(self, p: QPainter, blatt: QRectF, dunkel: bool) -> None:
+    def _openings(self, p: QPainter, blatt: QRectF, dunkel: bool,
+                  filled: bool = True) -> None:
         """Where the pictures go, numbered and tilted as they will be."""
         fuellung = theme.place_on(self.tone)
         winkel = self.layout_data.get("angles") or []
@@ -1326,9 +1575,10 @@ class ChoiceTile(QAbstractButton):
                 p.rotate(-dreh)
                 kasten = QRectF(-kasten.width() / 2, -kasten.height() / 2,
                                 kasten.width(), kasten.height())
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(fuellung)
-            p.drawRoundedRect(kasten, 2, 2)
+            if filled:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(fuellung)
+                p.drawRoundedRect(kasten, 2, 2)
             # Numbered, so it is visible in which order the shots land.
             if min(kasten.width(), kasten.height()) >= 15:
                 p.setPen(QColor("#2A2724") if dunkel else QColor("#4A443B"))
@@ -1393,6 +1643,7 @@ class ColourDot(QAbstractButton):
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setOpacity(1.0 if self.isEnabled() else 0.35)
         rect = QRectF(self.rect()).adjusted(4, 4, -4, -4)
         if self.selected:
             p.setPen(QPen(theme.AMBER, 3))
@@ -1401,6 +1652,41 @@ class ColourDot(QAbstractButton):
         p.setPen(QPen(LINE_2, 1))
         p.setBrush(QColor(self.colour))
         p.drawEllipse(rect.adjusted(3, 3, -3, -3))
+        p.end()
+
+
+class MoreColoursDot(ColourDot):
+    """The way to all the others. Wears the colour that came from there."""
+
+    def __init__(self) -> None:
+        super().__init__("", "Andere Farbe")
+
+    def set_colour(self, colour: str) -> None:
+        """The colour in use if it is none of the usual ones, else nothing."""
+        self.colour = colour
+        self.set_selected(bool(colour))
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if self.colour:
+            super().paintEvent(event)
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setOpacity(1.0 if self.isEnabled() else 0.35)
+        rect = QRectF(self.rect()).adjusted(7, 7, -7, -7)
+        wheel = QConicalGradient(rect.center(), 90)
+        for i in range(7):
+            wheel.setColorAt(i / 6, QColor.fromHsvF(i % 6 / 6, 0.55, 0.88))
+        p.setPen(QPen(LINE_2, 1))
+        p.setBrush(wheel)
+        p.drawEllipse(rect)
+        p.setBrush(CARD)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(rect.adjusted(8, 8, -8, -8))
+        p.setPen(QPen(FG, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        c = rect.center()
+        p.drawLine(QPointF(c.x() - 5, c.y()), QPointF(c.x() + 5, c.y()))
+        p.drawLine(QPointF(c.x(), c.y() - 5), QPointF(c.x(), c.y() + 5))
         p.end()
 
 
@@ -1441,8 +1727,8 @@ class ColourPickerOverlay(QWidget):
         self.on_done: Callable[[str | None], None] | None = None
         self.hide()
 
-    def ask(self, title: str, current: str,
-            on_done: Callable[[str | None], None]) -> None:
+    def ask(self, title: str, current: str, on_done: Callable[[str | None], None],
+            none: str = "Aus dem Schema") -> None:
         while self.box.count():
             item = self.box.takeAt(0)
             if item.widget():
@@ -1468,7 +1754,7 @@ class ColourPickerOverlay(QWidget):
         self.box.addSpacing(12)
         fuss = QHBoxLayout()
         fuss.setSpacing(12)
-        zurueck = button("Aus dem Schema", "quiet")
+        zurueck = button(none, "quiet")
         zurueck.clicked.connect(lambda: self._pick(""))
         fuss.addWidget(zurueck)
         fuss.addStretch(1)

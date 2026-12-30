@@ -80,14 +80,38 @@ pruefe(len(gespeichert() or []) == 4, "auch das steht in der Datei")
 s._pick_count(1)
 app.processEvents()
 pruefe(s.shown_count == 1, "Wechsel auf ein Bild")
-pruefe(len(s.arr_row.count() * [0]) == 2 or s.arr_row.count() == 2,
-       f"ein Bild hat zwei Anordnungen ({s.arr_row.count()})")
-pruefe(len([k for k in s.choice_tiles if not k.scene]) == 22,
-       "der Katalog zeigt alle Designs")
+pruefe(s.arr_row.count() == 0, "ein Bild hat nur eine Anordnung")
+pruefe(len([k for k in s.choice_tiles if not k.scene]) == 23,
+       "der Katalog zeigt alle Hintergründe und das randlose Bild")
 frei = {t.key for t in s.choice_tiles if t.released}
-pruefe(frei == {("creme", "single_caption")} or s.shown_layout != "single_caption"
-       or frei == {("creme", "single_caption")},
-       f"die freigegebenen Einzelbilder sind markiert: {frei}")
+pruefe(frei == {("creme", "single_caption")},
+       f"das freigegebene Einzelbild ist markiert: {frei}")
+
+s._pick_count(2)
+app.processEvents()
+pruefe([s.arr_row.itemAt(i).widget().text() for i in range(s.arr_row.count())]
+       == ["Nebeneinander", "Übereinander"], "zwei Bilder gibt es in zwei Anordnungen")
+s.arr_row.itemAt(1).widget().click()
+app.processEvents()
+pruefe(s.shown_layout == "stack2" and any(t.key[1] == "stack2" for t in s.choice_tiles),
+       "und die zweite lässt sich wählen")
+
+# Nach Anlass filtern
+s._pick_count(3); s._pick_group("Runde Geburtstage")
+app.processEvents()
+pruefe([t.design["name"] for t in s.choice_tiles]
+       == [f"{n}. Geburtstag" for n in (18, 20, 30, 40, 50, 60, 70, 80, 90)],
+       "der Filter zeigt die runden Geburtstage, von 18 bis 90")
+pruefe(s.shown_key in {t.key for t in s.choice_tiles},
+       "und links steht eine Vorlage, die auch im Katalog zu sehen ist")
+for anlass in s.data["groups"]:
+    s._pick_group(anlass)
+    pruefe(all(t.key for t in s.choice_tiles) and (s.choice_tiles or anlass == "Silvester"),
+           f"Filter {anlass}: {len(s.choice_tiles)} Vorlagen mit drei Bildern")
+s._pick_group(s.ALL)
+app.processEvents()
+alle = [t.key for t in s.choice_tiles]
+pruefe(len(alle) == len(set(alle)), "ohne Filter steht jede Vorlage genau einmal da")
 
 s._pick_count(3)
 app.processEvents()

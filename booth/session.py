@@ -17,9 +17,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .choices import Choice, resolve as resolve_choices
-from .layouts import build_layouts, compose
-from .scenes import build_scenes, overlay_path
+from .layouts import compose
 from .overlays import build_background
+from .scenes import build_scenes
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +61,8 @@ class BoothSettings:
     caption_font: str = "serif"
     caption_colour: str = ""
     caption_size_mm: float = 4.5
+    #: "left", "center" or "right", inside the place a sheet has for its text.
+    caption_align: str = "center"
     #: What the guests may pick, one finished entry each: a background with
     #: an arrangement, or a scene that brings its own. Empty on a box that
     #: has not been touched since the update, and then derived from
@@ -175,18 +177,13 @@ class BoothSession:
         settings = self.settings
         out: list[dict[str, Any]] = []
         for choice in self.available_choices():
-            font, colour, size_mm = choice.style(settings)
-            # A scene brings its own arrangement, so the caption size does
-            # not reshape it: its openings are where the artist drew them.
-            layout = (build_scenes().get(choice.scene) if choice.is_scene
-                      else build_layouts(size_mm).get(choice.layout))
+            layout = choice.template(settings)
             if layout is None:
                 continue
             out.append({**layout.to_dict(), "id": choice.id,
                         "layout": choice.scene or choice.layout,
                         "design": choice.design, "scene": choice.scene,
-                        "design_name": choice.name(), "caption_font": font,
-                        "caption_colour": colour, "caption_size_mm": size_mm})
+                        "design_name": choice.name()})
         # In the order they stand in the settings, and nothing sorts them
         # here. The list is the order: the host arranges it on the picture
         # page, and the guest row has to show exactly that.
@@ -196,19 +193,21 @@ class BoothSession:
                       layouts: list[dict[str, Any]]) -> None:
         """Remember the entry and the arrangement it means for this run."""
         self.choice_id = choice_id
-        if choice is not None:
-            self.layout_id = choice.scene or choice.layout
-            size_mm = choice.style(self.settings)[2]
-        else:
+        if choice is None:
             # Should not happen - start() has already checked the entry is
             # released. Falling back to the arrangement of the first tile
             # beats a run with no arrangement at all.
             passend = [lay for lay in layouts if lay["id"] == choice_id] or layouts
-            self.layout_id = passend[0].get("layout") if passend else None
-            size_mm = float(self.settings.caption_size_mm)
-        arrangement = (build_scenes().get(self.layout_id or "")
-                       or build_layouts(size_mm).get(self.layout_id or ""))
+            choice = self.bare_choice(passend[0].get("layout") if passend else "")
+        self.layout_id = choice.scene or choice.layout or None
+        arrangement = choice.template(self.settings)
         self.shots = arrangement.shots if arrangement else 1
+
+    def bare_choice(self, layout_id: str | None) -> Choice:
+        """An arrangement or a scene on its own, with nothing but the event's text."""
+        if layout_id in build_scenes():
+            return Choice(layout="", scene=str(layout_id))
+        return Choice(layout=layout_id or "", design=self.settings.background_style)
 
     def choice_for(self, choice_id: str | None) -> Choice | None:
         for choice in self.available_choices():
@@ -892,26 +891,17 @@ class BoothSession:
         of the same arrangement may well differ in both.
         """
         settings = self.settings
-        choice = self.choice_for(self.choice_id)
-        if choice is not None:
-            font, colour, size_mm = choice.style(settings)
-            title, subtitle = choice.words(settings)
-            design = choice.design
-        else:
-            font, colour = settings.caption_font, settings.caption_colour
-            title, subtitle = settings.event_title, settings.event_subtitle
-            size_mm, design = float(settings.caption_size_mm), settings.background_style
-        szene = build_scenes().get(self.layout_id or "")
-        layout = szene or build_layouts(size_mm)[self.layout_id]
+        # A text changed in the settings while the guests were posing gives
+        # the entry another id. Their arrangement is still the right one.
+        choice = self.choice_for(self.choice_id) or self.bare_choice(self.layout_id)
+        layout = choice.template(settings)
+        if layout is None:
+            raise ValueError(f"Die Vorlage {self.layout_id} gibt es nicht mehr")
         background = None
-        if szene is None and not layout.full_bleed and design:
+        if not choice.scene and not layout.full_bleed and choice.design:
             background = build_background(
-                layout.canvas, design, self.result_dir / f"bg-{design}.png")
+                layout.canvas, choice.design, self.result_dir / f"bg-{choice.design}.png")
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        return compose(
-            layout, self.shot_paths,
-            background_path=background,
-            overlay_path=overlay_path(self.layout_id or "") if szene else None,
-            title=title, subtitle=subtitle,
-            caption_font=font, caption_colour=colour, caption_size_mm=size_mm,
-            output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")
+        return compose(layout, self.shot_paths, background_path=background,
+                       words=choice.words(settings),
+                       output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")

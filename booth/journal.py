@@ -19,7 +19,16 @@ from typing import Any, Iterable
 
 log = logging.getLogger(__name__)
 
+#: FAILED is a picture the destination will not take although everything else
+#: goes through. The others go past it, and it is tried again on its own.
+#: Whatever waits for a network, a key or a stick is PENDING and in its turn.
 PENDING, WORKING, DONE, FAILED = "pending", "working", "done", "failed"
+
+#: Seconds until the next attempt: the first wait, doubled each time, and the
+#: longest one. A venue without internet is not asked every second for six
+#: hours. Nothing is ever given up, only the waits get longer.
+WAIT, WAIT_MAX = 5.0, 300.0
+ALONE, ALONE_MAX = 300.0, 3600.0
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -28,7 +37,8 @@ CREATE TABLE IF NOT EXISTS items (
     kind      TEXT NOT NULL,           -- result | shot
     session   TEXT,
     taken_at  REAL,                    -- real capture time, kept for gallery order
-    created   REAL NOT NULL
+    created   REAL NOT NULL,
+    target    TEXT                     -- the event it was taken at, see add()
 );
 CREATE TABLE IF NOT EXISTS sink_state (
     item_id    INTEGER NOT NULL,
@@ -51,6 +61,8 @@ class Journal:
         self._lock = threading.RLock()
         with self._connect() as db:
             db.executescript(_SCHEMA)
+            if "target" not in {row["name"] for row in db.execute("PRAGMA table_info(items)")}:
+                db.execute("ALTER TABLE items ADD COLUMN target TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
@@ -61,12 +73,19 @@ class Journal:
         return db
 
     def add(self, path: Path, kind: str, sinks: Iterable[str],
-            session: str = "", taken_at: float | None = None) -> int:
+            session: str = "", taken_at: float | None = None, target: str = "") -> int:
+        """Remember a picture and everywhere it still has to go.
+
+        `target` is the gallery of the evening. Pictures may wait for days
+        until there is a network again, and by then the next event is often
+        set up. They still belong to the party they were taken at.
+        """
         now = time.time()
         with self._lock, self._connect() as db:
             cur = db.execute(
-                "INSERT INTO items (path, kind, session, taken_at, created) VALUES (?,?,?,?,?)",
-                (str(path), kind, session, taken_at or now, now))
+                "INSERT INTO items (path, kind, session, taken_at, created, target) "
+                "VALUES (?,?,?,?,?,?)",
+                (str(path), kind, session, taken_at or now, now, target))
             item_id = int(cur.lastrowid)
             for sink in sinks:
                 db.execute("INSERT OR REPLACE INTO sink_state "
@@ -76,70 +95,79 @@ class Journal:
         return item_id
 
     def claim_next(self, sink: str, strict_order: bool = False,
-                   give_up_after: int = 0) -> dict[str, Any] | None:
+                   after: int = 0) -> dict[str, Any] | None:
         """Oldest item still owed to this sink. Strictly one at a time.
 
         `strict_order` decides what happens when the oldest item is waiting out
-        a backoff. Without it the next item is taken instead, which is fine for
+        a failure. Without it the next item is taken instead, which is fine for
         a USB stick - the files land in a folder and nobody looks at the order.
-        With it the queue waits, because a gallery shows pictures in the order
-        they arrive: if the second picture were uploaded while the first is
-        being retried, the evening would be out of sequence for good.
+        With it the queue waits: whoever watches the gallery on a big screen
+        sees the pictures in the order they arrive, and an evening that comes
+        in out of sequence stays that way.
 
-        `give_up_after` keeps a strict queue from stalling for ever on one
-        picture that can never succeed. Zero means never give up.
+        `after` asks for the one behind this item, whether its turn has come
+        or not. The worker uses it to find out who is at fault.
         """
         now = time.time()
         with self._lock, self._connect() as db:
-            if strict_order:
-                row = db.execute(
-                    "SELECT i.*, s.attempts, s.not_before FROM items i "
-                    "JOIN sink_state s ON s.item_id = i.id "
-                    "WHERE s.sink = ? AND s.state IN (?, ?) ORDER BY i.id LIMIT 1",
-                    (sink, PENDING, FAILED)).fetchone()
-                if row is None:
-                    return None
-                if give_up_after and row["attempts"] >= give_up_after:
-                    # Give up rather than block the queue forever. The entry
-                    # counts as done; the failure stays on record.
-                    db.execute("UPDATE sink_state SET state=?, updated=? "
-                               "WHERE item_id=? AND sink=?", (DONE, now, row["id"], sink))
-                    log.error("Journal: %s gives up on item %s after %s attempts",
-                              sink, row["id"], row["attempts"])
-                    return None
-                if row["not_before"] > now:
-                    return None          # warten, nicht ueberholen
-            else:
-                row = db.execute(
-                    "SELECT i.*, s.attempts FROM items i JOIN sink_state s ON s.item_id = i.id "
-                    "WHERE s.sink = ? AND s.state IN (?, ?) AND s.not_before <= ? "
-                    "ORDER BY i.id LIMIT 1",
-                    (sink, PENDING, FAILED, now)).fetchone()
-                if row is None:
-                    return None
+            row = db.execute(
+                "SELECT i.*, s.state, s.attempts, s.not_before FROM items i "
+                "JOIN sink_state s ON s.item_id = i.id "
+                "WHERE s.sink = ? AND i.id > ? AND (s.state = ? OR s.state = ?) "
+                # One that failed on its own holds nobody up.
+                "AND (s.not_before <= ? OR (? AND s.state = ?)) ORDER BY i.id LIMIT 1",
+                (sink, after, PENDING, FAILED, now, strict_order, PENDING)).fetchone()
+            if row is None or (row["not_before"] > now and not after):
+                return None                                  # wait, do not overtake
             db.execute("UPDATE sink_state SET state=?, updated=? WHERE item_id=? AND sink=?",
                        (WORKING, now, row["id"], sink))
             return dict(row)
 
-    def finish(self, item_id: int, sink: str, ok: bool, error: str = "",
-               backoff_base: float = 5.0, backoff_max: float = 300.0) -> None:
+    def done(self, item_id: int, sink: str, sent: bool = True) -> None:
+        """Nothing owed any more, because it was `sent` or because it is gone."""
         now = time.time()
         with self._lock, self._connect() as db:
-            if ok:
-                db.execute("UPDATE sink_state SET state=?, last_error=NULL, updated=? "
-                           "WHERE item_id=? AND sink=?", (DONE, now, item_id, sink))
-                return
-            row = db.execute("SELECT attempts FROM sink_state WHERE item_id=? AND sink=?",
+            db.execute("UPDATE sink_state SET state=?, last_error=NULL, updated=? "
+                       "WHERE item_id=? AND sink=?", (DONE, now, item_id, sink))
+            if sent:
+                # One got through, so the way is clear for all that wait for it.
+                db.execute("UPDATE sink_state SET attempts=0, not_before=0 "
+                           "WHERE sink=? AND state=? AND not_before>0", (sink, PENDING))
+
+    def failed(self, item_id: int, sink: str, error: str, alone: bool = False) -> None:
+        """Try again later, and later still the more often it went wrong.
+
+        `alone` says that the trouble is with this one item. It then steps
+        aside, and the others go past it.
+        """
+        now = time.time()
+        with self._lock, self._connect() as db:
+            row = db.execute("SELECT state, attempts FROM sink_state WHERE item_id=? AND sink=?",
                              (item_id, sink)).fetchone()
             attempts = (row["attempts"] if row else 0) + 1
-            # Grows to a five minute ceiling: a venue without wifi should not be
-            # retried every second for six hours, but must catch up on its own.
-            delay = min(backoff_max, backoff_base * (2 ** min(attempts - 1, 6)))
+            first, longest = (ALONE, ALONE_MAX) if alone else (WAIT, WAIT_MAX)
+            delay = min(longest, first * (2 ** min(attempts - 1, 10)))
             db.execute("UPDATE sink_state SET state=?, attempts=?, not_before=?, "
                        "last_error=?, updated=? WHERE item_id=? AND sink=?",
-                       (FAILED, attempts, now + delay, error[:500], now, item_id, sink))
+                       (FAILED if alone else PENDING, attempts, now + delay, error[:500], now,
+                        item_id, sink))
         log.warning("Journal: %s attempt %s for item %s failed (%s), retry in %.0fs",
                     sink, attempts, item_id, error, delay)
+
+    def step_aside(self, item_id: int, sink: str) -> None:
+        """Another one went through right after this one failed: its own fault."""
+        with self._lock, self._connect() as db:
+            db.execute("UPDATE sink_state SET state=?, attempts=1, not_before=? "
+                       "WHERE item_id=? AND sink=?",
+                       (FAILED, time.time() + ALONE, item_id, sink))
+        log.warning("Journal: %s goes on without item %s for now", sink, item_id)
+
+    def wake(self, sink: str) -> int:
+        """No more waiting: the network is back, or the access has changed."""
+        with self._lock, self._connect() as db:
+            return db.execute("UPDATE sink_state SET attempts=0, not_before=0 "
+                              "WHERE sink=? AND state IN (?, ?) AND not_before>0",
+                              (sink, PENDING, FAILED)).rowcount
 
     def stats(self, sink: str) -> dict[str, Any]:
         with self._lock, self._connect() as db:
@@ -148,16 +176,20 @@ class Journal:
             counts = {r["state"]: r["n"] for r in rows}
             last = db.execute("SELECT updated FROM sink_state WHERE sink=? AND state=? "
                               "ORDER BY updated DESC LIMIT 1", (sink, DONE)).fetchone()
-            err = db.execute("SELECT last_error FROM sink_state WHERE sink=? AND state=? "
-                             "AND last_error IS NOT NULL ORDER BY updated DESC LIMIT 1",
-                             (sink, FAILED)).fetchone()
+            error = {
+                state: row["last_error"] for state in (FAILED, PENDING)
+                for row in db.execute(
+                    "SELECT last_error FROM sink_state WHERE sink=? AND state=? AND attempts>0 "
+                    "AND last_error IS NOT NULL ORDER BY item_id LIMIT 1", (sink, state))}
         return {
             "sink": sink,
             "done": counts.get(DONE, 0),
             "pending": counts.get(PENDING, 0) + counts.get(WORKING, 0),
             "failed": counts.get(FAILED, 0),
             "last_done_at": last["updated"] if last else None,
-            "last_error": err["last_error"] if err else None,
+            #: Why some were not taken, and what the others are waiting for.
+            "last_error": error.get(FAILED),
+            "waiting_for": error.get(PENDING),
         }
 
     def state_for(self, name: str, sink: str) -> str | None:
@@ -174,7 +206,8 @@ class Journal:
                 (sink, f"%{name}")).fetchone()
         return row["state"] if row else None
 
-    def reset_working(self) -> None:
-        """After a restart nothing is actually in flight - put those back."""
+    def start_over(self) -> None:
+        """After a restart nothing is in flight, and everything gets a new chance."""
         with self._lock, self._connect() as db:
-            db.execute("UPDATE sink_state SET state=? WHERE state=?", (PENDING, WORKING))
+            db.execute("UPDATE sink_state SET state=?, attempts=0, not_before=0 WHERE state!=?",
+                       (PENDING, DONE))

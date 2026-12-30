@@ -25,7 +25,7 @@ from booth.session import MAX_COPIES, BoothSession, BoothSettings
 from . import theme
 from .preview import create_preview
 from .sheets import LightCard, NoteOverlay, Overlay, PictureCard, StatusCard, overall
-from .templates import BARE_PLACE, BARE_SHEET, paint_template
+from .templates import BARE_PLACE, paint_template
 from .widgets import (Banner, Button, CountdownText, Flash, Label, Panel, Picture,
                       RoundedCorners, SvgView, TimeBar, Toast, finger_time, load_picture,
                       paint_shadow, place, put, put_centered, qr_svg)
@@ -164,80 +164,44 @@ class SheetProgress(QWidget):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
-        self.frames: list[list[float]] = []
-        self.text_area: list[float] | None = None
+        self.layout_data: dict[str, Any] = {}
         self.shots: list[Path] = []
         self.sheet: QPixmap | None = None
         self.place = BARE_PLACE
+        #: The sheet goes over the pictures: a scene, see paint_template.
+        self.sheet_over = False
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
     def set_plan(self, layout: dict[str, Any], shots: list[Path],
-                 sheet: QPixmap | None, place: QColor) -> None:
-        neu = (layout.get("frames") or [], layout.get("text_area"), list(shots), sheet, place)
-        alt = (self.frames, self.text_area, self.shots, self.sheet, self.place)
-        if neu == alt:
+                 sheet: QPixmap | None, place: QColor, over: bool = False) -> None:
+        new = (layout, list(shots), sheet, place, over)
+        if new == (self.layout_data, self.shots, self.sheet, self.place, self.sheet_over):
             return
-        self.frames, self.text_area, self.shots, self.sheet, self.place = neu
+        self.layout_data, self.shots, self.sheet, self.place, self.sheet_over = new
         self.update()
 
+    def _shot(self, index: int, box: QRectF) -> QPixmap | None:
+        """The picture in this place, or nothing while it is still to come."""
+        if index >= len(self.shots):
+            return None
+        return load_picture(self.shots[index], round(box.width()), round(box.height()),
+                            cover=True)
+
     def paintEvent(self, _event) -> None:  # noqa: N802
-        if not self.frames:
+        frames = self.layout_data.get("frames")
+        if not frames:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        blatt = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        weg = QPainterPath()
-        weg.addRoundedRect(blatt, 14, 14)
-        paint_shadow(p, blatt, 14, 10, 30, QColor(60, 50, 35), 0.16)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(BARE_SHEET)
-        p.drawPath(weg)
-        if self.sheet is not None and not self.sheet.isNull():
-            p.save()
-            p.setClipPath(weg)
-            p.drawPixmap(blatt.toRect(), self.sheet)
-            p.restore()
-        platz = self.place
-        for i, f in enumerate(self.frames):
-            kasten = QRectF(blatt.left() + f[0] * blatt.width(),
-                            blatt.top() + f[1] * blatt.height(),
-                            f[2] * blatt.width(), f[3] * blatt.height())
-            radius = min(kasten.width(), kasten.height()) * 0.045
-            if i < len(self.shots):
-                self._picture(p, kasten, radius, self.shots[i])
-            else:
-                self._empty(p, kasten, radius, platz, i + 1)
+        sheet = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        paint_shadow(p, sheet, 14, 10, 30, QColor(60, 50, 35), 0.16)
+        # Rounded like the pictures on the paper, see layouts.CORNER_RADIUS.
+        corner = min(frames[0][2] * sheet.width(), frames[0][3] * sheet.height()) * 0.045
+        paint_template(p, sheet, self.layout_data, self.sheet, self.place, self.sheet_over,
+                       radius=14, corner=corner, figure=400, share=0.52, edge=False,
+                       photo=self._shot)
         p.end()
-
-    @staticmethod
-    def _picture(p: QPainter, kasten: QRectF, radius: float, pfad: Path) -> None:
-        pm = load_picture(pfad, round(kasten.width()), round(kasten.height()), cover=True)
-        feld = QPainterPath()
-        feld.addRoundedRect(kasten, radius, radius)
-        p.save()
-        p.setClipPath(feld)
-        if pm.isNull():
-            p.fillPath(feld, QColor("#DCD6C9"))
-        else:
-            p.drawPixmap(kasten.toRect(), pm)
-        p.restore()
-
-    @staticmethod
-    def _empty(p: QPainter, kasten: QRectF, radius: float,
-               platz: QColor, nummer: int) -> None:
-        """A place still to be filled, with the number of the shot that fills it.
-
-        Opaque, like the photograph that is going to cover it. Letting the
-        design show through showed a sheet that will never be printed: in a
-        moment there is a face there, not a fir branch.
-        """
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(platz)
-        p.drawRoundedRect(kasten, radius, radius)
-        p.setPen(QColor(255, 255, 255, 165))
-        p.setFont(theme.font(kasten.height() * 0.52, bold=True))
-        p.drawText(kasten, Qt.AlignmentFlag.AlignCenter, str(nummer))
 
 
 class FormatTile(QAbstractButton):
@@ -841,8 +805,14 @@ class GuestScreen(QWidget):
         return bild.scaledToWidth(self.TILE_PX,
                                   Qt.TransformationMode.SmoothTransformation)
 
-    def _sheet_base(self, layout_id: str,
-                    draw: bool = True) -> tuple[QPixmap | None, QColor]:
+    @staticmethod
+    def _text_settings(s) -> tuple:
+        """What the sheets take from the event. When it changes, they do."""
+        return (s.background_style, s.event_title, s.event_subtitle, s.caption_font,
+                s.caption_colour, s.caption_size_mm, s.caption_align)
+
+    def _large_sheet(self, layout_id: str,
+                     draw: bool = True) -> tuple[QPixmap, QColor, bool] | None:
         """The printed sheet without the pictures, at its full size.
 
         Kept until something about it changes. The backend draws it with the
@@ -851,31 +821,33 @@ class GuestScreen(QWidget):
         set. Drawing it again here would be a second caption that slowly
         stops matching the first.
 
+        A scene comes as its artwork with the openings still open, and the
+        third value says so: the pictures go underneath, as in the printer.
+
         One slot, because only one sheet is ever shown at this size: the one
         a series is filling, or the one a guest is holding a tile down to
         look at. The row has its own, smaller, in _tile_sheet.
         """
-        s = self.session.settings
-        schluessel = (layout_id, s.background_style, s.event_title,
-                      s.event_subtitle, s.caption_font, s.caption_colour,
-                      s.caption_size_mm)
-        if schluessel == getattr(self, "_basis_key", None):
-            return self._basis_pix, self._basis_platz
+        wanted = (layout_id, *self._text_settings(self.session.settings))
+        if wanted == getattr(self, "_large_key", None):
+            return self._large
         try:
-            pfad = self.backend.sheet_base(layout_id, draw=draw)
+            path = self.backend.sheet_base(layout_id, draw=draw)
+            art = self.backend.scene_art(layout_id) if path else None
         except Exception:  # noqa: BLE001 - a missing sheet must not stop the screen
             log.exception("Drawing the sheet failed")
-            pfad = None
-        if pfad is None or not Path(pfad).exists():
-            return None, BARE_PLACE
-        bild = QPixmap(str(pfad))
-        if bild.isNull():
+            return None
+        if path is None or not Path(path).exists():
+            return None
+        flat = QPixmap(str(path))
+        picture = flat if art is None else QPixmap(str(art))
+        if flat.isNull() or picture.isNull():
             # Unreadable, so not kept: an empty picture in the slot would
             # leave the sheet blank for the rest of the evening.
-            return None, BARE_PLACE
-        self._basis_key = schluessel
-        self._basis_pix, self._basis_platz = bild, self._place_on(bild)
-        return self._basis_pix, self._basis_platz
+            return None
+        self._large_key = wanted
+        self._large = (picture, self._place_on(flat), art is not None)
+        return self._large
 
     def _tile_sheet(self, lay: dict[str, Any]
                     ) -> tuple[QPixmap | None, QColor, bool]:
@@ -906,9 +878,7 @@ class GuestScreen(QWidget):
         to spare.
         """
         kennung = str(lay.get("id") or "")
-        s = self.session.settings
-        schluessel = (s.background_style, s.event_title, s.event_subtitle,
-                      s.caption_font, s.caption_colour, s.caption_size_mm)
+        schluessel = self._text_settings(self.session.settings)
         zwischen = self.__dict__.setdefault("_kachel_cache", {})
         eintrag = zwischen.get(kennung)
         if eintrag is not None and eintrag[0] == schluessel:
@@ -932,23 +902,9 @@ class GuestScreen(QWidget):
 
     def _zoom_sheet(self, lay: dict[str, Any]
                     ) -> tuple[QPixmap | None, QColor, bool]:
-        """The same sheet at full size, for the enlargement.
-
-        Read when the view opens and dropped when the next one does: at this
-        size one is worth two megabytes.
-        """
-        kennung = str(lay.get("id") or "")
-        bild, platz = self._sheet_base(kennung, draw=False)
-        if bild is None:
-            return self._tile_sheet(lay)
-        _, kunst = self._sheet_file(kennung)
-        if kunst is None:
-            self._zoom_art = None
-            return bild, platz, False
-        self._zoom_art = QPixmap(str(kunst))
-        if self._zoom_art.isNull():
-            return bild, platz, False
-        return self._zoom_art, platz, True
+        """The same sheet at full size, for the enlargement."""
+        return (self._large_sheet(str(lay.get("id") or ""), draw=False)
+                or self._tile_sheet(lay))
 
     def _draw_sheet_soon(self, kennung: str) -> None:
         """Have a missing sheet drawn, off the interface thread.
@@ -1465,12 +1421,10 @@ class GuestScreen(QWidget):
             self._show_sheet(False)
             return self._render_shot(view)
         leinwand = plan.get("canvas") or [3, 2]
-        bild, platz = self._sheet_base(plan.get("id", ""))
-        if bild is None:
-            # Better the background on its own than a blank screen: the next
-            # refresh picks the sheet up once it is there.
-            bild, platz = self._sheet_thumb()
-        self.sheet_view.set_plan(plan, shots, bild, platz)
+        # Better the background on its own than a blank screen: the next
+        # refresh picks the sheet up once it is there.
+        sheet = self._large_sheet(plan.get("id", "")) or (*self._sheet_thumb(), False)
+        self.sheet_view.set_plan(plan, shots, *sheet)
         hoehe = STAGE_H - 24
         breite = hoehe * (leinwand[0] / leinwand[1])
         place(self.sheet_view, (theme.STAGE_W - breite) / 2,

@@ -28,6 +28,7 @@ from booth.hardware.platform_probe import resolve_mock
 from booth.hardware.system import SystemMonitor
 from booth.layouts import build_layouts
 from booth.admin import AdminAuth
+from booth.choices import Choice
 from booth.session import BoothSession
 from booth.journal import Journal
 from booth.usb import UsbTarget
@@ -44,9 +45,37 @@ log = logging.getLogger(__name__)
 PREVIEW_W = 900
 
 
-def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, title: str,
-                          subtitle: str, font: str, colour: str, size_mm: float,
-                          width: int = PREVIEW_W) -> Path | None:
+@dataclass(frozen=True)
+class SheetPreview:
+    """A sheet for the settings: whole, and in the parts the host can move.
+
+    `sheet` is what will be printed. While a finger pushes the text about,
+    the screen lays `letters` over `bare` instead, because a sheet drawn
+    afresh for every step would hang behind the finger.
+    """
+
+    sheet: Path
+    bare: Path
+    letters: Path | None = None
+    #: Where the picture of the letters goes, and the letters themselves:
+    #: left, top, width and height, in fractions of the sheet.
+    spot: tuple[float, float, float, float] | None = None
+    box: tuple[float, float, float, float] | None = None
+    #: Where the small text begins below the large one, None if there is one.
+    split: float | None = None
+    #: How large the letters came out. Less than asked for where the place of
+    #: the text is too small.
+    size_mm: float = 0.0
+
+
+#: The parts of a preview that carry no text yet, and what they were drawn
+#: for. The photographs are most of the work, and a letter more in the title
+#: does not touch them.
+_bare_sheets: dict[Path, str] = {}
+
+
+def compose_sheet_preview(capture_dir: Path, choice: Choice, settings: Any,
+                          width: int = PREVIEW_W) -> SheetPreview | None:
     """One sheet with the built-in sample pictures, at screen size.
 
     The same code that prints, the same proportions, the same caption in
@@ -62,57 +91,103 @@ def compose_sheet_preview(capture_dir: Path, layout_id: str, background: str, ti
     """
     import dataclasses  # noqa: PLC0415
 
+    from PIL import Image  # noqa: PLC0415
+
+    from booth import captions  # noqa: PLC0415
     from booth.layouts import compose  # noqa: PLC0415
-    from booth.overlays import build_background  # noqa: PLC0415
+    from booth.overlays import build_background, save_atomic  # noqa: PLC0415
     from booth.samples import sample_paths  # noqa: PLC0415
 
-    from booth.scenes import build_scenes, overlay_path  # noqa: PLC0415
-
-    szene = build_scenes().get(layout_id)
-    gross = szene or build_layouts(float(size_mm)).get(layout_id)
-    if gross is None:
+    template = choice.template(settings)
+    if template is None:
         return None
     breit = max(300, int(width))
     layout = dataclasses.replace(
-        gross, canvas=(breit, round(breit * gross.canvas[1] / gross.canvas[0])))
+        template, canvas=(breit, round(breit * template.canvas[1] / template.canvas[0])))
     shots = sample_paths(capture_dir / "beispiele", width=round(breit * 0.9))
     if len(shots) < layout.shots:
         return None
     out_dir = capture_dir / "layouts"
-    hintergrund = None
-    if szene is None and not layout.full_bleed:
-        # The file name carries the size: the print sized background lives
-        # next to it, and one would otherwise keep overwriting the other.
-        hintergrund = build_background(layout.canvas, background,
-                                       out_dir / f"bg-{background}-{breit}.png")
-    return compose(layout, shots[:layout.shots], background_path=hintergrund,
-                   overlay_path=overlay_path(layout_id) if szene else None,
-                   title=title, subtitle=subtitle, caption_font=font, caption_colour=colour,
-                   caption_size_mm=float(size_mm),
-                   output_path=out_dir / f"{layout_id}-vorschau.jpg")
+    name = choice.scene or choice.layout
+    bare = out_dir / f"preview-{name}-bare.jpg"
+    wanted = _sheet_key(choice, layout, breit)
+    if _bare_sheets.get(bare) != wanted or not bare.exists():
+        background = None
+        if not choice.scene and not layout.full_bleed:
+            # The file name carries the size: the print sized background lives
+            # next to it, and one would otherwise keep overwriting the other.
+            background = build_background(layout.canvas, choice.design,
+                                          out_dir / f"bg-{choice.design}-{breit}.png")
+        compose(layout, shots[:layout.shots], background_path=background,
+                output_path=bare, jpeg_quality=95)
+        _bare_sheets[bare] = wanted
+    with Image.open(bare) as raw:
+        sheet = raw.convert("RGB")
+    photos = [frame.px(sheet.size) for frame in layout.frames]
+    setting = captions.draw(sheet, choice.words(settings), photos)
+    target = out_dir / f"preview-{name}.jpg"
+    save_atomic(sheet, target, quality=93)
+    if setting is None:
+        return SheetPreview(target, bare)
+    with Image.open(bare) as raw:
+        layer, at = captions.letters(raw.convert("RGB"), setting, photos)
+    letters = out_dir / f"preview-{name}-text.png"
+    save_atomic(layer, letters)
+    w, h = sheet.size
+    x0, y0, x1, y1 = setting.box
+    return SheetPreview(target, bare, letters,
+                        (at[0] / w, at[1] / h, layer.width / w, layer.height / h),
+                        (x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h),
+                        None if setting.split is None else setting.split / h,
+                        setting.size_mm)
 
 
-def drop_old_sheets(capture_dir: Path, wanted: set[Path]) -> int:
+def _sheet_key(choice: Choice, layout: Any, width: int, words: Any = None) -> str:
+    """Everything that shapes a sheet, as a short name for a file.
+
+    The artwork is part of it with its age: the pictures are kept for good,
+    and a design that changes with an update has to be drawn again.
+    """
+    import hashlib  # noqa: PLC0415
+
+    from booth.overlays import BACKGROUNDS  # noqa: PLC0415
+    from booth.scene_paint import overlay_file  # noqa: PLC0415
+
+    if choice.scene:
+        stat = overlay_file(layout, width).stat()
+        ground: Any = (stat.st_size, int(stat.st_mtime), (layout.look or {}).get("number"))
+    else:
+        ground = (BACKGROUNDS.get(choice.design) or {}).get("base")
+    raw = repr((choice.scene, choice.design, choice.layout, ground, width, words,
+                [(round(f.x, 4), round(f.y, 4), round(f.w, 4)) for f in layout.frames]))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def drop_old_sheets(capture_dir: Path, wanted: set[Path | None]) -> int:
     """Delete the sheets of texts nobody uses any more. Returns how many.
 
     Every change of a text leaves up to one sheet per template behind. They
     are only a cache, so whatever is not wanted now can go.
     """
-    gone = 0
+    out_dir = capture_dir / "layouts"
     # Halves of pictures from a box that was unplugged while it was drawing.
-    for path in (capture_dir / "layouts").glob(".*.part.*"):
+    for path in out_dir.glob(".*.part.*"):
         with contextlib.suppress(OSError):       # finished by its writer just now
             if time.time() - path.stat().st_mtime > 600:
                 path.unlink()
-    for path in (capture_dir / "layouts").glob("base-*.png"):
-        if path not in wanted and not path.name.startswith("base-scene-"):
-            path.unlink(missing_ok=True)
-            gone += 1
+    keep = {name for path in wanted if path is not None
+            for name in (path.name, path.name.replace("base-", "art-", 1))}
+    gone = 0
+    # The last one is what previews were called before December 2026.
+    for pattern in ("base-*.png", "art-*.png", "*-vorschau.jpg"):
+        for path in out_dir.glob(pattern):
+            if path.name not in keep:
+                path.unlink(missing_ok=True)
+                gone += 1
     return gone
 
 
-def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
-               subtitle: str, font: str, colour: str, size_mm: float,
+def sheet_base(capture_dir: Path, choice: Choice, settings: Any,
                width: int = PREVIEW_W, draw: bool = True) -> Path | None:
     """The printed sheet without the pictures: background and caption.
 
@@ -127,82 +202,54 @@ def sheet_base(capture_dir: Path, layout_id: str, background: str, title: str,
 
     Drawn at the width the backgrounds are already warmed at, and kept: it
     only changes when the event, the design or the caption changes.
-    """
-    import dataclasses  # noqa: PLC0415
-    import hashlib  # noqa: PLC0415
 
+    A scene comes in two pictures. The one returned is flat, and beside it,
+    see scene_art, lies the artwork with its openings: the screen puts the
+    pictures underneath that one, the way the printer does.
+    """
     from PIL import Image  # noqa: PLC0415
 
-    from booth.layouts import PAPER_MM  # noqa: PLC0415
-    from booth.overlays import (BACKGROUNDS, build_background,  # noqa: PLC0415
-                                draw_caption, save_atomic)
+    from booth import captions  # noqa: PLC0415
+    from booth.overlays import build_background, save_atomic  # noqa: PLC0415
 
-    from booth.scenes import build_scenes, overlay_path  # noqa: PLC0415
-
-    breit = max(300, int(width))
-    out_dir = capture_dir / "layouts"
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    # A scene is a whole template already: the artwork is the sheet, with
-    # the openings cut out of it. Over white it is exactly what comes out
-    # of the printer before the photographs go in.
-    szene = build_scenes().get(layout_id)
-    if szene is not None:
-        canvas = (breit, round(breit * szene.canvas[1] / szene.canvas[0]))
-        ziel = out_dir / f"base-scene-{layout_id}-{breit}.png"
-        # The artwork on its own, holes and all. The screen needs it to put
-        # the pictures underneath, the way the printer does: a place drawn
-        # on top of the flattened sheet would stand over the edge of its
-        # frame wherever that frame is tilted.
-        durchsicht = out_dir / f"art-scene-{layout_id}-{breit}.png"
-        if ziel.exists() and durchsicht.exists():
-            return ziel
-        if not draw:
-            return None
-        kunst = overlay_path(layout_id)
-        if kunst is None or not Path(kunst).exists():
-            return None
-        with Image.open(kunst) as roh:
-            # Shrunk in RGBa, where the colour is already weighted by the
-            # alpha. Plain RGBA averages the colour of transparent points in
-            # with the rest, and the signal colour the openings were cut out
-            # of came back as pink fringes around every one of them.
-            art = (roh.convert("RGBA").convert("RGBa")
-                   .resize(canvas, Image.LANCZOS).convert("RGBA"))
-        save_atomic(art, durchsicht)
-        blatt = Image.new("RGB", canvas, "#FFFFFF")
-        blatt.paste(art, (0, 0), art)
-        save_atomic(blatt, ziel)
-        log.info("Sheet base scene %s %s -> %s", layout_id, canvas, ziel.name)
-        return ziel
-
-    gross = build_layouts(float(size_mm)).get(layout_id)
-    if gross is None or gross.full_bleed or gross.text_area is None:
+    layout = choice.template(settings)
+    if layout is None or layout.full_bleed:
         return None
-    canvas = (breit, round(breit * gross.canvas[1] / gross.canvas[0]))
-    # The paper colour is part of the name: the picture is kept for good, and
-    # a design whose colour changes with an update has to be drawn again.
-    roh = "|".join(str(x) for x in (layout_id, background, title, subtitle,
-                                    font, colour, size_mm, breit,
-                                    (BACKGROUNDS.get(background) or {}).get("base")))
-    ziel = out_dir / f"base-{hashlib.sha1(roh.encode()).hexdigest()[:12]}.png"
-    if ziel.exists():
-        return ziel
+    breit = max(300, int(width))
+    canvas = (breit, round(breit * layout.canvas[1] / layout.canvas[0]))
+    words = choice.words(settings)
+    out_dir = capture_dir / "layouts"
+    target = out_dir / f"base-{_sheet_key(choice, layout, breit, words)}.png"
+    art_file = target.with_name(target.name.replace("base-", "art-", 1))
+    if target.exists() and (not choice.scene or art_file.exists()):
+        return target
     # Asked from a paint, where half a second of drawing would stutter the
     # whole screen: say there is nothing yet and let a worker make it.
     if not draw:
         return None
-    # The file name carries the size: see compose_sheet_preview, which warms
-    # exactly this background at exactly this width.
-    quelle = build_background(canvas, background, out_dir / f"bg-{background}-{breit}.png")
-    with Image.open(quelle) as offen:
-        blatt = offen.convert("RGB")
-    draw_caption(blatt, gross.text_area.px(canvas), title, subtitle,
-                 font_style=font, colour=colour, size_mm=float(size_mm),
-                 dpi=canvas[0] / (PAPER_MM[0] / 25.4))
-    save_atomic(blatt, ziel)
-    log.info("Sheet base %s %s -> %s", layout_id, canvas, ziel.name)
-    return ziel
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if choice.scene:
+        from booth.scene_paint import artwork  # noqa: PLC0415
+
+        art = artwork(layout, breit)
+        if art.size != canvas:
+            art = art.resize(canvas, Image.LANCZOS)
+        art = art.convert("RGBA")
+        captions.draw(art, words)
+        save_atomic(art, art_file)
+        sheet = Image.new("RGB", canvas, "#FFFFFF")
+        sheet.paste(art, (0, 0), art)
+    else:
+        # The file name carries the size: see compose_sheet_preview, which
+        # warms exactly this background at exactly this width.
+        source = build_background(canvas, choice.design,
+                                  out_dir / f"bg-{choice.design}-{breit}.png")
+        with Image.open(source) as raw:
+            sheet = raw.convert("RGB")
+        captions.draw(sheet, words, [frame.px(canvas) for frame in layout.frames])
+    save_atomic(sheet, target)
+    log.info("Sheet base %s %s -> %s", choice.scene or choice.layout, canvas, target.name)
+    return target
 
 
 def warm_backgrounds(capture_dir: Path, layout_ids: list[str], size_mm: float,
@@ -263,7 +310,7 @@ class Backend:
     #: Which settings each format's preview sheet on the card was drawn with.
     #: The warm-up after the start fills it, so opening the settings waits for
     #: nothing.
-    preview_keys: dict = field(default_factory=dict)
+    previews: dict = field(default_factory=dict)
     #: Set while guests may operate the box - not while the settings are open.
     guests_allowed: threading.Event = field(default_factory=threading.Event)
 
@@ -435,7 +482,7 @@ class Backend:
         there. Anything else would be an empty space and a guest wondering
         whether the box took the picture at all.
         """
-        if not self.eventpics.enabled or not self.eventpics.api_key:
+        if not self.eventpics.enabled():
             return {"state": "aus"}
         link = self.link_for(name)
         if link:
@@ -773,7 +820,11 @@ class Backend:
         # for a network": one remembered flag, written where the status is
         # fetched anyway.
         netz = data.get("network") or {}
+        was_online = getattr(self, "_netz_ok", None)
         self._netz_ok = bool(netz.get("online", netz.get("reachable", True)))
+        if self._netz_ok and was_online is False and self.journal is not None:
+            # No point in waiting out the last failure: everything goes up now.
+            self.journal.wake("eventpics")
         vorher = getattr(self, "_conn_seen", None)
         lampe = data["lamp"]
         drucker = data["printer"]
@@ -922,7 +973,10 @@ class Backend:
             pixels = self.camera.preview_array()
         except Exception as exc:  # noqa: BLE001 - reported on the screen
             return {"ok": False, "gefunden": False, "error": f"Kein Kamerabild: {exc}"}
-        return self.eventpics.vom_bild(pixels)
+        result = self.eventpics.vom_bild(pixels)
+        if result.get("ok") and self.journal is not None:
+            self.journal.wake("eventpics")
+        return result
 
     def eventpics_status(self) -> dict[str, Any]:
         data = self.eventpics.status()
@@ -930,22 +984,26 @@ class Backend:
         data["qr_possible"] = self.eventpics.qr_moeglich()
         return data
 
-    def compose_preview(self, layout_id: str, background: str, title: str, subtitle: str,
-                        font: str, colour: str, size_mm: float) -> Path | None:
-        """The sheet for the settings, kept per format.
+    def compose_preview(self, choice: Choice) -> SheetPreview | None:
+        """The sheet for the settings, kept per template.
 
-        Switching back and forth between the four formats then costs nothing
-        at all; only a changed caption, title or background draws again.
+        Going back and forth between the templates then costs nothing at
+        all; only a changed caption or background draws again.
         """
-        schluessel = (background, title, subtitle, font, colour, round(float(size_mm), 2))
-        ziel = self.capture_dir / "layouts" / f"{layout_id}-vorschau.jpg"
-        if self.preview_keys.get(layout_id) == schluessel and ziel.exists():
-            return ziel
-        pfad = compose_sheet_preview(self.capture_dir, layout_id, background, title,
-                                     subtitle, font, colour, size_mm)
-        if pfad is not None:
-            self.preview_keys[layout_id] = schluessel
-        return pfad
+        settings = self.session.settings
+        name = choice.scene or choice.layout
+        wanted = (choice, choice.words(settings))
+        kept = self.previews.get(name)
+        if kept is not None and kept[0] == wanted and kept[1].sheet.exists():
+            return kept[1]
+        preview = compose_sheet_preview(self.capture_dir, choice, settings)
+        if preview is not None:
+            self.previews[name] = (wanted, preview)
+        return preview
+
+    def _choice(self, choice_id: str) -> Choice:
+        """An entry of the guests' row, or the bare arrangement of that name."""
+        return self.session.choice_for(choice_id) or self.session.bare_choice(choice_id)
 
     def sheet_base(self, choice_id: str, draw: bool = True) -> Path | None:
         """The sheet the guest screen shows between two shots of a series.
@@ -954,29 +1012,25 @@ class Backend:
         caption belong to the entry now: the sheet shown between shots has
         to be the sheet that comes out of the printer.
         """
-        s = self.session.settings
-        choice = self.session.choice_for(choice_id)
-        if choice is None:
-            return sheet_base(self.capture_dir, choice_id, s.background_style,
-                              s.event_title, s.event_subtitle, s.caption_font,
-                              s.caption_colour, s.caption_size_mm, draw=draw)
-        return sheet_base(self.capture_dir, choice.scene or choice.layout,
-                          choice.design, *choice.words(s), *choice.style(s), draw=draw)
+        return sheet_base(self.capture_dir, self._choice(choice_id), self.session.settings,
+                          draw=draw)
 
-    def scene_art(self, choice_id: str,
-                  width: int = PREVIEW_W) -> Path | None:
+    def scene_art(self, choice_id: str) -> Path | None:
         """A scene's artwork with its openings still open, or nothing.
 
         Only ever looked up. sheet_base writes it beside the flattened
         sheet, so whoever has one has the other.
         """
-        choice = self.session.choice_for(choice_id)
-        kennung = (choice.scene if choice is not None else "") or ""
-        if not kennung:
+        if not self._choice(choice_id).scene:
             return None
-        pfad = (self.capture_dir / "layouts"
-                / f"art-scene-{kennung}-{max(300, int(width))}.png")
-        return pfad if pfad.exists() else None
+        flat = self.sheet_base(choice_id, draw=False)
+        return flat.with_name(flat.name.replace("base-", "art-", 1)) if flat else None
+
+    def scene_thumbnail(self, scene_id: str) -> Path | None:
+        """The small picture of a scene for the catalogue, its number painted in."""
+        from booth.scenes import thumbnail  # noqa: PLC0415
+
+        return thumbnail(scene_id, self.capture_dir / "layouts")
 
     def background_swatch(self, style: str) -> Path:
         from booth.overlays import build_background  # noqa: PLC0415
@@ -1148,7 +1202,7 @@ def build_backend(config_path: Path | None = None) -> Backend:
     except Exception:  # noqa: BLE001 - no lamp is not a reason to fail the start
         log.debug("Could not set the modelling light at start", exc_info=True)
     journal = Journal(base_dir / "booth.db")
-    journal.reset_working()
+    journal.start_over()
     usb = UsbTarget(config, events=events)
     eventpics = EventPicsTarget(config, events=events)
     # The link list belongs next to the captures, not in the working directory.
@@ -1158,25 +1212,24 @@ def build_backend(config_path: Path | None = None) -> Backend:
     workers: list[SinkWorker] = []
     if config.section("usb").get("enabled", True):
         worker = SinkWorker(journal, "usb",
-                            lambda path, kind, sess: usb.copy(path, kind, sess),
+                            lambda path, item: usb.copy(path, item["kind"], item["session"]),
                             events=events, label="USB-Stick")
         worker.start()
         workers.append(worker)
-    if eventpics.enabled():
-        # Strictly in order: a gallery shows the pictures as they arrive.
-        # After twelve failed attempts a picture is skipped, so one broken
-        # file does not hold up the whole evening.
-        worker = SinkWorker(journal, "eventpics",
-                            lambda path, kind, sess: eventpics.upload(path, kind, sess),
-                            events=events, label="EventPics",
-                            strict_order=True, give_up_after=12)
-        worker.start()
-        workers.append(worker)
+    # Strictly in order: on the big screen a gallery shows the pictures as they
+    # arrive. Always there, because the gallery is often set up at the party,
+    # with the box already running.
+    worker = SinkWorker(journal, "eventpics",
+                        lambda path, item: eventpics.upload(path, item["target"] or ""),
+                        events=events, label="EventPics", strict_order=True,
+                        ready=eventpics.enabled)
+    worker.start()
+    workers.append(worker)
 
-    #: What each format's preview sheet was last drawn with. The warm-up below
-    #: fills it and the Backend gets the same object, so the settings find the
-    #: sheets already drawn.
-    vorschau_schluessel: dict[str, tuple] = {}
+    #: The previews drawn so far, by template, and what each was drawn for.
+    #: The warm-up below fills it and the Backend gets the same object, so the
+    #: settings find the sheets already drawn.
+    previews: dict[str, tuple[Any, SheetPreview]] = {}
 
     def _warm_layout_preview() -> None:
         """Draw the sheets the host will want to see, right after the start.
@@ -1194,29 +1247,27 @@ def build_backend(config_path: Path | None = None) -> Backend:
         try:
             from booth.choices import resolve  # noqa: PLC0415
             from booth.overlays import build_background  # noqa: PLC0415
+            from booth.scenes import build_scenes, thumbnail  # noqa: PLC0415
             from booth.session import BoothSettings  # noqa: PLC0415
 
             settings = BoothSettings.from_config(config)
             choices = resolve(settings)
             mm = float(settings.caption_size_mm)
             for choice in choices:
-                layout_id = choice.scene or choice.layout
-                if layout_id in vorschau_schluessel:
+                name = choice.scene or choice.layout
+                if name in previews:
                     continue
-                design = "scene" if choice.is_scene else choice.design
-                words, looks = choice.words(settings), choice.style(settings)
-                if compose_sheet_preview(capture_dir, layout_id, design, *words,
-                                         *looks) is not None:
-                    vorschau_schluessel[layout_id] = (design, *words, *looks[:2],
-                                                      round(looks[2], 2))
-            log.info("Sheet previews drawn: %s", list(vorschau_schluessel))
+                preview = compose_sheet_preview(capture_dir, choice, settings)
+                if preview is not None:
+                    previews[name] = ((choice, choice.words(settings)), preview)
+            log.info("Sheet previews drawn: %s", list(previews))
             # The sheet the guests will actually print, at its full size.
             # That one costs the booth two and a half seconds the first time,
             # and without this the first group of the evening waits for it
             # while standing in front of the camera. The path and the canvas
             # are the ones Session._compose asks for, or this warms nothing.
             for choice in choices:
-                voll = None if choice.is_scene else build_layouts(mm).get(choice.layout)
+                voll = None if choice.scene else choice.template(settings)
                 if voll is not None and not voll.full_bleed and choice.design:
                     build_background(voll.canvas, choice.design,
                                      capture_dir / "sessions" / f"bg-{choice.design}.png")
@@ -1226,10 +1277,12 @@ def build_backend(config_path: Path | None = None) -> Backend:
             # the others on the same page, and they cost nothing extra here
             # because the formats share their proportions.
             anzahl = warm_backgrounds(capture_dir, list(build_layouts(mm)), mm)
-            log.info("Hintergründe vorgezeichnet: %d", anzahl)
-            wanted = {sheet_base(capture_dir, c.scene or c.layout, c.design,
-                                 *c.words(settings), *c.style(settings), draw=False)
-                      for c in choices}
+            log.info("Backgrounds drawn ahead: %d", anzahl)
+            # The ages get their number painted in on first use. All three
+            # dozen of them at once would hold up the page they stand on.
+            for scene_id in build_scenes():
+                thumbnail(scene_id, capture_dir / "layouts")
+            wanted = {sheet_base(capture_dir, c, settings, draw=False) for c in choices}
             log.info("Old sheets deleted: %d", drop_old_sheets(capture_dir, wanted))
         except Exception:  # noqa: BLE001 - a cold cache must never stop the booth
             log.debug("Preview warm-up failed", exc_info=True)
@@ -1249,7 +1302,7 @@ def build_backend(config_path: Path | None = None) -> Backend:
         individual shots. That used to hang off one USB setting that applied
         to everybody.
         """
-        vorhanden = {w.sink for w in workers}
+        vorhanden = {w.sink for w in workers if w.ready()}
         if not vorhanden:
             return
         will_shots = {
@@ -1280,11 +1333,11 @@ def build_backend(config_path: Path | None = None) -> Backend:
             z = ziele("shot")
             if z:
                 journal.add(shot, "shot", z, session=stamp,
-                            taken_at=shot.stat().st_mtime)
+                            taken_at=shot.stat().st_mtime, target=eventpics.destination())
         z = ziele("result")
         if z:
             journal.add(result, "result", z, session=stamp,
-                        taken_at=result.stat().st_mtime)
+                        taken_at=result.stat().st_mtime, target=eventpics.destination())
 
     session = BoothSession(config, camera, gpio, capture_dir, on_keep=_on_keep,
                            events=events, light=light, usb=usb)
@@ -1316,7 +1369,7 @@ def build_backend(config_path: Path | None = None) -> Backend:
                    printer_ok=lambda: bool(printer_state()["ready"]),
                    printer_state=printer_state,
                    workers=workers, notes=notes, guests_allowed=guests_allowed,
-                   preview_keys=vorschau_schluessel)
+                   previews=previews)
 
 
 def _start_camera(config, capture_dir: Path, use_mock: bool):

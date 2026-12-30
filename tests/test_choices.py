@@ -80,28 +80,66 @@ def main() -> None:
     rahmen.caption_colour = ""
     rahmen.caption_size_mm = 4.5
     schlicht = Choice(layout="grid4", design="creme")
-    pruefe(schlicht.style(rahmen) == ("serif", "", 4.5),
+
+
+    def aussehen(eintrag):
+        stil = eintrag.style(rahmen)
+        return stil.font, stil.colour, stil.size_mm
+
+    def text(eintrag):
+        worte = eintrag.words(rahmen)
+        return worte.title, worte.subtitle
+
+    pruefe(aussehen(schlicht) == ("serif", "", 4.5),
            "ein Eintrag ohne eigene Angaben erbt alles vom Event")
     eigen = Choice(layout="grid4", design="creme",
                    caption=Caption(font="script", size_mm=6.0))
-    pruefe(eigen.style(rahmen) == ("script", "", 6.0),
+    pruefe(aussehen(eigen) == ("script", "", 6.0),
            "eigene Schrift und Größe stechen, die Farbe wird weiter geerbt")
 
     # 5a. The words of its own, and an empty text that is meant to be empty
     rahmen.event_title, rahmen.event_subtitle = "Emma & Liam", "Am See"
-    pruefe(schlicht.words(rahmen) == ("Emma & Liam", "Am See"),
+    pruefe(text(schlicht) == ("Emma & Liam", "Am See"),
            "ein Eintrag ohne eigenen Text trägt den vom Event")
     lisa = Choice(layout="single_caption", design="creme",
                   caption=Caption(title="Lisa wird 30", subtitle=""))
-    pruefe(lisa.words(rahmen) == ("Lisa wird 30", ""),
+    pruefe(text(lisa) == ("Lisa wird 30", ""),
            "ein eigener Titel sticht, ein leerer Untertitel bleibt leer")
     rahmen.caption_colour = "#5E7A5A"
     pruefe(Choice(layout="grid4", design="creme",
-                  caption=Caption(colour="")).style(rahmen)[1] == ""
-           and schlicht.style(rahmen)[1] == "#5E7A5A",
+                  caption=Caption(colour="")).style(rahmen).colour == ""
+           and schlicht.style(rahmen).colour == "#5E7A5A",
            "„Automatisch“ geht auch nur für eine, obwohl das Event eine Farbe hat")
     pruefe(resolve_from([lisa.to_dict()], bekannt)[0] == lisa,
            "der leere Untertitel übersteht Speichern und Lesen")
+
+    # 5c. A scene takes the words of the event, but keeps its own lettering
+    fernseher = Choice(layout="", scene="tv-retro")
+    pruefe(text(fernseher) == ("Emma & Liam", "Am See"),
+           "ein Motiv trägt den Text vom Event")
+    pruefe(fernseher.style(rahmen).colour != "#5E7A5A" and fernseher.style(rahmen).capitals,
+           "aber in seiner eigenen Schrift und Farbe")
+    bunt = Choice(layout="", scene="tv-retro", caption=Caption(font="script", colour="#112233"))
+    pruefe(aussehen(bunt)[:2] == ("script", "#112233") and bunt.style(rahmen).shadow is None,
+           "außer der Gastgeber wählt für dieses Motiv etwas anderes")
+    kino = Choice(layout="", scene="cinema")
+    pruefe(kino.words(rahmen).empty, "ein Motiv ohne Platz für Text trägt keinen")
+    pruefe(not Choice(layout="", scene="cinema",
+                      caption=Caption(shown=True)).words(rahmen).empty,
+           "es sei denn, er wird eigens eingeschaltet")
+    pruefe(Choice(layout="grid4", design="creme",
+                  caption=Caption(shown=False)).words(rahmen).empty,
+           "und ausschalten lässt er sich überall")
+
+    # 5d. Alignment and place survive the file, nonsense does not
+    gerueckt = Choice(layout="grid4", design="creme",
+                      caption=Caption(align="right", dx=0.1, dy=-0.05))
+    pruefe(resolve_from([gerueckt.to_dict()], bekannt)[0] == gerueckt,
+           "Ausrichtung und Platz überstehen Speichern und Lesen")
+    krumm = resolve_from([{"design": "creme", "layout": "grid4",
+                          "caption": {"align": "schräg", "dx": "weit", "dy": 40}}], bekannt)[0]
+    pruefe(krumm.caption.align is None and krumm.caption.dx is None and krumm.caption.dy == 1.0,
+           "unsinnige Angaben dazu werden übergangen oder begrenzt")
 
     # 5b. The same design twice, styled differently, stays two entries
     zwei = resolve_from([{"design": "creme", "layout": "grid4"},

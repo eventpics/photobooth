@@ -81,7 +81,9 @@ def touch_status() -> dict[str, Any]:
 #: Answers that cost something are kept for a while.
 _NETZ_CACHE: dict[str, Any] = {"ssid": ("", 0.0), "draussen": (None, 0.0)}
 _SSID_GILT_S = 20.0
-_PROBE_GILT_S = 60.0
+#: How long an answer holds. Without a way out it is asked for more often:
+#: the pictures that wait go up as soon as there is one again.
+_PROBE_GILT_S, _PROBE_LOST_S = 60.0, 10.0
 _PROBE_PORT = 443
 _PROBE_TIMEOUT_S = 2.0
 
@@ -121,7 +123,7 @@ def _ssid(gerät: str) -> str:
 
 
 def _erreichbar(host: str) -> bool | None:
-    """Can we actually get out? Asked at most once a minute.
+    """Can we actually get out? Asked once a minute, or more often if we cannot.
 
     A default route only means a path is registered. Whether anyone answers at
     the other end takes an actual connection attempt - and that is exactly the
@@ -129,7 +131,7 @@ def _erreichbar(host: str) -> bool | None:
     host checked is the one the box talks to anyway.
     """
     wert, stand = _NETZ_CACHE["draussen"]
-    if time.monotonic() - stand < _PROBE_GILT_S:
+    if time.monotonic() - stand < (_PROBE_LOST_S if wert is False else _PROBE_GILT_S):
         return wert
     import socket  # noqa: PLC0415 - needed here and nowhere else
 

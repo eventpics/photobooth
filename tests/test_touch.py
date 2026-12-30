@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPushButton
 
 app = QApplication([])
 
@@ -261,7 +261,7 @@ turn(0.1)
 
 def words() -> dict:
     """What stands on every released template."""
-    return {s._entry_key(c.to_dict()): c.words(session.settings)[0]
+    return {s._entry_key(c.to_dict()): c.words(session.settings).title
             for c in session.available_choices() if not c.is_scene}
 
 
@@ -295,8 +295,173 @@ check(set(words().values()) == {"Emma & Liam's Wedding"},
       "„Alle Vorlagen“ ändert wirklich alle, auch die mit eigenem Text")
 s._show_template(TELEVISION)
 turn()
-check(not s.scope_ctl.buttons["one"].isEnabled(),
-      "ein Motiv ohne Text lässt sich nicht einzeln beschriften")
+check(s.scope_ctl.buttons["one"].isEnabled(), "auch ein Motiv trägt den Text, und auch einen eigenen")
+
+
+def look(key) -> object:
+    """How the text on one template looks and where it stands."""
+    return next(c for c in session.available_choices()
+                if s._entry_key(c.to_dict()) == key).style(session.settings)
+
+
+# A scene has a look of its own, and "alle" has to reach it all the same.
+s.font_ctl.changed.emit("times")
+turn()
+check(look(TELEVISION).font == "times" and look(FIR).font == "times",
+      "die Schrift für alle gilt auch auf dem Fernseher")
+check(s.scope_back.text() == "Zurück zum Original" and not s.scope_back.isHidden(),
+      "und der Fernseher bietet den Weg zu seiner eigenen an")
+size_before = look(FIR).size_mm
+s.size_ctl.changed.emit(5.0)
+turn()
+check(look(TELEVISION).size_mm == 5.0 and look(FIR).size_mm == size_before,
+      "die Größe auf dem Fernseher ändert die anderen nicht")
+s._show_template(FIR)
+s.size_ctl.changed.emit(6.0)
+turn()
+check(look(FIR).size_mm == 6.0 and look(SAND).size_mm == 6.0 and look(TELEVISION).size_mm == 5.0,
+      "und die Größe für alle lässt dem Fernseher seine")
+s._show_template(TELEVISION)
+click(s.scope_back)
+turn()
+check(look(TELEVISION).font == "sans" and look(TELEVISION).size_mm < 3,
+      "„Zurück zum Original“ gibt dem Fernseher Schrift und Größe zurück")
+
+# -- the text under the finger ---------------------------------------------------------
+view = s.preview_image
+
+
+def shown(key) -> bool:
+    """Bring a template into the preview and wait until its sheet is drawn."""
+    s._show_template(key)
+    return until(lambda: s.text_mm[0] == key and s.text_mm[1] > 0 and not s.preview_busy)
+
+
+check(shown(CREAM) and view._can_move(), "auf dem Reiter Text lässt sich der Text anfassen")
+grip = view._frame().center()
+paper = view._paper()
+press(view, grip)
+for i in range(1, 9):
+    move(view, grip + QPointF(-15 * i, -5 * i))
+    turn()
+release(view, grip + QPointF(-120, -40))
+turn()
+there = look(CREAM)
+check(abs(there.dx + 120 / paper.width()) < 0.002 and abs(there.dy + 40 / paper.height()) < 0.002,
+      "gezogen steht der Text genau dort, wo der Finger losgelassen hat")
+check(look(FIR).dx == 0 and look(SAND).dx == 0, "und nur auf dieser einen Vorlage")
+kept = next(e for e in on_disk()["booth"]["guest_choices"] if e.get("design") == "creme")
+check(kept["caption"]["dx"] == there.dx, "die Stelle steht in der Datei")
+check(until(lambda: not s.preview_busy and s.place_back.isVisible()),
+      "danach gibt es den Weg zurück an seinen Platz")
+click(s.align_ctl.buttons["left"])
+turn()
+check(look(CREAM).align == "left" and look(CREAM).dx == 0 and look(CREAM).dy == there.dy,
+      "linksbündig heißt ganz links, die Höhe bleibt")
+check(look(TELEVISION).align == "left" and look(FIR).align == "left",
+      "die Ausrichtung gilt für alle Vorlagen")
+click(s.place_back)
+turn()
+check(look(CREAM).dy == 0 and s.place_back.isHidden(), "„Zurück an seinen Platz“ tut genau das")
+click(s.align_ctl.buttons["center"])
+turn()
+
+s.subtitle_ctl.changed.emit("30. Dezember 2026")
+check(shown(CREAM), "das Blatt mit zwei Texten ist gezeichnet")
+paper = view._paper()
+for share, title in ((0.25, "Titel"), (0.85, "Untertitel")):
+    frame = view._frame()
+    click(view, QPointF(frame.center().x(), frame.top() + share * frame.height()))
+    turn()
+    check(s.keyboard.isVisible() and s.keyboard.title == title,
+          f"ein Tipp auf den Text öffnet die Tastatur für: {title}")
+    s.keyboard._finish(False)
+s._pick_tab(s.TAB_TEMPLATES)
+turn()
+check(not view._can_move(), "auf den anderen Reitern bleibt der Text, wo er ist")
+s._pick_tab(s.TAB_TEXT)
+turn()
+
+# -- the text on or off ----------------------------------------------------------------
+s._show_template(TELEVISION)
+turn()
+check(s.text_on.isChecked(), "der Fernseher trägt Text")
+click(s.text_on)
+turn()
+check(session.choice_for("tv-retro") is None or
+      next(c for c in session.available_choices() if c.scene == "tv-retro")
+      .words(session.settings).empty, "der Schalter nimmt ihn weg")
+click(s.text_on)
+turn()
+check(not next(c for c in session.available_choices() if c.scene == "tv-retro")
+      .words(session.settings).empty, "und bringt ihn wieder")
+
+# -- writing several lines -------------------------------------------------------------
+board = s.keyboard
+
+
+def key(label: str) -> None:
+    """Tap a key by what is written on it."""
+    found = next(k for k in board.keys if k.label == label or k.action == label)
+    click(board, found.rect.center())
+    turn()
+
+
+s.title_ctl.changed.emit("")
+s.title_ctl.open()
+turn()
+for letter in ("L", "i", "s", "a"):
+    key(letter)
+check(board.text == "Lisa", "der erste Buchstabe wird von selbst groß, die anderen klein")
+key("line")
+key("W")
+check(board.text == "Lisa\nW", "„Neue Zeile“ beginnt eine Zeile, wieder mit großem Buchstaben")
+key("left")
+key("left")
+key("space")
+
+check(board.text == "Lisa \nW" and board.at == 5, "mit den Pfeilen geht es in den Text hinein")
+key("back")
+check(board.text == "Lisa\nW" and board.at == 4, "gelöscht wird vor der Schreibmarke")
+_, fm, rows = board._text_rows()
+click(board, QPointF(rows[0][2].x() + fm.horizontalAdvance("Li") + 1, rows[0][2].y() + 20))
+check(board.at == 2, "ein Tipp in das Feld setzt die Schreibmarke dorthin")
+for _ in range(8):
+    key("line")
+check(board.text.count("\n") == 4, "mehr als fünf Zeilen lässt die Tastatur nicht zu")
+key("ok")
+check(s.title_ctl.value.startswith("Li") and session.settings.event_title == s.title_ctl.value,
+      "„Übernehmen“ schreibt den Text auf das Blatt")
+s.title_ctl.changed.emit("Hochzeit von\nEmma & Liam")
+s.title_ctl.open()
+wipe = next(k for k in board.keys if k.action == "back").rect.center()
+press(board, wipe)
+check(until(lambda: len(board.text) < 18), "lange gedrückt löscht die Taste weiter")
+release(board, wipe)
+turn()
+board._finish(False)
+check(session.settings.event_title == "Hochzeit von\nEmma & Liam", "„Abbrechen“ ändert nichts")
+
+# -- choosing a face -------------------------------------------------------------------
+click(s.font_ctl)
+turn()
+check(s.font_chooser.isVisible() and len(s.font_chooser.tiles) == len(s.font_ctl.fonts),
+      "die Schriftauswahl zeigt alle Schriften")
+click(next(t for t in s.font_chooser.tiles if t.font_id == "script"))
+turn()
+check(not s.font_chooser.isVisible() and look(SAND).font == "script",
+      "ein Tipp nimmt die Schrift und schließt die Auswahl")
+s.more_colours.click()
+turn()
+check(s.colour_picker.isVisible(), "hinter dem letzten Punkt liegen alle anderen Farben")
+s.colour_picker._pick("#2D7D46")
+turn()
+check(look(SAND).colour == "#2D7D46" and s.more_colours.selected
+      and not any(d.selected for d in s.colour_dots),
+      "eine Farbe von dort steht dann auf dem letzten Punkt")
+s._caption_changed("colour", "")
+turn()
+check(look(SAND).colour == "", "„Automatisch“ nimmt die Farbe wieder weg")
 
 # -- printing --------------------------------------------------------------------------
 s._pick_tab(s.TAB_PRINT)
@@ -418,6 +583,42 @@ check(on_disk()["gpio"]["light_auto_search"] is False,
       "wer das Licht beim Foto selbst stellt, schaltet die Suche ab")
 check("neu einmessen" in s.measured_line.words.text(),
       "und die Seite sagt, dass neu eingemessen werden muss")
+
+# Leaving the page now: the box asks, once.
+s._back()
+turn()
+asked = {b.text(): b for b in s.confirm.panel.findChildren(QPushButton) if b.isVisible()}
+check(s.confirm.isVisible() and s.page == "capture" and "Jetzt einmessen" in asked,
+      "mit verstelltem Licht fragt die Box beim Verlassen, ob sie neu einmessen soll")
+click(asked["Jetzt einmessen"])
+turn()
+check(s.shot.isVisible() and s.shot.mode == "calibrate" and s.page == "capture",
+      "„Jetzt einmessen“ öffnet das Einmessen")
+s.shot.close_screen()
+turn()
+nudge("gpio.light_capture_duty", -1, 1)
+s._back()
+turn()
+click(next(b for b in s.confirm.panel.findChildren(QPushButton)
+           if b.isVisible() and b.text() == "Später"))
+turn()
+check(s.page == "" and not s.confirm.isVisible(), "„Später“ geht zurück, ohne einzumessen")
+s.go("capture")
+turn()
+s._back()
+turn()
+check(s.page == "" and not s.confirm.isVisible(),
+      "wer am Licht nichts ändert, wird nicht noch einmal gefragt")
+s.go("capture")
+turn()
+nudge("gpio.light_capture_duty", -1, 1)
+backend.calibrate(tune_light=False)
+s._calibrated("")
+s._back()
+turn()
+check(s.page == "" and not s.confirm.isVisible(), "und nach dem Einmessen auch nicht")
+s.go("capture")
+turn()
 
 # A slider sends its value when the finger rests, not on every pixel.
 level = s.controls["gpio.light_idle_duty"]

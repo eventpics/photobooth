@@ -20,10 +20,14 @@ plain one with one, all at the same time. Three different three-picture
 strips with three different backgrounds are no special case either.
 
 Each choice may also carry a caption of its own: other words, another face,
-colour or size. A script face suits a wedding sheet and looks wrong on the
-disco, and the Christmas sheet may say something the birthday one does not.
-What a choice does not say, it takes from the event, so a host who does not
-care writes the text once.
+colour or size, another place on the sheet. A script face suits a wedding
+sheet and looks wrong on the disco, and the Christmas sheet may say something
+the birthday one does not. What a choice does not say, it takes from the
+event, so a host who does not care writes the text once.
+
+A scene takes the words from the event but not their look. White capitals
+belong to the television and golden script to the birthday wall; the face
+picked for the plain sheets would spoil both.
 """
 
 from __future__ import annotations
@@ -33,7 +37,8 @@ import logging
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-from .layouts import build_layouts
+from .captions import Style, Words, capitals_tall
+from .layouts import Layout, build_layouts
 from .overlays import BACKGROUNDS
 from .scenes import build_scenes
 
@@ -42,6 +47,11 @@ log = logging.getLogger(__name__)
 #: Which arrangement an old configuration meant when it named only a
 #: background. Released arrangements become one choice each.
 _FALLBACK_LAYOUT = "grid4"
+
+
+ALIGNMENTS = ("left", "center", "right")
+#: Where a caption starts out on a scene that has no place for one.
+ADDED_AREA = (0.2, 0.80, 0.6, 0.13)
 
 
 @dataclass(frozen=True)
@@ -58,6 +68,13 @@ class Caption:
     size_mm: float | None = None
     title: str | None = None
     subtitle: str | None = None
+    align: str | None = None
+    #: Moved away from its place, in fractions of the sheet.
+    dx: float | None = None
+    dy: float | None = None
+    #: False takes the caption off a template that has one, True puts one on
+    #: a scene that comes without.
+    shown: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self)
@@ -67,18 +84,29 @@ class Caption:
     def from_dict(cls, raw: Any) -> "Caption":
         if not isinstance(raw, dict):
             return cls()
-        size = raw.get("size_mm")
-        try:
-            size = float(size) if size not in (None, "") else None
-        except (TypeError, ValueError):
-            size = None
+
+        def number(name: str) -> float | None:
+            try:
+                return float(raw[name]) if raw.get(name) not in (None, "") else None
+            except (TypeError, ValueError):
+                return None
 
         def words(name: str) -> str | None:
             return None if raw.get(name) is None else str(raw[name])
 
+        def moved(name: str) -> float | None:
+            way = number(name)
+            return None if way is None else max(-1.0, min(1.0, round(way, 4))) or None
+
+        align = words("align")
         # There is no such thing as an empty font, so that one means none.
-        return cls(font=words("font") or None, colour=words("colour"), size_mm=size,
-                   title=words("title"), subtitle=words("subtitle"))
+        return cls(font=words("font") or None, colour=words("colour"),
+                   size_mm=None if number("size_mm") is None
+                   else max(0.5, min(60.0, number("size_mm"))),
+                   title=words("title"), subtitle=words("subtitle"),
+                   align=align if align in ALIGNMENTS else None,
+                   dx=moved("dx"), dy=moved("dy"),
+                   shown=None if raw.get("shown") is None else bool(raw["shown"]))
 
 
 @dataclass(frozen=True)
@@ -118,18 +146,70 @@ class Choice:
         entry = BACKGROUNDS.get(self.design) or {}
         return str(entry.get("name") or self.design)
 
-    def style(self, settings) -> tuple[str, str, float]:
-        """Font, colour and size for this entry, event values where it is silent."""
-        own = self.caption
-        return (own.font or settings.caption_font,
-                settings.caption_colour if own.colour is None else own.colour,
-                float(settings.caption_size_mm if own.size_mm is None else own.size_mm))
+    def groups(self) -> list[str]:
+        """The occasions this one is meant for."""
+        if self.scene:
+            scene = build_scenes().get(self.scene)
+            return list(scene.groups) if scene else []
+        return list((BACKGROUNDS.get(self.design) or {}).get("groups") or [])
 
-    def words(self, settings) -> tuple[str, str]:
-        """Title and second line of this entry, the event's where it has none."""
+    def template(self, settings) -> Layout | None:
+        """Its arrangement. Large letters and many lines leave the pictures less room."""
+        if self.scene:
+            return build_scenes().get(self.scene)
+        return build_layouts(self.style(settings).size_mm,
+                             capitals_tall(*self.texts(settings))).get(self.layout)
+
+    def texts(self, settings) -> tuple[str, str]:
+        """The large text and the small one, its own or those of the event."""
         own = self.caption
         return (settings.event_title if own.title is None else own.title,
                 settings.event_subtitle if own.subtitle is None else own.subtitle)
+
+    def style(self, settings) -> Style:
+        """The look of the caption, taken from the event or the scene where this
+        entry is silent."""
+        own = self.caption
+        way = {"dx": own.dx or 0.0, "dy": own.dy or 0.0}
+        if not self.scene:
+            return Style(
+                font=own.font or settings.caption_font,
+                colour=settings.caption_colour if own.colour is None else own.colour,
+                size_mm=float(settings.caption_size_mm if own.size_mm is None else own.size_mm),
+                align=own.align or settings.caption_align, **way)
+        scene = build_scenes().get(self.scene)
+        text = ((scene.look or {}).get("text") or {}) if scene else {}
+        # Letters in a colour of the host's lose the shadow that was made for
+        # the others: a pale seam around dark letters is a stain around pale ones.
+        shadow = None if own.colour else text.get("shadow")
+        return Style(
+            font=own.font or text.get("font") or settings.caption_font,
+            small_font="" if own.font else text.get("small_font") or "",
+            colour=own.colour or text.get("colour") or "",
+            size_mm=float(own.size_mm or text.get("size") or 4.5),
+            align=own.align or text.get("align") or "center",
+            stand=text.get("stand") or "middle",
+            capitals=bool(text.get("capitals")), one_line=bool(text.get("one_line")),
+            shadow=tuple(shadow) if shadow else None,
+            plate=tuple(text["plate"]) if text.get("plate") else None, wash=False,
+            # The place of a scene's text suits the size it came with. Whoever
+            # wants it larger sees what it covers.
+            free=own.size_mm is not None, **way)
+
+    def words(self, settings) -> Words:
+        """Everything about the caption: what it says, how, and where."""
+        own, template = self.caption, self.template(settings)
+        area = template.text_area if template else None
+        box = (area.x, area.y, area.w, area.h) if area else None
+        if own.shown is False:
+            box = None
+        elif own.shown and box is None and self.scene:
+            box = ADDED_AREA
+        flush = None
+        if box and not self.scene and area.y >= max(f.y + f.h for f in template.frames):
+            flush = (min(f.x for f in template.frames),
+                     max(f.x + f.w for f in template.frames))
+        return Words(*self.texts(settings), self.style(settings), box, flush)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}

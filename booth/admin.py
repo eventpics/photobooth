@@ -356,9 +356,12 @@ def read_settings(config) -> dict[str, Any]:
             # row of four buttons cannot show a six.
             raw = max(field.get("min", raw), min(field.get("max", raw), raw))
         values[path] = raw
+    from .captions import capitals_tall  # noqa: PLC0415
     from .layouts import build_layouts  # noqa: PLC0415
     from .overlays import BACKGROUNDS, FONTS, GROUPS  # noqa: PLC0415
     booth_cfg = config.section("booth")
+    tall = capitals_tall(str(booth_cfg.get("event_title", "")),
+                         str(booth_cfg.get("event_subtitle", "")))
     return {
         "schema": SCHEMA,
         "advanced": ADVANCED,
@@ -366,7 +369,7 @@ def read_settings(config) -> dict[str, Any]:
         "event": {"title": booth_cfg.get("event_title", ""),
                   "subtitle": booth_cfg.get("event_subtitle", "")},
         "layouts": [lay.to_dict() for lay in
-                    build_layouts(float(booth_cfg.get("caption_size_mm", 4.5))).values()],
+                    build_layouts(float(booth_cfg.get("caption_size_mm", 4.5)), tall).values()],
         # Several formats may be on at once: the guests switch between them
         # on the start screen. The first one in the list is what the booth
         # starts with.
@@ -376,27 +379,25 @@ def read_settings(config) -> dict[str, Any]:
         "guest_choices": [c.to_dict() for c in _entries(booth_cfg)],
         # Scenes stand beside the designs in the catalogue: both are a
         # finished template, and the tap on either means the same thing.
-        "scenes": [{"id": s.id, "name": s.name, "shots": s.shots,
-                    "description": s.description, "colour": s.background_colour,
-                    "frames": [[f.x, f.y, f.w, f.h] for f in s.frames],
-                    "angles": [f.angle for f in s.frames]}
-                   for s in _scenes().values()],
+        "scenes": [{**s.to_dict(), "colour": s.background_colour, "groups": s.groups,
+                    "order": s.order} for s in _scenes().values()],
         "active_layouts": list(booth_cfg.get("enabled_layouts") or []),
         "active_layout": (booth_cfg.get("enabled_layouts") or [None])[0],
         "backgrounds": [{"id": k, "name": v["name"],
                          "base": "#%02X%02X%02X" % v["base"],
-                         "group": v.get("group", "Schlicht"),
+                         "groups": list(v.get("groups") or ["Schlicht"]),
                          # Artwork needs a rendered thumbnail; a flat colour
                          # does not, the swatch simply shows the colour.
                          "art": bool(v.get("art"))}
                         for k, v in BACKGROUNDS.items()],
-        "background_groups": list(GROUPS),
+        "groups": list(GROUPS),
         "active_background": booth_cfg.get("background_style", "creme"),
         "eventpics": _eventpics_info(config),
         "fonts": [{"id": k, "name": v["name"]} for k, v in FONTS.items()],
         "caption": {"font": booth_cfg.get("caption_font", "serif"),
                     "colour": booth_cfg.get("caption_colour", ""),
-                    "size_mm": booth_cfg.get("caption_size_mm", 4.5)},
+                    "size_mm": booth_cfg.get("caption_size_mm", 4.5),
+                    "align": booth_cfg.get("caption_align", "center")},
     }
 
 
@@ -516,6 +517,7 @@ def apply_settings(config, camera, payload: dict[str, Any]) -> dict[str, Any]:
             put(key, str(payload["event"][target]))
     for key, target, cast in (("caption_font", "font", str),
                               ("caption_colour", "colour", str),
+                              ("caption_align", "align", str),
                               ("caption_size_mm", "size_mm", float)):
         if target in (payload.get("caption") or {}):
             value = cast(payload["caption"][target])

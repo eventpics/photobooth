@@ -5,12 +5,13 @@ because a 2x2 grid then has cells close to 3:2, which suits the 16:9 sensor -
 in portrait, half the width of every photo would be cropped away.
 
 A layout is data, not code: frame rectangles plus an optional text area, all in
-fractions of the canvas. Three pieces are drawn in order, and each is optional:
+fractions of the canvas. A sheet is put together in one of two ways:
 
-    background  ->  photos  ->  overlay  ->  caption
+    background  ->  photos  ->  caption                  an arrangement
+    photos bent into their openings  ->  artwork  ->  caption       a scene
 
-The background is what shows through the gaps between pictures; the overlay
-sits on top of everything for borders and logos.
+The background is what shows through the gaps between pictures. The artwork of
+a scene lies on top of them, see scene_paint.py.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import captions
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +34,11 @@ log = logging.getLogger(__name__)
 #: lettering is in millimetres, so nothing about the look changes.
 CANVAS = (3600, 2400)
 
+#: A scene is drawn at 400 dpi, a third more than the printer has. That is the
+#: size of its artwork, which can then be laid over the photographs as it is.
+#: Scaled up to 500 dpi the television took the booth 4.7 seconds.
+SCENE_CANVAS = (2400, 1600)
+
 #: The paper itself, in millimetres. Type size is set in millimetres on this
 #: sheet, so the resolution of the canvas can change without the caption
 #: changing size.
@@ -42,16 +50,31 @@ FRAME_ASPECT = 3 / 2
 
 
 @dataclass
+class Bend:
+    """How a photograph is pulled into an opening of a scene.
+
+    A television has a bulging screen and an instant photo lies askew. `box`
+    is the part of the sheet the opening takes up, a grid of `grid` cells
+    lies over it, and `points` says for every corner of that grid which point
+    of the photograph belongs there. All of it in fractions.
+    """
+
+    box: tuple[float, float, float, float]
+    grid: tuple[int, int]
+    points: list[tuple[float, float]]
+
+
+@dataclass
 class Frame:
     x: float
     y: float
     w: float
     h: float
-    #: Degrees anticlockwise. Zero for everything that sits square on the
-    #: sheet, which is every arrangement; only a scene tilts a picture,
-    #: because a table of instant photos where all four lie perfectly
-    #: straight does not look like a table of instant photos.
+    #: Degrees anticlockwise, for the stand-ins on the screens. Zero for
+    #: everything that sits square on the sheet, which is every arrangement.
     angle: float = 0.0
+    #: Only in a scene, and there always.
+    bend: Bend | None = None
 
     def px(self, canvas: tuple[int, int]) -> tuple[int, int, int, int]:
         return (round(self.x * canvas[0]), round(self.y * canvas[1]),
@@ -76,8 +99,13 @@ class Layout:
     print_copies_across: int = 1
     #: Artwork laid over the photographs rather than under them, so that
     #: whatever the artist drew in front of an opening stays in front. The
-    #: file name of a scene's overlay, empty for everything else.
+    #: what the files of a scene's artwork start with, empty for everything else.
     overlay: str = ""
+    #: What else belongs to a scene: its light, its number, its lettering.
+    look: dict[str, Any] | None = None
+    #: The occasions a scene is filed under, and its place among them.
+    groups: list[str] = field(default_factory=list)
+    order: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -113,6 +141,9 @@ def _fit_aspect(slot: Frame, canvas: tuple[int, int], aspect: float) -> Frame:
 #: exactly what came out of the printer: the top row stood on the edge.
 MARGIN_MM = 6.0
 GAP_MM = 3.4
+#: The caption below the pictures: this far from them, and from the edge.
+CAPTION_AIR_MM = 1.8
+CAPTION_FOOT_MM = 4.5
 
 
 def _cells(cols: int, rows: int, bottom: float = 0.0) -> list[Frame]:
@@ -126,32 +157,50 @@ def _cells(cols: int, rows: int, bottom: float = 0.0) -> list[Frame]:
             for r in range(rows) for c in range(cols)]
 
 
-def band_fraction(caption_mm: float) -> float:
+#: A title and a subtitle of one line each, in heights of a capital.
+ONE_LINE_EACH = captions.capitals_tall("A", "B")
+
+
+def band_fraction(caption_mm: float, capitals: float = ONE_LINE_EACH) -> float:
     """How much of the sheet the caption band needs at that type size.
 
-    Title, gap and subtitle together come to roughly 2.8 times the height of a
-    capital, plus the bottom margin. The band grows with the type instead of the
-    type being squeezed into a fixed band - otherwise every setting above about
+    `capitals` is how tall the text is, see captions.capitals_tall: every line
+    the host adds makes the band taller. It grows with the text instead of the
+    text being squeezed into a fixed band - otherwise every setting above about
     six millimetres does nothing at all, which is exactly how it behaved before.
 
     Never more than 45 % of the sheet: past that it has stopped being a caption.
     """
-    needed_mm = caption_mm * 2.8 + 4.0
+    needed_mm = (caption_mm * max(ONE_LINE_EACH, capitals)
+                 + CAPTION_AIR_MM + CAPTION_FOOT_MM)
     return min(0.45, max(0.12, needed_mm / PAPER_MM[1]))
 
 
-def build_layouts(caption_mm: float = 4.5) -> dict[str, Layout]:
-    """The four sheets the booth can produce. The host picks one per event.
+def build_layouts(caption_mm: float = 4.5,
+                  capitals: float = ONE_LINE_EACH) -> dict[str, Layout]:
+    """The arrangements the booth can produce.
 
-    The caption size is a parameter because it changes the geometry: a taller
-    band leaves less room for the pictures above it.
+    Size and height of the caption are parameters because they change the
+    geometry: a taller band leaves less room for the pictures above it.
     """
     margin = MARGIN_MM / PAPER_MM[0]               # for the full width frames
     rand_y = MARGIN_MM / PAPER_MM[1]
-    band = band_fraction(caption_mm)   # caption band along the bottom
+    band = band_fraction(caption_mm, capitals)     # caption band along the bottom
+    # The text keeps a little distance from the pictures above it and may go
+    # somewhat lower than they do: a line of letters is not a straight edge,
+    # nobody sees when the printer moves it by a millimetre.
+    top = 1 - band + CAPTION_AIR_MM / PAPER_MM[1]
+    caption = Frame(margin, top, 1 - 2 * margin, 1 - CAPTION_FOOT_MM / PAPER_MM[1] - top)
 
     grid = _cells(2, 2, bottom=band)
     grid_full = _cells(2, 2, bottom=rand_y)        # no band: text sits in a cell
+    # Two pictures side by side are as wide as they can get without covering
+    # each other. What is left below is a lot of room for text, so the pair
+    # sits a little lower than the margin.
+    pair = [_fit_aspect(c, CANVAS, FRAME_ASPECT) for c in grid_full[:2]]
+    drop = 3.0 / PAPER_MM[1]
+    pair = [Frame(f.x, rand_y + drop, f.w, f.h) for f in pair]
+    below = pair[0].y + pair[0].h + GAP_MM / PAPER_MM[1]
 
     return {
         "single": Layout(
@@ -164,13 +213,24 @@ def build_layouts(caption_mm: float = 4.5) -> dict[str, Layout]:
             id="single_caption", name="Einzelbild mit Text", shots=1,
             frames=[_fit_aspect(Frame(margin, rand_y, 1 - 2 * margin,
                                       1 - rand_y - band), CANVAS, FRAME_ASPECT)],
-            text_area=Frame(margin, 1 - band, 1 - 2 * margin, band - rand_y),
+            text_area=caption,
             description="Ein Bild, darunter Namen und Datum, Hintergrund als Rahmen",
+        ),
+        "grid2": Layout(
+            id="grid2", name="Nebeneinander", shots=2, frames=pair,
+            text_area=Frame(margin, below, 1 - 2 * margin, 1 - rand_y - below),
+            description="Zwei Bilder nebeneinander, darunter Namen und Datum",
+        ),
+        "stack2": Layout(
+            id="stack2", name="Übereinander", shots=2,
+            frames=[_fit_aspect(grid_full[i], CANVAS, FRAME_ASPECT) for i in (0, 2)],
+            text_area=Frame(grid_full[1].x, rand_y, grid_full[1].w, 1 - 2 * rand_y),
+            description="Zwei Bilder übereinander, daneben Namen und Datum",
         ),
         "grid4": Layout(
             id="grid4", name="Vier Bilder", shots=4,
             frames=[_fit_aspect(c, CANVAS, FRAME_ASPECT) for c in grid],
-            text_area=Frame(margin, 1 - band, 1 - 2 * margin, band - rand_y),
+            text_area=caption,
             description="Zwei mal zwei, darunter Namen und Datum",
         ),
         "grid3_text": Layout(
@@ -261,29 +321,35 @@ def _rounded_mask(size: tuple[int, int]):
     return smooth
 
 
-#: How much larger than its place a tilted photograph is drawn. A rotated
-#: edge is never exactly straight, and without the overlap a sliver of
-#: background shows along the side. tools/build-scenes.py cuts the opening
-#: in the artwork to match, so the overlap lands on the overlay and not on
-#: the photograph: both sides have to use this one number.
-TILT_OVERSIZE = 1.04
-
-
 def compose(layout: Layout, shot_paths: list[Path],
-            background_path: Path | None = None,
-            overlay_path: Path | None = None,
-            title: str = "", subtitle: str = "",
-            caption_font: str = "serif", caption_colour: str = "",
-            caption_size_mm: float = 4.5,
+            background_path: Path | None = None, words=None,
             output_path: Path | None = None, jpeg_quality: int = 92) -> Path:
-    """Background, photos, overlay, caption - in that order."""
-    from PIL import Image  # noqa: PLC0415
+    """One finished sheet: the photographs in their places, and the caption.
 
-    from .overlays import draw_caption  # noqa: PLC0415
+    `words` is a captions.Words, or None for a sheet without any.
+    """
 
     if len(shot_paths) < layout.shots:
         raise ValueError(f"{layout.id} braucht {layout.shots} Aufnahmen, "
                          f"bekommen hat es {len(shot_paths)}")
+    if layout.overlay:
+        from .scene_paint import paint  # noqa: PLC0415
+
+        canvas = paint(layout, shot_paths, layout.canvas, keep=layout.canvas == SCENE_CANVAS)
+    else:
+        canvas = _arranged(layout, shot_paths, background_path)
+    captions.draw(canvas, words, [frame.px(canvas.size) for frame in layout.frames])
+
+    output_path = Path(output_path) if output_path else Path(f"{layout.id}.jpg")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, "JPEG", quality=jpeg_quality, optimize=True)
+    log.info("Composed %s -> %s %s", layout.id, output_path.name, canvas.size)
+    return output_path
+
+
+def _arranged(layout: Layout, shot_paths: list[Path], background_path: Path | None):
+    """The photographs laid out on their background."""
+    from PIL import Image  # noqa: PLC0415
 
     # The sheet grows to the width of the shots. The area in the template is
     # only the lower bound for printing (10x15 cm at 600 dpi); if the shots
@@ -295,15 +361,15 @@ def compose(layout: Layout, shot_paths: list[Path],
     # Growing to fit rather than a second constant that has to match
     # capture_size: pairs like that have already drifted apart twice today.
     canvas_size = layout.canvas
-    breiteste = 0
-    for pfad in shot_paths[:layout.shots]:
+    widest = 0
+    for path in shot_paths[:layout.shots]:
         try:
-            with Image.open(pfad) as roh:
-                breiteste = max(breiteste, roh.width)
+            with Image.open(path) as raw:
+                widest = max(widest, raw.width)
         except OSError:
             continue
-    if breiteste > canvas_size[0]:
-        canvas_size = (breiteste, round(breiteste * layout.canvas[1] / layout.canvas[0]))
+    if widest > canvas_size[0]:
+        canvas_size = (widest, round(widest * layout.canvas[1] / layout.canvas[0]))
     canvas = Image.new("RGB", canvas_size, layout.background_colour)
 
     if background_path and Path(background_path).exists() and not layout.full_bleed:
@@ -312,42 +378,10 @@ def compose(layout: Layout, shot_paths: list[Path],
     for frame, path in zip(layout.frames, shot_paths):
         x, y, w, h = frame.px(canvas_size)
         tile = _load_fitted(Path(path), w, h)
-        if frame.angle:
-            # Tilted, and deliberately a touch larger than the opening: the
-            # overlay covers the overflow, and without it a rotated edge
-            # leaves a sliver of background along the side of the picture.
-            gross = tile.resize((round(tile.width * TILT_OVERSIZE),
-                                 round(tile.height * TILT_OVERSIZE)),
-                                Image.LANCZOS)
-            gedreht = gross.convert("RGBA").rotate(
-                frame.angle, resample=Image.BICUBIC, expand=True)
-            canvas.paste(gedreht,
-                         (x + w // 2 - gedreht.width // 2,
-                          y + h // 2 - gedreht.height // 2), gedreht)
-            continue
         # A picture sitting on a background gets rounded corners; a full
         # bleed print has no background to round against.
         canvas.paste(tile, (x, y), None if layout.full_bleed else _rounded_mask((w, h)))
-
-    if overlay_path and Path(overlay_path).exists():
-        with Image.open(overlay_path) as raw:
-            overlay = raw.convert("RGBA")
-            if overlay.size != canvas_size:
-                overlay = overlay.resize(canvas_size, Image.LANCZOS)
-            canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
-
-    if layout.text_area is not None and (title or subtitle):
-        dpi = canvas_size[0] / (PAPER_MM[0] / 25.4)
-        draw_caption(canvas, layout.text_area.px(canvas_size), title, subtitle,
-                     font_style=caption_font, colour=caption_colour,
-                     size_mm=caption_size_mm, dpi=dpi,
-                     photos=[frame.px(canvas_size) for frame in layout.frames])
-
-    output_path = Path(output_path) if output_path else Path(f"{layout.id}.jpg")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(output_path, "JPEG", quality=jpeg_quality, optimize=True)
-    log.info("Composed %s -> %s %s", layout.id, output_path.name, canvas.size)
-    return output_path
+    return canvas
 
 
 def prepare_for_print(layout: Layout, image_path: Path,

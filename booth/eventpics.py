@@ -40,6 +40,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .workers import Refused
+
 log = logging.getLogger(__name__)
 
 #: What the gallery accepts in one piece. Above this /getuploadurl answers
@@ -58,7 +60,14 @@ AGENT = "EventPics-Photobooth/0.7.0"
 
 
 class EventPicsError(RuntimeError):
-    pass
+    """Something in the way. The pictures wait and are tried again."""
+
+    #: What the server answered, 0 if it did not.
+    status = 0
+
+
+class PictureRefused(EventPicsError, Refused):
+    """This one picture will not be taken. The others may go past it."""
 
 
 def maskieren(schluessel: str, sichtbar: int = 4) -> str:
@@ -168,6 +177,10 @@ class EventPicsTarget:
     def link_id(self) -> str:
         return str(self.cfg.get("link_id", "")).strip()
 
+    def destination(self) -> str:
+        """The gallery of this evening, to be kept with every picture."""
+        return f"{self.link_id}/{str(self.cfg.get('album_id', '')).strip()}"
+
     def enabled(self) -> bool:
         return bool(self.cfg.get("enabled", False)) and bool(self.api_key) and bool(self.link_id)
 
@@ -263,8 +276,10 @@ class EventPicsTarget:
                 körper = exc.read()[:500]
             except Exception:  # noqa: BLE001
                 pass
-            raise EventPicsError(
-                f"HTTP {exc.code} {körper.decode('utf-8', 'replace').strip()}".strip()) from exc
+            fehler = EventPicsError(
+                f"HTTP {exc.code} {körper.decode('utf-8', 'replace').strip()}".strip())
+            fehler.status = exc.code
+            raise fehler from exc
         except urllib.error.URLError as exc:
             raise EventPicsError(f"Keine Verbindung: {exc.reason}") from exc
         except TimeoutError as exc:
@@ -325,27 +340,37 @@ class EventPicsTarget:
         eintrag = self.links_lesen().get(name)
         return eintrag.get("url") if eintrag else None
 
-    def _upload_url(self, pfad: Path, groesse: int) -> tuple[str, dict[str, Any]]:
+    def _upload_url(self, pfad: Path, groesse: int,
+                    ziel: str) -> tuple[str, dict[str, Any]]:
         """Ask for a URL to upload to. `groesse` is the length of the bytes
         that will actually be sent, not what the file measures right now:
         between a stat and the PUT a file can still change, and the gallery
         would then believe a number nothing ever matched."""
+        event, _, album = ziel.partition("/")
         rumpf = {
             "apiKey": self.api_key,
-            "linkId": self.link_id,
+            "linkId": event,
             "fileName": pfad.name,
             # In milliseconds, as in the demo. The capture time decides where
             # the picture is sorted into the gallery.
             "takenAt": int(pfad.stat().st_mtime * 1000),
             "fileSize": int(groesse),
         }
-        album = str(self.cfg.get("album_id", "")).strip()
         if album:
             rumpf["albumId"] = album
-        status, körper = self._anfrage(
-            f"{self.basis}/getuploadurl", method="POST",
-            daten=json.dumps(rumpf).encode("utf-8"),
-            kopf={"Content-Type": "application/json"})
+        try:
+            status, körper = self._anfrage(
+                f"{self.basis}/getuploadurl", method="POST",
+                daten=json.dumps(rumpf).encode("utf-8"),
+                kopf={"Content-Type": "application/json"})
+        except EventPicsError as exc:
+            # About this file, or about an event of the past that is gone or
+            # belongs to another account. Neither is a reason to hold up the
+            # pictures of tonight.
+            if (exc.status in (400, 413, 415, 422)
+                    or (exc.status in (403, 404) and event != self.link_id)):
+                raise PictureRefused(str(exc)) from exc
+            raise
         try:
             antwort = json.loads(körper.decode("utf-8"))
         except ValueError as exc:
@@ -371,9 +396,12 @@ class EventPicsTarget:
         geraten, _ = mimetypes.guess_type(pfad.name)
         return geraten or "application/octet-stream"
 
-    def upload(self, pfad: Path, kind: str = "result", session: str = "") -> None:
-        """Upload one file. Raises on any failure - the queue retries later and
-        lets nothing past until then."""
+    def upload(self, pfad: Path, ziel: str = "") -> None:
+        """Upload one file to the gallery it was taken for, or to the current one.
+
+        Raises on any failure - the queue retries later and lets nothing past
+        until then, unless it is this one picture that is not taken.
+        """
         if not self.enabled():
             raise EventPicsError("EventPics ist nicht eingerichtet")
         pfad = Path(pfad)
@@ -384,17 +412,19 @@ class EventPicsTarget:
         # Read before asking for the URL, so the size announced is the size
         # sent. Both checks below are about the file, not about the network,
         # so they happen before anything leaves the box.
-        inhalt = pfad.read_bytes()
+        try:
+            inhalt = pfad.read_bytes()
+        except OSError as exc:
+            raise PictureRefused(f"{pfad.name} lässt sich nicht lesen") from exc
         if not inhalt:
-            log.error("EventPics: %s ist leer (0 Bytes), wird nicht hochgeladen", pfad.name)
-            raise EventPicsError(f"{pfad.name} ist leer (0 Bytes)")
+            # The box is unplugged at the end of the night, sometimes halfway
+            # through writing.
+            raise PictureRefused(f"{pfad.name} ist leer (0 Bytes)")
         if len(inhalt) > MAX_UPLOAD:
-            # The server answers 400 to this, and a 400 would be retried
-            # eleven more times for nothing. Better to say it here.
-            raise EventPicsError(
-                f"{pfad.name} ist {len(inhalt) / 1048576:.1f} MB gross, "
+            raise PictureRefused(
+                f"{pfad.name} ist {len(inhalt) / 1048576:.1f} MB groß, "
                 f"erlaubt sind {MAX_UPLOAD // 1048576} MB")
-        url, antwort = self._upload_url(pfad, len(inhalt))
+        url, antwort = self._upload_url(pfad, len(inhalt), ziel or self.destination())
         typ = self._inhaltstyp(url, pfad)
         status, _ = self._anfrage(url, method="PUT", daten=inhalt,
                                   kopf={"Content-Type": typ,

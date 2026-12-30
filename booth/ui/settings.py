@@ -11,21 +11,22 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtCore import QLineF, QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from booth import palette
-from booth.admin import apply_settings, read_settings
+from booth import captions, palette
+from booth.admin import CAPTION_MM_MAX, CAPTION_MM_MIN, apply_settings, read_settings
+from booth.choices import Choice, from_config
 
 from . import theme
-from .controls import (Card, ChoiceControl, ChoiceTile, ChooserOverlay, ColourDot,
-                       ColourPickerOverlay, ConfirmOverlay, LevelControl,
-                       MenuRow, NumberControl, SchemeTile, Segments, SliderControl,
+from .controls import (AlignControl, Card, ChoiceControl, ChoiceTile, ChooserOverlay,
+                       ColourDot, ColourPickerOverlay, ConfirmOverlay, FontChooser,
+                       FontControl, LevelControl, MenuRow, MoreColoursDot,
+                       NumberControl, SchemeTile, Segments, SliderControl,
                        StateLine, TabStrip, TextControl, Toggle,
                        button, field, grid, hairline, label, set_on, setting_row, stacked,
                        step_head, style, tile_rows, touch_scrolling)
@@ -46,11 +47,11 @@ CONTENT_W = 1644          # 1700 wide with a 28 inset - as on the web page
 #: the title at one end and the chevron at the other, with nothing between
 #: them. Eight entries read better in a column you can take in at once.
 MENU_W = 920
-#: A fixed set of caption colours. A gradient picker is near impossible to hit
-#: with a finger; these go with the sheet backgrounds the box offers.
+#: The usual caption colours, one tap away. They go with the sheet backgrounds
+#: the box offers, everything else is in the picker behind the last dot.
 CAPTION_COLOURS = [("#1E1B18", "Schwarz"), ("#3C3129", "Dunkelbraun"), ("#4A5568", "Schiefer"),
                    ("#8A6A2F", "Gold"), ("#5E7A5A", "Salbei"), ("#9C5B63", "Altrosa"),
-                   ("#2F4A6B", "Nachtblau"), ("#FFFFFF", "Weiß")]
+                   ("#2F4A6B", "Nachtblau"), ("#EBCB86", "Hellgold"), ("#FFFFFF", "Weiß")]
 
 
 #: The sub-pages, in the order they are listed on the start page. Key, title,
@@ -77,6 +78,10 @@ PAGES: list[tuple[str, str, str]] = [
     ("advanced", "Erweitert",
      "Anschlüsse, DMX, Bluetooth und USB-Stick"),
 ]
+
+#: Letters on a scene may be smaller than on the plain sheets: some of them
+#: have no more room than a brass plate under a painting.
+SCENE_MM_MIN = 1.0
 
 PAGE_TITLES = {key: title for key, title, _ in PAGES}
 
@@ -148,42 +153,205 @@ class Header(QFrame):
 
 
 class PreviewImage(QWidget):
-    """The sheet, exactly as it would print."""
+    """The sheet, exactly as it would print, and the text on it to be moved.
+
+    While the finger pushes the text, this lays the finished letters over the
+    sheet without them. Both come from the code that prints, so what is let
+    go here is what the sheet looks like when it has been drawn again.
+    """
+
+    #: How far the text was moved, in fractions of the sheet.
+    moved = Signal(float, float)
+    #: The text was tapped and not moved: "title" or "subtitle".
+    tapped = Signal(str)
+
+    #: From here on a tap is a push, and this close to a middle it snaps.
+    PUSH_PX, SNAP_PX = 8, 12
+    #: No letter comes closer to the edge of the paper, see captions.EDGE_MM.
+    EDGE = 5.0 / 152.4
 
     def __init__(self) -> None:
         super().__init__()
-        self.pixmap: QPixmap | None = None
         self.message = "Vorschau wird erzeugt …"
+        self.sheet: QPixmap | None = None
+        self.bare: QPixmap | None = None
+        self.letters: QPixmap | None = None
+        #: Where the picture of the letters goes, and the letters in it.
+        self.spot = QRectF()
+        self.box = QRectF()
+        #: Where the small text begins, in fractions of the sheet, if there is one.
+        self.split: float | None = None
+        #: Whether the text may be moved at all: on the text tab, and only on
+        #: a template that has been released.
+        self.movable = False
+        #: What can be done with it, written under the sheet.
+        self.tip = ""
+        #: How far it has been pushed, and whether that is still under way or
+        #: waits for the sheet to be drawn again.
+        self.way = QPointF()
+        self.pressed_at: QPointF | None = None
+        self.pushing = False
+        self.waiting = False
+        #: The middles it is snapped to right now.
+        self.lines: tuple[bool, bool] = (False, False)
         self.setMinimumHeight(380)
 
-    def set_path(self, path: Path | None) -> None:
-        if path is None:
-            self.pixmap = None
-            self.message = "Für diese Aufteilung gibt es keine Vorschau."
+    def set_preview(self, preview) -> None:
+        """Take over a freshly drawn sheet, a backend.SheetPreview or nothing."""
+        if self.pushing:
+            return                  # the text hangs on the finger, that one wins
+        self.waiting = False
+        self.way = QPointF()
+        self.lines = (False, False)
+        self.bare = self.letters = None
+        self.box = QRectF()
+        if preview is None:
+            self.sheet = None
+            self.message = "Für diese Vorlage gibt es keine Vorschau."
         else:
-            self.pixmap = QPixmap(str(path))
+            self.sheet = QPixmap(str(preview.sheet))
+            if preview.letters is not None:
+                self.bare = QPixmap(str(preview.bare))
+                self.letters = QPixmap(str(preview.letters))
+                self.spot = QRectF(*preview.spot)
+                self.box = QRectF(*preview.box)
+                self.split = preview.split
         self.update()
 
+    def set_movable(self, on: bool, tip: str = "") -> None:
+        if (on, tip) != (self.movable, self.tip):
+            self.movable, self.tip = on, tip
+            self.update()
+
+    # -- geometry --------------------------------------------------------------------
+    def _paper(self) -> QRectF:
+        """Where the sheet lies in this widget."""
+        inner = QRectF(self.rect()).adjusted(18, 18, -18, -18)
+        if self.sheet is None or self.sheet.isNull():
+            return inner
+        size = self.sheet.size().scaled(round(inner.width()), round(inner.height()),
+                                        Qt.AspectRatioMode.KeepAspectRatio)
+        return QRectF(inner.center().x() - size.width() / 2,
+                      inner.center().y() - size.height() / 2, size.width(), size.height())
+
+    @staticmethod
+    def _on(paper: QRectF, part: QRectF) -> QRectF:
+        return QRectF(paper.left() + part.left() * paper.width(),
+                      paper.top() + part.top() * paper.height(),
+                      part.width() * paper.width(), part.height() * paper.height())
+
+    def _frame(self) -> QRectF:
+        """The dashed frame around the text, a little larger than the letters."""
+        return self._on(self._paper(), self.box.translated(self.way)).adjusted(-12, -10, 12, 10)
+
+    def _can_move(self) -> bool:
+        return self.movable and self.letters is not None and not self.box.isEmpty()
+
+    # -- the finger ------------------------------------------------------------------
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        event.accept()
+        # Generous: a date in small letters is a poor target for a finger.
+        if self._can_move() and self._frame().adjusted(-24, -24, 24, 24).contains(
+                event.position()):
+            self.pressed_at = event.position()
+            self.start = QPointF(self.way)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        event.accept()
+        if self.pressed_at is None:
+            return
+        way = event.position() - self.pressed_at
+        if not self.pushing and way.manhattanLength() < self.PUSH_PX:
+            return
+        self.pushing = True
+        self.way, self.lines = self._snapped(way)
+        self.update()
+
+    def _snapped(self, way: QPointF) -> tuple[QPointF, tuple[bool, bool]]:
+        """The push in fractions of the sheet, on the paper and onto a middle."""
+        paper, box = self._paper(), self.box
+        x = self.start.x() + way.x() / paper.width()
+        y = self.start.y() + way.y() / paper.height()
+        middle = 0.5 - box.center().x(), 0.5 - box.center().y()
+        hit = (abs(x - middle[0]) * paper.width() < self.SNAP_PX,
+               abs(y - middle[1]) * paper.height() < self.SNAP_PX)
+        x, y = middle[0] if hit[0] else x, middle[1] if hit[1] else y
+        edge_x, edge_y = self.EDGE, self.EDGE * 1.5
+
+        def kept(value: float, low: float, high: float, edge: float) -> float:
+            # Text wider than the sheet inside its edges stays where it is.
+            least, most = min(0.0, edge - low), max(0.0, 1 - edge - high)
+            return max(least, min(most, value))
+
+        return QPointF(kept(x, box.left(), box.right(), edge_x),
+                       kept(y, box.top(), box.bottom(), edge_y)), hit
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        event.accept()
+        pressed, self.pressed_at = self.pressed_at, None
+        if pressed is None:
+            return
+        if self.pushing:
+            self.pushing = False
+            self.waiting = True
+            self.lines = (False, False)
+            self.moved.emit(self.way.x(), self.way.y())
+        else:
+            paper = self._paper()
+            down = (pressed.y() - paper.top()) / paper.height()
+            self.tapped.emit("subtitle" if self.split is not None and down > self.split
+                             else "title")
+        self.update()
+
+    # -- painting --------------------------------------------------------------------
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        area = QRectF(self.rect())
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(theme.INK_3)
-        p.drawRoundedRect(area, 10, 10)
-        inner = area.adjusted(18, 18, -18, -18)
-        if self.pixmap is None or self.pixmap.isNull():
+        p.drawRoundedRect(QRectF(self.rect()), 10, 10)
+        paper = self._paper()
+        if self.sheet is None or self.sheet.isNull():
             p.setPen(theme.FAINT)
             p.setFont(theme.font(14))
-            p.drawText(inner, Qt.AlignmentFlag.AlignCenter, self.message)
-        else:
-            size = self.pixmap.size().scaled(round(inner.width()), round(inner.height()),
-                                             Qt.AspectRatioMode.KeepAspectRatio)
-            target = QRectF(inner.center().x() - size.width() / 2,
-                            inner.center().y() - size.height() / 2, size.width(), size.height())
-            p.drawPixmap(target, self.pixmap, QRectF(self.pixmap.rect()))
+            p.drawText(paper, Qt.AlignmentFlag.AlignCenter, self.message)
+            p.end()
+            return
+        in_parts = (self.pushing or self.waiting) and self.letters is not None
+        sheet = self.bare if in_parts else self.sheet
+        p.drawPixmap(paper, sheet, QRectF(sheet.rect()))
+        if in_parts:
+            p.save()
+            p.setClipRect(paper)
+            p.drawPixmap(self._on(paper, self.spot.translated(self.way)), self.letters,
+                         QRectF(self.letters.rect()))
+            p.restore()
+        if self._can_move():
+            self._paint_frame(p, paper)
+        if self.tip:
+            p.setPen(theme.DIM)
+            p.setFont(theme.font(17))
+            p.drawText(QRectF(0, paper.bottom() + 16, self.width(), 34),
+                       Qt.AlignmentFlag.AlignCenter, self.tip)
         p.end()
+
+    def _paint_frame(self, p: QPainter, paper: QRectF) -> None:
+        """What says that the text can be moved: a frame, and the middles it met."""
+        for there, line in zip(self.lines, (
+                QLineF(paper.center().x(), paper.top(), paper.center().x(), paper.bottom()),
+                QLineF(paper.left(), paper.center().y(), paper.right(), paper.center().y()))):
+            if there:
+                p.setPen(QPen(theme.AMBER, 2))
+                p.drawLine(line)
+        frame = self._frame()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        # Twice, light under dark: the sheet below may be of any colour.
+        p.setPen(QPen(theme.with_alpha(QColor("#FFFFFF"), 0.75), 4))
+        p.drawRoundedRect(frame, 8, 8)
+        pen = QPen(theme.AMBER, 2.4, Qt.PenStyle.DashLine)
+        p.setPen(pen)
+        p.drawRoundedRect(frame, 8, 8)
 
 
 class SettingsScreen(QWidget):
@@ -212,6 +380,8 @@ class SettingsScreen(QWidget):
         self.preview_timer.timeout.connect(self._compose_preview)
         self.preview_busy = False
         self.preview_again = False
+        #: The template the last sheet was drawn for.
+        self.preview_key: Any = None
         #: Counts the uploads again while their page is open.
         self.upload_timer = QTimer(self)
         self.upload_timer.setSingleShot(True)
@@ -241,6 +411,7 @@ class SettingsScreen(QWidget):
 
         self.keyboard = KeyboardOverlay(self)
         self.chooser = ChooserOverlay(self)
+        self.font_chooser = FontChooser(self)
         self.colour_picker = ColourPickerOverlay(self)
         self.confirm = ConfirmOverlay(self)
         self.shot = ShotScreen(self, backend, on_close=self._shot_closed,
@@ -251,8 +422,12 @@ class SettingsScreen(QWidget):
         #: so the masked key and the connection notice are the new ones.
         self._scan_hit = False
         self.camera_slot: QWidget | None = None
-        #: Sheet thumbnails by design, drawn once and kept.
+        #: The light of the photographs was changed since the page was opened.
+        self.light_moved = False
+        #: The small pictures of the catalogue, read once and kept, and those
+        #: that are on their way.
         self.swatch_cache: dict[str, QPixmap] = {}
+        self.swatches_asked: set[str] = set()
         self.hide()
 
     def _touch_scrolling(self) -> None:
@@ -272,6 +447,7 @@ class SettingsScreen(QWidget):
             self._use_light("idle")
         self._stop_log()
         self.page = page
+        self.light_moved = False
         # Fresh values on every switch: a sub-page may have changed something
         # another one shows, and there is no cheap way to know which.
         self.data = read_settings(self.backend.config)
@@ -281,7 +457,18 @@ class SettingsScreen(QWidget):
             self._load_swatches()
 
     def _back(self) -> None:
-        if self.page:
+        if self.page == "capture" and self.light_moved \
+                and (self.backend.measured() or {}).get("changed", True):
+            # An exposure fits only the light it was measured in. Asked once
+            # and not again until the light is moved the next time.
+            self.light_moved = False
+            self.confirm.ask(
+                "Das Licht ist verstellt",
+                "Du hast das Licht beim Foto geändert. Damit die Fotos wieder die richtige "
+                "Helligkeit haben, sollte die Box neu einmessen.",
+                "Jetzt einmessen", lambda: self._open_shot("calibrate"),
+                cancel="Später", on_cancel=lambda: self.go(""), danger=False)
+        elif self.page:
             self.go("")
         else:
             self.close_screen()
@@ -292,6 +479,8 @@ class SettingsScreen(QWidget):
         self._stop_log()
         self.keyboard.hide()
         self.chooser.hide()
+        self.font_chooser.hide()
+        self.colour_picker.hide()
         self.confirm.hide()
         self.hide()
         self.on_close()
@@ -428,6 +617,9 @@ class SettingsScreen(QWidget):
         self.last_tile: tuple[Any, float] = (None, 0.0)
         #: Whom the next change on the text tab is for: "all" or "one".
         self.text_scope = "all"
+        #: How large the letters in the preview came out, in millimetres, and
+        #: on which template. Nothing while a changed sheet is being drawn.
+        self.text_mm: tuple[Any, float] = (None, 0.0)
         #: Only once all four tabs stand may anything write into them. Until
         #: then the names still point at the widgets of the page before.
         self.picture_built = False
@@ -442,6 +634,8 @@ class SettingsScreen(QWidget):
         left.box.addWidget(self._sheet_head())
         left.box.addSpacing(10)
         self.preview_image = PreviewImage()
+        self.preview_image.moved.connect(self._text_moved)
+        self.preview_image.tapped.connect(self._text_tapped)
         self.preview_image.setMinimumHeight(560)
         left.box.addWidget(self.preview_image, 1)
         links = QWidget()
@@ -483,11 +677,14 @@ class SettingsScreen(QWidget):
             self._fill_catalogue()
         self.tab_stack.setCurrentIndex(index)
         self.tabs.set_index(index)
+        self._show_movable()
         self._fill_grids()
 
     # -- the catalogue ---------------------------------------------------------------
+    ALL = "Alle"
+
     def _template_tab(self) -> QWidget:
-        """Templates sorted by how many pictures they take, then by occasion.
+        """Templates by how many pictures they take, then by occasion.
 
         How many pictures comes first because it is the one question a host
         can always answer, and because it quietly settles what can be
@@ -498,7 +695,7 @@ class SettingsScreen(QWidget):
         wrap = QWidget()
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(12)
+        box.setSpacing(10)
         box.addWidget(label("Antippen zeigt eine Vorlage links und gibt sie frei, noch "
                             "einmal antippen nimmt sie wieder weg. Die Gäste sehen alle, "
                             "die einen Haken haben.", "help", wrap=True))
@@ -516,9 +713,22 @@ class SettingsScreen(QWidget):
             reihe.addWidget(b, 1)
         box.addLayout(reihe)
 
-        # A picture count with more than one arrangement needs a second row:
-        # a single picture is either borderless or has a caption under it,
-        # and that is a different sheet, not a different design.
+        # What the party is about. With eighty templates a list to scroll
+        # through is no choice any more.
+        self.group_buttons = {}
+        anlass = QHBoxLayout()
+        anlass.setSpacing(7)
+        for name in (self.ALL, *self.data["groups"]):
+            b = button(name, "chip")
+            b.setFixedHeight(48)
+            b.clicked.connect(lambda _=False, g=name: self._pick_group(g))
+            self.group_buttons[name] = b
+            anlass.addWidget(b, b.sizeHint().width())
+        box.addLayout(anlass)
+
+        # A picture count with more than one arrangement needs a third row:
+        # two pictures stand side by side or one above the other, and that is
+        # a different sheet, not a different design.
         self.arr_row = QHBoxLayout()
         self.arr_row.setSpacing(10)
         box.addLayout(self.arr_row)
@@ -530,6 +740,7 @@ class SettingsScreen(QWidget):
         touch_scrolling(self.catalogue)
         box.addWidget(self.catalogue, 1)
 
+        self.shown_group = self.ALL
         self.shown_count = self._shots_of(self.shown_key)
         self.shown_layout = self._arrangement_for(self.shown_count)
         self._fill_catalogue()
@@ -546,15 +757,18 @@ class SettingsScreen(QWidget):
         """The arrangement to land on for this many pictures.
 
         The one in the preview, then one that has something released. Going to
-        "1 Bild" and seeing an empty grid, when the single picture with a
-        caption is released under the next button along, reads as if the
-        release had been lost.
+        "2 Bilder" and seeing no marked tile, when the released pair stands
+        under the next button along, reads as if the release had been lost.
         """
-        passend = [lay["id"] for lay in self._layouts_with(shots)]
+        passend = [lay["id"] for lay in self._arrangements(shots)]
         if self.shown_key[1] in passend:
             return self.shown_key[1]
         frei = {str(e.get("layout", "")) for e in self.entries}
         return ([lay for lay in passend if lay in frei] or passend or ["grid4"])[0]
+
+    def _arrangements(self, shots: int) -> list[dict[str, Any]]:
+        """What the designs of this picture count can be arranged as."""
+        return [lay for lay in self._layouts_with(shots) if not lay.get("full_bleed")]
 
     def _layout_of(self, layout_id: str) -> dict[str, Any]:
         for lay in self.data["layouts"]:
@@ -567,8 +781,13 @@ class SettingsScreen(QWidget):
 
     def _pick_count(self, shots: int) -> None:
         self.shown_count = shots
-        if self.shown_layout not in {lay["id"] for lay in self._layouts_with(shots)}:
+        if self.shown_layout not in {lay["id"] for lay in self._arrangements(shots)}:
             self.shown_layout = self._arrangement_for(shots)
+        self._fill_catalogue()
+        self._follow_catalogue()
+
+    def _pick_group(self, name: str) -> None:
+        self.shown_group = name
         self._fill_catalogue()
         self._follow_catalogue()
 
@@ -594,68 +813,98 @@ class SettingsScreen(QWidget):
         self._compose_soon(0)
 
     def _fill_catalogue(self) -> None:
-        """Rebuild the grid for the arrangement on show."""
+        """Rebuild the grid for the picture count, the occasion and the arrangement."""
         self.catalogue_stale = False
         for n, b in self.count_buttons.items():
             set_on(b, n == self.shown_count)
-        while self.arr_row.count():
-            alt = self.arr_row.takeAt(0).widget()
-            if alt is not None:
-                alt.deleteLater()
-        passend = self._layouts_with(self.shown_count)
-        if len(passend) > 1:
-            for lay in passend:
-                b = button(str(lay.get("name", "")), "quiet")
-                b.setFixedHeight(48)
-                set_on(b, lay["id"] == self.shown_layout)
-                b.clicked.connect(lambda _=False, lid=lay["id"]: self._pick_arrangement(lid))
-                self.arr_row.addWidget(b, 1)
+        self.choice_tiles, groups = self._catalogue_tiles()
+        self._show_groups({g for members in groups.values() for g in members})
+        self._fill_arrangements(any(tile.key[1] == self.shown_layout
+                                    for tile in self.choice_tiles))
 
-        lay = self._layout_of(self.shown_layout)
-        self.choice_tiles = []
-        self.scene_tiles = self._scene_tiles()
-        if lay.get("full_bleed"):
-            # The picture covers the whole sheet, so there is no sheet left
-            # to design. Offering two dozen backgrounds here was nonsense:
-            # every one of them would have come out looking the same.
-            self._fill_single()
-            return
-        gruppen: dict[str, list[ChoiceTile]] = {}
-        self.choice_tiles.extend(self.scene_tiles)
-        for bg in self.data["backgrounds"]:
-            tile = ChoiceTile(bg, lay)
-            fertig = self.swatch_cache.get(bg["id"])
-            if fertig is not None:
-                tile.set_pixmap(fertig)
-            tile.clicked.connect(lambda _=False, k=tile: self._tile_clicked(k))
-            self.choice_tiles.append(tile)
-            gruppen.setdefault(str(bg.get("group") or "Schlicht"), []).append(tile)
-        inhalt = QWidget()
-        spalte = QVBoxLayout(inhalt)
-        spalte.setContentsMargins(0, 0, 0, 0)
-        spalte.setSpacing(6)
-        # The scenes first. They are the ones where the picture sits inside
-        # the artwork instead of on top of it, and that is what somebody
-        # looking for something special is looking for.
-        if self.scene_tiles:
-            spalte.addSpacing(8)
-            spalte.addWidget(label("MOTIVE, DAS BILD LIEGT IM BILD", "h3"))
-            spalte.addWidget(tile_rows(self.scene_tiles))
-        for name in (self.data.get("background_groups") or list(gruppen)):
-            kacheln = gruppen.get(name)
-            if not kacheln:
-                continue
-            spalte.addSpacing(8)
-            spalte.addWidget(label(name.upper(), "h3"))
-            spalte.addWidget(tile_rows(kacheln))
-        spalte.addStretch(1)
-        inhalt.setObjectName("scrollContent")    # the page colour, not Qt's grey
-        self.catalogue.setWidget(inhalt)
+        content = QWidget()
+        column = QVBoxLayout(content)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        if self.shown_group == self.ALL:
+            # Every template once, at its home. The heading is the occasion.
+            for name in self.data["groups"]:
+                tiles = [t for t in self.choice_tiles if groups[t.key][0] == name]
+                if tiles:
+                    column.addSpacing(8)
+                    column.addWidget(label(name.upper(), "h3"))
+                    column.addWidget(tile_rows(tiles))
+        else:
+            column.addSpacing(8)
+            if self.choice_tiles:
+                column.addWidget(tile_rows(self.choice_tiles))
+            else:
+                column.addWidget(label("Dafür gibt es mit dieser Bilderzahl keine Vorlage.",
+                                       "help", wrap=True))
+        column.addStretch(1)
+        content.setObjectName("scrollContent")    # the page colour, not Qt's grey
+        self.catalogue.setWidget(content)
         self.catalogue.verticalScrollBar().setValue(0)
         self._load_swatches()
         self._sync_tiles()
         # Once the new grid has its size: bring the marked tile into view.
         QTimer.singleShot(0, self._reveal_shown)
+
+    def _catalogue_tiles(self) -> tuple[list[ChoiceTile], dict[tuple[str, str], list[str]]]:
+        """The tiles that pass the filter, and the occasions of all there are.
+
+        The scenes come first. They are the ones where the picture sits
+        inside the artwork instead of on top of it, and that is what somebody
+        looking for something special is looking for.
+        """
+        lay = self._layout_of(self.shown_layout)
+        found: list[tuple[ChoiceTile, list[str]]] = [
+            (self._scene_tile(scene), scene["groups"]) for scene in self.data["scenes"]
+            if int(scene["shots"]) == self.shown_count]
+        for bleed in self._layouts_with(self.shown_count):
+            if bleed.get("full_bleed"):
+                # The picture covers the whole sheet, so there is no sheet
+                # left to design. It is one template, and plain.
+                found.append((ChoiceTile({"id": "", "name": "Randlos", "base": "#E9E4DA"},
+                                         bleed), ["Schlicht"]))
+        for bg in self.data["backgrounds"]:
+            tile = ChoiceTile(bg, lay)
+            ready = self.swatch_cache.get(bg["id"])
+            if ready is not None:
+                tile.set_pixmap(ready)
+            found.append((tile, bg["groups"]))
+        groups = {tile.key: members for tile, members in found}
+        tiles = [tile for tile, members in found
+                 if self.shown_group in (self.ALL, *members)]
+        if self.shown_group != self.ALL:
+            # First what was made for this occasion, then what goes with it.
+            tiles.sort(key=lambda t: groups[t.key].index(self.shown_group))
+        for tile in tiles:
+            tile.clicked.connect(lambda _=False, t=tile: self._tile_clicked(t))
+        return tiles, groups
+
+    def _show_groups(self, there: set[str]) -> None:
+        """Mark the occasion, and grey out those without a template here."""
+        for name, b in self.group_buttons.items():
+            set_on(b, name == self.shown_group)
+            b.setEnabled(name in (self.ALL, self.shown_group) or name in there)
+
+    def _fill_arrangements(self, designs: bool) -> None:
+        """The third row. It is about the designs; a scene brings its own."""
+        while self.arr_row.count():
+            old = self.arr_row.takeAt(0).widget()
+            if old is not None:
+                old.hide()
+                old.deleteLater()
+        there = self._arrangements(self.shown_count)
+        if len(there) < 2 or not designs:
+            return
+        for lay in there:
+            b = button(str(lay.get("name", "")), "quiet")
+            b.setFixedHeight(48)
+            set_on(b, lay["id"] == self.shown_layout)
+            b.clicked.connect(lambda _=False, lid=lay["id"]: self._pick_arrangement(lid))
+            self.arr_row.addWidget(b, 1)
 
     def _reveal_shown(self) -> None:
         """Scroll the catalogue to the template in the preview."""
@@ -664,36 +913,17 @@ class SettingsScreen(QWidget):
                 self.catalogue.ensureWidgetVisible(tile, 0, 40)
                 return
 
-    def _fill_single(self) -> None:
-        """A borderless sheet is one template, not a catalogue of them."""
-        lay = self._layout_of(self.shown_layout)
-        kachel = ChoiceTile({"id": "", "name": "Randlos", "base": "#E9E4DA"}, lay)
-        kachel.clicked.connect(lambda _=False, k=kachel: self._tile_clicked(k))
-        self.choice_tiles = [kachel] + self.scene_tiles
-        inhalt = QWidget()
-        spalte = QVBoxLayout(inhalt)
-        spalte.setContentsMargins(0, 0, 0, 0)
-        spalte.setSpacing(10)
-        spalte.addSpacing(8)
-        spalte.addWidget(label("Das Bild deckt das ganze Blatt. Es gibt hier keinen "
-                               "Hintergrund zu wählen, weil keiner zu sehen wäre, und "
-                               "auch keinen Text.", "help", wrap=True))
-        spalte.addWidget(tile_rows([kachel]))
-        if self.scene_tiles:
-            spalte.addSpacing(10)
-            spalte.addWidget(label("MOTIVE, DAS BILD LIEGT IM BILD", "h3"))
-            spalte.addWidget(tile_rows(self.scene_tiles))
-        spalte.addStretch(1)
-        inhalt.setObjectName("scrollContent")    # the page colour, not Qt's grey
-        self.catalogue.setWidget(inhalt)
-        self.catalogue.verticalScrollBar().setValue(0)
-        self._sync_tiles()
-
     @staticmethod
     def _entry_key(entry: dict) -> tuple[str, str]:
         if entry.get("scene"):
             return "scene", str(entry["scene"])
         return str(entry.get("design", "")), str(entry.get("layout", ""))
+
+    @staticmethod
+    def _new_entry(key: tuple[str, str]) -> dict[str, Any]:
+        """What releasing a template adds to the guests' list."""
+        return ({"scene": key[1]} if key[0] == "scene"
+                else {"design": key[0], "layout": key[1]})
 
     def _sync_tiles(self) -> None:
         frei = {self._entry_key(e) for e in self.entries}
@@ -703,37 +933,22 @@ class SettingsScreen(QWidget):
         if self.picture_built:
             self._show_choice()
 
-    def _scene_tiles(self) -> list[ChoiceTile]:
-        """The scenes that take as many pictures as the chosen count.
+    def _scene_tile(self, scene: dict[str, Any]) -> ChoiceTile:
+        """A scene is a whole template: artwork, arrangement and lettering in one.
 
-        A scene is a whole template: artwork, arrangement and the tilt of
-        every opening in one. There is no design to pair it with, so it
-        appears as one tile and not as a row of variants.
+        There is no design to pair it with, so it is one tile and not a row
+        of variants.
         """
-        from booth.scenes import thumbnail  # noqa: PLC0415
-
-        raus = []
-        for szene in self.data.get("scenes") or []:
-            if int(szene.get("shots", 0)) != self.shown_count:
-                continue
-            kachel = ChoiceTile({"id": "", "name": szene["name"],
-                                 "base": szene.get("colour", "#FFFFFF")},
-                                szene, scene=szene["id"])
-            # Kept, like the design sheets. The catalogue is rebuilt on
-            # every tap of a picture count, and reading three 900x600 files
-            # off the card each time is slow enough to feel: the card
-            # manages about 245 small reads a second.
-            bild = self.swatch_cache.get(f"scene:{szene['id']}")
-            if bild is None:
-                pfad = thumbnail(szene["id"])
-                if pfad is not None and Path(pfad).exists():
-                    bild = QPixmap(str(pfad))
-                    self.swatch_cache[f"scene:{szene['id']}"] = bild
-            if bild is not None:
-                kachel.set_pixmap(bild)
-            kachel.clicked.connect(lambda _=False, k=kachel: self._tile_clicked(k))
-            raus.append(kachel)
-        return raus
+        tile = ChoiceTile({"id": "", "name": scene["name"], "base": scene["colour"]},
+                          scene, scene=scene["id"])
+        # Kept, like the design sheets. The catalogue is rebuilt on every tap
+        # of a picture count, and reading two dozen files off the card each
+        # time is slow enough to feel: it manages about 245 small reads a
+        # second.
+        kept = self.swatch_cache.get(f"scene:{scene['id']}")
+        if kept is not None:
+            tile.set_pixmap(kept)
+        return tile
 
     def _tile_clicked(self, tile: ChoiceTile) -> None:
         """A tap by a finger. The second half of a double tap does nothing.
@@ -755,8 +970,7 @@ class SettingsScreen(QWidget):
         gezeigt, self.shown_key = self.shown_key == tile.key, tile.key
         drin = [e for e in self.entries if self._entry_key(e) == tile.key]
         if not drin:
-            self.entries.append({"scene": tile.scene} if tile.scene
-                                else {"design": tile.key[0], "layout": tile.key[1]})
+            self.entries.append(self._new_entry(tile.key))
             self._save_entries()
         elif gezeigt:
             if len(self.entries) == 1:
@@ -812,7 +1026,7 @@ class SettingsScreen(QWidget):
             fertig = gast.finished_sheet(lay) if gast is not None else None
             fehlt = fehlt or fertig is None
             bild, platz, darueber = fertig or (None, BARE_PLACE, False)
-            eigen = tab == self.TAB_TEXT and (eintraege.get(key) or {}).get("caption")
+            eigen = tab == self.TAB_TEXT and self._is_own(eintraege.get(key) or {})
             items.append(Item(key, self._describe(key)[0], lay, bild, platz, darueber,
                               "eigen" if eigen else ""))
         kacheln.set_items(items)
@@ -907,15 +1121,19 @@ class SettingsScreen(QWidget):
             szene = next((s for s in (self.data.get("scenes") or [])
                           if s["id"] == key[1]), {})
             return str(szene.get("name") or key[1]), zahl
+        if self._layout_of(key[1]).get("full_bleed"):
+            return "Randlos", zahl
         # The arrangement is only worth naming where there is more than one
         # for this count: "4 Bilder, Vier Bilder" says the same thing twice.
-        if len(self._layouts_with(shots)) > 1:
+        if len(self._arrangements(shots)) > 1:
             zahl = f"{zahl}, {self._layout_of(key[1]).get('name', '')}"
         return self._design_name(key[0]), zahl
 
     def _has_text(self, key: tuple[str, str]) -> bool:
-        """The scenes and the borderless picture carry no text at all."""
-        return key[0] != "scene" and bool(self._layout_of(key[1]).get("has_text"))
+        """Whether this sheet has a place for names and a date."""
+        if key[0] == "scene":
+            return any(s["id"] == key[1] and s.get("has_text") for s in self.data["scenes"])
+        return bool(self._layout_of(key[1]).get("has_text"))
 
     def _entry_of(self, key: tuple[str, str]) -> dict[str, Any] | None:
         """The guests' entry for a template, or None while it is not released."""
@@ -932,6 +1150,10 @@ class SettingsScreen(QWidget):
         self.sheet_release.setVisible(not offen)
         self._show_caption()
         self._fill_grids()
+
+    def _can_have_text(self, key: tuple[str, str]) -> bool:
+        """Every scene can, if need be on top of the picture. "Randlos" cannot."""
+        return key[0] == "scene" or self._has_text(key)
 
     def _caption_card(self) -> Card:
         card = Card()
@@ -954,27 +1176,38 @@ class SettingsScreen(QWidget):
         card.box.addWidget(self.caption_note)
         card.box.addSpacing(14)
 
-        self.title_ctl = TextControl(self.keyboard, "Titel", "", "Anna & Michael")
+        # Both may have several lines. The first is set large, the second small.
+        hint = "Mit „Neue Zeile“ beginnt eine weitere Zeile"
+        self.title_ctl = TextControl(self.keyboard, "Titel", "", "Anna & Michael",
+                                     hint=hint, lines=captions.MOST_LINES)
         self.title_ctl.changed.connect(lambda v: self._caption_changed("title", v))
-        self.subtitle_ctl = TextControl(self.keyboard, "Untertitel", "", "12.07.2026")
+        self.subtitle_ctl = TextControl(self.keyboard, "Untertitel", "", "12.07.2026",
+                                        hint=hint, lines=captions.MOST_LINES)
         self.subtitle_ctl.changed.connect(lambda v: self._caption_changed("subtitle", v))
-        fonts = [(f["id"], f["name"]) for f in self.data["fonts"]]
-        self.font_ctl = ChoiceControl(self.chooser, "Schrift", fonts, "serif")
+        card.box.addWidget(grid([field("Titel", "", self.title_ctl),
+                                 field("Untertitel", "", self.subtitle_ctl)], 2))
+        card.box.addSpacing(12)
+
+        self.font_ctl = FontControl(self.font_chooser,
+                                    [(f["id"], f["name"]) for f in self.data["fonts"]],
+                                    self._sample_words)
         self.font_ctl.changed.connect(lambda v: self._caption_changed("font", v))
-        self.size_ctl = NumberControl(self.keyboard, "Größe", 4.5, 2, 16, step=0.5,
-                                      unit="mm", decimals=1)
+        self.size_ctl = NumberControl(self.keyboard, "Größe", 4.5, CAPTION_MM_MIN,
+                                      CAPTION_MM_MAX, step=0.5, unit="mm", decimals=1)
         self.size_ctl.changed.connect(lambda v: self._caption_changed("size_mm", v))
-        card.box.addWidget(grid([
-            field("Titel", "", self.title_ctl),
-            field("Untertitel", "", self.subtitle_ctl),
-            field("Schrift", "", self.font_ctl),
-            field("Größe", "", self.size_ctl),
-        ], 2, v_gap=12))
+        self.align_ctl = AlignControl()
+        self.align_ctl.changed.connect(lambda v: self._caption_changed("align", v))
+        look = QHBoxLayout()
+        look.setSpacing(24)
+        for name, ctl in (("Schrift", self.font_ctl), ("Größe", self.size_ctl),
+                          ("Ausrichtung", self.align_ctl)):
+            look.addWidget(field(name, "", ctl))
+        look.addStretch(1)
+        card.box.addLayout(look)
         card.box.addSpacing(4)
-        card.box.addWidget(label("Die Größe ist die Höhe der Großbuchstaben auf dem Abzug. "
-                                 "Größerer Text macht die Bilder etwas kleiner.", "help",
-                                 wrap=True))
-        card.box.addSpacing(14)
+        self.size_note = label("", "help", wrap=True)
+        card.box.addWidget(self.size_note)
+        card.box.addSpacing(12)
 
         self.colour_hint = label("")
         card.box.addWidget(self.colour_hint)
@@ -990,9 +1223,40 @@ class SettingsScreen(QWidget):
             dot.clicked.connect(lambda _=False, c=code: self._caption_changed("colour", c))
             self.colour_dots.append(dot)
             colour_row.addWidget(dot)
+        self.more_colours = MoreColoursDot()
+        self.more_colours.clicked.connect(self._pick_colour)
+        colour_row.addWidget(self.more_colours)
         colour_row.addStretch(1)
         card.box.addLayout(colour_row)
+        card.box.addSpacing(10)
+
+        # Two things that are always about the one template in the preview.
+        here = QHBoxLayout()
+        here.setSpacing(28)
+        self.text_on = Toggle("Text auf dieser Vorlage", "", True)
+        self.text_on.clicked.connect(self._switch_text)
+        here.addWidget(self.text_on, 1)
+        self.place_back = button("Zurück an seinen Platz", "quiet", lambda: self._place_back())
+        self.place_back.setFixedHeight(50)
+        keeps = self.place_back.sizePolicy()
+        keeps.setRetainSizeWhenHidden(True)
+        self.place_back.setSizePolicy(keeps)
+        here.addWidget(self.place_back, 1)
+        card.box.addLayout(here)
         return card
+
+    def _sample_words(self) -> str:
+        """The host's own words, to choose a face by."""
+        return next((row.strip() for text in (self.title_ctl.value, self.subtitle_ctl.value)
+                     for row in text.split("\n") if row.strip()), "Anna & Michael")
+
+    def _pick_colour(self) -> None:
+        self.colour_picker.ask("Farbe der Schrift", self._shown_words().style.colour,
+                               lambda c: self._caption_changed("colour", c or ""),
+                               none="Automatisch")
+
+    # What a scene brings along itself. The rest it takes from the event.
+    OWN_LOOK = ("font", "colour", "size_mm", "align")
 
     def _shared_caption(self) -> dict[str, Any]:
         """The caption of the event, for every template without one of its own."""
@@ -1001,21 +1265,53 @@ class SettingsScreen(QWidget):
                 "subtitle": str(booth.get("event_subtitle", "")),
                 "font": str(booth.get("caption_font", "serif")),
                 "colour": str(booth.get("caption_colour", "")),
-                "size_mm": float(booth.get("caption_size_mm", 4.5))}
+                "size_mm": float(booth.get("caption_size_mm", 4.5)),
+                "align": str(booth.get("caption_align", "center"))}
 
-    def _shown_caption(self) -> dict[str, Any]:
-        """What stands on the sheet in the preview."""
-        return {**self._shared_caption(),
-                **((self._entry_of(self.shown_key) or {}).get("caption") or {})}
+    def _shown_words(self) -> captions.Words:
+        """The text on the sheet in the preview, with its look and its place."""
+        choice = self._shown_choice()
+        return (choice.words(self.backend.session.settings) if choice is not None
+                else captions.Words())
+
+    def _given(self, entry: dict[str, Any], name: str) -> Any:
+        """What a template says in this field if nobody has said otherwise."""
+        if entry.get("scene") and name in self.OWN_LOOK:
+            plain = next(iter(from_config([{"scene": entry["scene"]}])), None)
+            style = plain.style(self.backend.session.settings) if plain else captions.Style()
+            return getattr(style, name)
+        return self._shared_caption()[name]
+
+    def _is_own(self, entry: dict[str, Any]) -> bool:
+        """Whether a template differs from the others in its text."""
+        own = dict(entry.get("caption") or {})
+        if entry.get("scene"):
+            # What was set for all templates stands here too, because a scene
+            # has a look of its own that would otherwise win.
+            shared = self._shared_caption()
+            own = {k: v for k, v in own.items()
+                   if k not in ("font", "colour", "align") or v != shared[k]}
+        return bool(own)
 
     def _scope(self) -> str:
         """Whom a change is for. A template that cannot differ: always all."""
-        kann = self._has_text(self.shown_key) and self._entry_of(self.shown_key) is not None
+        kann = self._can_have_text(self.shown_key) and self._entry_of(self.shown_key) is not None
         return self.text_scope if kann else "all"
 
     def _pick_scope(self, scope: str) -> None:
         self.text_scope = scope
         self._show_caption()
+
+    def _only_here(self, name: str) -> bool:
+        """Whether a change of this field stays on the template in the preview.
+
+        The size on a scene always does. Its place is made for letters of two
+        millimetres or of six, and one tap on plus over the television would
+        otherwise shrink the text on all the other sheets.
+        """
+        if self._entry_of(self.shown_key) is None:
+            return False
+        return self._scope() == "one" or (name == "size_mm" and self.shown_key[0] == "scene")
 
     def _caption_changed(self, name: str, value: Any) -> None:
         """One field of the caption, for the template in the preview or for all.
@@ -1023,27 +1319,46 @@ class SettingsScreen(QWidget):
         For all really means all: whatever a template had of its own in this
         field goes with it.
         """
-        eintrag = self._entry_of(self.shown_key)
-        gemeinsam: dict[str, Any] = {}
-        if self._scope() == "one" and eintrag is not None:
-            eigen = {**(eintrag.get("caption") or {}), name: value}
-            if value == self._shared_caption()[name]:
-                del eigen[name]
-            self._set_own(eintrag, eigen)
+        shared: dict[str, Any] = {}
+        self.text_mm = (None, 0.0)
+        if name == "align" and value == self._shown_words().style.align:
+            # The side it already has: the way back from a push sideways.
+            self._place_back(("dx",))
+            return
+        if self._only_here(name):
+            entry = self._entry_of(self.shown_key)
+            self._set_field(entry, name, value)
+            if name in ("title", "subtitle") and value and self._shown_words().area is None:
+                # Whoever writes something for this sheet wants to see it there.
+                self._set_shown(entry, True)
         else:
-            for e in self.entries:
-                self._set_own(e, {k: v for k, v in (e.get("caption") or {}).items()
-                                  if k != name})
-            gruppe = "event" if name in ("title", "subtitle") else "caption"
-            gemeinsam = {gruppe: {name: value}}
-        self._save_entries(gemeinsam)
-        if name == "size_mm":
-            # A taller caption band leaves less room for the pictures, and
-            # the tiles in the catalogue have to show that.
+            for entry in self.entries:
+                if entry.get("scene") and name == "size_mm":
+                    continue
+                self._set_field(entry, name, value if entry.get("scene")
+                                and name in self.OWN_LOOK else None)
+            group = "event" if name in ("title", "subtitle") else "caption"
+            shared = {group: {name: value}}
+        self._save_entries(shared)
+        if name in ("size_mm", "title", "subtitle"):
+            # More text leaves less room for the pictures, and the tiles in
+            # the catalogue have to show that.
             self.data["layouts"] = read_settings(self.backend.config)["layouts"]
             self.catalogue_stale = True
         self._show_choice()
         self._compose_soon()
+
+    def _set_field(self, entry: dict[str, Any], name: str, value: Any) -> None:
+        """One field of one template. None, or what it says anyway, clears it."""
+        own = dict(entry.get("caption") or {})
+        own.pop(name, None)
+        if name == "align":
+            # Left is left: a push sideways from before would only be in the way.
+            own.pop("dx", None)
+        if value is not None and value != self._given(entry, name) \
+                and not (name == "colour" and not value and entry.get("scene")):
+            own[name] = value
+        self._set_own(entry, own)
 
     @staticmethod
     def _set_own(entry: dict[str, Any], caption: dict[str, Any]) -> None:
@@ -1051,80 +1366,192 @@ class SettingsScreen(QWidget):
         if caption:
             entry["caption"] = caption
 
-    def _drop_own(self) -> None:
-        """The template in the preview goes back to what all the others say."""
-        eintrag = self._entry_of(self.shown_key)
-        if eintrag is None:
-            return
-        self._set_own(eintrag, {})
+    def _own_changed(self, delay: int = 0) -> None:
+        """Something changed that only concerns the template in the preview."""
         self._save_entries()
         self._show_choice()
-        self._compose_soon(0)
+        self._compose_soon(delay)
+
+    def _drop_own(self) -> None:
+        """The template in the preview goes back to what all the others say."""
+        entry = self._entry_of(self.shown_key)
+        if entry is not None:
+            self._set_own(entry, {})
+            self._own_changed()
+
+    # -- the text on the sheet ---------------------------------------------------------
+    def _text_moved(self, dx: float, dy: float) -> None:
+        """Pushed with the finger. Its place belongs to this one template."""
+        entry = self._entry_of(self.shown_key)
+        if entry is None:
+            return
+        own = dict(entry.get("caption") or {})
+        for name, way in (("dx", dx), ("dy", dy)):
+            own[name] = round(float(own.get(name) or 0.0) + way, 4)
+            if abs(own[name]) < 0.001:
+                del own[name]
+        self._set_own(entry, own)
+        self._own_changed()
+
+    def _place_back(self, ways: tuple[str, ...] = ("dx", "dy")) -> None:
+        """Back to where the text stands by itself."""
+        entry = self._entry_of(self.shown_key)
+        own = dict((entry or {}).get("caption") or {})
+        if entry is not None and any(own.pop(way, None) for way in ways):
+            self._set_own(entry, own)
+            self._own_changed()
+
+    def _text_tapped(self, which: str) -> None:
+        (self.title_ctl if which == "title" else self.subtitle_ctl).open()
+
+    def _switch_text(self) -> None:
+        entry = self._entry_of(self.shown_key)
+        if entry is not None:
+            self._set_shown(entry, self.text_on.isChecked())
+            self._own_changed()
+
+    def _set_shown(self, entry: dict[str, Any], on: bool) -> None:
+        """Put the text on a template or take it off."""
+        own = {k: v for k, v in (entry.get("caption") or {}).items() if k != "shown"}
+        if on != self._has_text(self._entry_key(entry)):
+            own["shown"] = on
+        self._set_own(entry, own)
+
+    def _show_movable(self) -> None:
+        """Whether the text in the preview can be taken hold of, and what to say."""
+        if not self.picture_built:
+            return
+        words = self._shown_words()
+        on = (self.tab_stack.currentIndex() == self.TAB_TEXT
+              and self._entry_of(self.shown_key) is not None and not words.empty)
+        self.preview_image.set_movable(
+            on, "Zieh den Text mit dem Finger, wohin du willst. Antippen ändert ihn."
+            if on else "")
 
     def _show_caption(self) -> None:
         """Bring the text tab in line with the template in the preview."""
         name, _ = self._describe(self.shown_key)
-        eintrag = self._entry_of(self.shown_key)
-        eigen = [e for e in self.entries if e.get("caption")]
-        scope, traegt = self._scope(), self._has_text(self.shown_key)
+        entry = self._entry_of(self.shown_key)
+        words, scene = self._shown_words(), self.shown_key[0] == "scene"
+        own = [e for e in self.entries if self._is_own(e)]
+        scope, possible = self._scope(), self._can_have_text(self.shown_key)
+        there = words.area is not None
         self.scope_ctl.set_value(scope)
-        self.scope_ctl.buttons["one"].setEnabled(traegt and eintrag is not None)
-        self.scope_back.setVisible(bool((eintrag or {}).get("caption")))
+        self.scope_ctl.buttons["one"].setEnabled(possible and entry is not None)
+        self.scope_back.setText("Zurück zum Original" if scene else "Wieder wie alle anderen")
+        self.scope_back.setVisible(bool((entry or {}).get("caption")))
         alle = "Gilt für alle Vorlagen"
-        if eigen:
-            alle += (", auch für die eine mit eigenem Text" if len(eigen) == 1
-                     else f", auch für die {len(eigen)} mit eigenem Text")
-        if not traegt:
-            note = f"Auf „{name}“ steht kein Text. {alle}."
-        elif eintrag is None:
+        if own:
+            alle += (", auch für die eine mit eigenem Text" if len(own) == 1
+                     else f", auch für die {len(own)} mit eigenem Text")
+        if entry is None and possible:
             note = f"{alle}. Ein eigener Text geht, sobald „{name}“ freigegeben ist."
         elif scope == "one":
             note = f"Gilt nur für „{name}“, die anderen Vorlagen bleiben, wie sie sind."
+        elif not there:
+            note = f"Auf „{name}“ steht kein Text. {alle}."
+        elif scene:
+            note = (f"{alle}. Nur die Größe gehört zu „{name}“, "
+                    "weil der Platz für den Text auf jedem Motiv anders ist.")
         else:
             note = f"{alle}."
         self.caption_note.setText(note)
         self.pick_help.setText("Hier wählst du die Vorlage für die Vorschau. „eigen“ heißt: "
-                               "Sie hat einen eigenen Text." if eigen
+                               "Sie hat einen eigenen Text." if own
                                else "Hier wählst du die Vorlage für die Vorschau.")
-        werte = self._shown_caption()
-        self.title_ctl.set_value(werte["title"])
-        self.subtitle_ctl.set_value(werte["subtitle"])
-        self.font_ctl.set_options(self.font_ctl.options, werte["font"])
-        self.size_ctl.set_value(werte["size_mm"])
-        self._show_colour(werte["colour"])
+        self.title_ctl.set_value(words.title)
+        self.subtitle_ctl.set_value(words.subtitle)
+        # On a scene nobody has released there is no entry that could keep a
+        # look, and without a text there is nothing to look at.
+        for ctl in (self.font_ctl, self.align_ctl, self.auto_colour, self.more_colours,
+                    *self.colour_dots):
+            ctl.setEnabled(not scene or entry is not None)
+        self.size_ctl.setEnabled(not scene or (entry is not None and there))
+        self.font_ctl.set_value(words.style.font)
+        self.align_ctl.set_value(words.style.align)
+        self._show_colour(words.style.colour, scene)
+        self._show_size()
+        self.text_on.setChecked(there)
+        self.text_on.setEnabled(possible and entry is not None)
+        moved = (entry or {}).get("caption") or {}
+        self.place_back.setVisible(there and bool(moved.get("dx") or moved.get("dy")))
+        self._show_movable()
 
-    def _show_colour(self, colour: str) -> None:
-        set_on(self.auto_colour, not colour)
+    def _show_size(self) -> None:
+        """The size asked for, and the one it became if the place is too small."""
+        entry, scene = self._entry_of(self.shown_key), self.shown_key[0] == "scene"
+        asked = self._shown_words().style.size_mm
+        became = self.text_mm[1] if self.text_mm[0] == self.shown_key else 0.0
+        small = 0 < became < asked * 0.95
+        if scene and small and "size_mm" not in ((entry or {}).get("caption") or {}):
+            # Nobody asked for a size here. What counts is what stands there.
+            asked, small = round(became, 1), False
+        self.size_ctl.minimum = SCENE_MM_MIN if scene else CAPTION_MM_MIN
+        self.size_ctl.set_value(asked)
+        real = f"{became:.1f}".replace(".", ",")
+        self.size_note.setText(
+            f"So groß passt der Text nicht hin, er wird {real} mm groß. Kürzere Zeilen helfen."
+            if small else "Die Größe ist die Höhe der Großbuchstaben auf dem Abzug."
+            + ("" if scene else " Mehr Text macht die Bilder etwas kleiner."))
+
+    def _show_colour(self, colour: str, scene: bool) -> None:
+        entry = (self._entry_of(self.shown_key) or {}).get("caption") or {}
+        # A scene has a colour made for it, and that is its automatic one.
+        automatic = not entry.get("colour") if scene else not colour
+        set_on(self.auto_colour, automatic)
+        usual = {dot.colour.lower() for dot in self.colour_dots}
         for dot in self.colour_dots:
-            dot.set_selected(dot.colour.lower() == colour.lower())
-        self.colour_hint.setText("Farbe" if colour
+            dot.set_selected(not automatic and dot.colour.lower() == colour.lower())
+        self.more_colours.set_colour("" if automatic or colour.lower() in usual else colour)
+        self.colour_hint.setText("Farbe" if not automatic
+                                 else "Farbe, passend zum Motiv" if scene
                                  else "Farbe, passt sich dem Hintergrund an")
 
     def _load_swatches(self) -> None:
-        art = [bg["id"] for bg in self.data["backgrounds"]
-               if bg.get("art") and bg["id"] not in self.swatch_cache]
-        if not art:
+        """The small pictures of the catalogue, those on the page first.
+
+        Everything else follows, so that the next tap on a picture count
+        finds its tiles ready.
+        """
+        here = [self._swatch_of(tile) for tile in self.choice_tiles]
+        rest = [f"scene:{scene['id']}" for scene in self.data["scenes"]]
+        with_art = {bg["id"] for bg in self.data["backgrounds"] if bg.get("art")}
+        todo = [name for name in dict.fromkeys([*here, *rest, *sorted(with_art)])
+                if (name in with_art or name.startswith("scene:"))
+                and name not in self.swatch_cache and name not in self.swatches_asked]
+        if not todo:
             return
+        self.swatches_asked.update(todo)
 
         def work() -> None:
-            for style in art:
+            for name in todo:
+                path = None
                 try:
-                    self.bridge.swatch.emit(style, self.backend.background_swatch(style))
+                    path = (self.backend.scene_thumbnail(name[6:]) if name.startswith("scene:")
+                            else self.backend.background_swatch(name))
                 except Exception:  # noqa: BLE001
-                    log.debug("Swatch %s failed", style, exc_info=True)
+                    log.debug("Swatch %s failed", name, exc_info=True)
+                self.bridge.swatch.emit(name, path)
 
         threading.Thread(target=work, name="ui-swatches", daemon=True).start()
 
-    def _swatch_ready(self, style: str, path) -> None:
+    @staticmethod
+    def _swatch_of(tile: ChoiceTile) -> str:
+        return f"scene:{tile.scene}" if tile.scene else str(tile.design["id"])
+
+    def _swatch_ready(self, name: str, path) -> None:
         # Kept, because the catalogue is rebuilt whenever the arrangement
         # changes and drawing two dozen sheets again each time would make
         # every tap on "3 Bilder" wait for the disk.
-        bild = QPixmap(str(path))
-        self.swatch_cache[style] = bild
+        self.swatches_asked.discard(name)
+        bild = QPixmap(str(path)) if path else QPixmap()
+        if bild.isNull():
+            return
+        self.swatch_cache[name] = bild
         if self.page != "picture":
             return
         for tile in self.choice_tiles:
-            if tile.design["id"] == style:
+            if self._swatch_of(tile) == name:
                 tile.set_pixmap(bild)
 
     # -- camera ----------------------------------------------------------------------
@@ -1392,6 +1819,7 @@ class SettingsScreen(QWidget):
 
     def _calibrated(self, _values: str) -> None:
         """The measured values are in the configuration now, so show them."""
+        self.light_moved = False
         self._show_camera()
         self.header.flash("Eingemessen")
 
@@ -1496,19 +1924,22 @@ class SettingsScreen(QWidget):
 
     @staticmethod
     def _uploads_in_words(stats: dict[str, Any]) -> tuple[str, QColor]:
-        if stats.get("failed"):
-            wer = ("1 Bild ließ sich" if stats["failed"] == 1
-                   else f"{stats['failed']} Bilder ließen sich")
-            return (f"{wer} nicht hochladen. {stats.get('last_error') or ''}".strip(),
-                    theme.ERR)
         if stats.get("pending"):
             if not stats.get("configured", True):
                 return ("Die Bilder warten, bis Schlüssel und Event eingetragen sind.",
                         theme.WARN)
-            if stats.get("online", True):
-                return "Wird gerade hochgeladen.", theme.WARN
-            return ("Keine Verbindung zu event.pics. Die Bilder bleiben auf der Box und gehen "
-                    "von selbst hoch, sobald das Netz wieder da ist.", theme.WARN)
+            if not stats.get("online", True):
+                return ("Keine Verbindung zu event.pics. Die Bilder bleiben auf der Box und "
+                        "gehen von selbst hoch, sobald das Netz wieder da ist, die ältesten "
+                        "zuerst.", theme.WARN)
+            if stats.get("waiting_for"):
+                return (f"Die Bilder warten und werden immer wieder versucht. "
+                        f"{stats['waiting_for']}", theme.WARN)
+            return "Wird gerade hochgeladen.", theme.WARN
+        if stats.get("failed"):
+            wer = ("1 Bild wird" if stats["failed"] == 1 else f"{stats['failed']} Bilder werden")
+            return (f"{wer} nicht angenommen, die Box versucht es weiter. "
+                    f"{stats.get('last_error') or ''}".strip(), theme.ERR)
         if stats.get("done"):
             return (f"Alles oben. Das letzte Bild ging {clock(stats['last_done_at'])} hoch.",
                     theme.SAGE)
@@ -2108,6 +2539,8 @@ class SettingsScreen(QWidget):
             self.header.flash()
         else:
             self._save({"values": {path: value}})
+        if path in ("gpio.light_capture_duty", "light.cct", "light.kind"):
+            self.light_moved = True
         if path == "gpio.light_capture_duty" and \
                 self.data["values"].get("gpio.light_auto_search"):
             # Whoever sets this light by hand wants it so. The next measuring
@@ -2151,6 +2584,9 @@ class SettingsScreen(QWidget):
             log.exception("Saving settings failed")
             self.header.flash(f"Nicht gespeichert: {exc}", bad=True)
             return
+        if any(name.startswith("eventpics.") for name in result.get("changed") or []):
+            # Another key or another event may be just what they waited for.
+            self.backend.journal.wake("eventpics")
         if result.get("rejected"):
             self.header.flash("Ein Wert war ungültig", bad=True)
         else:
@@ -2183,32 +2619,43 @@ class SettingsScreen(QWidget):
         if self.preview_busy:
             self.preview_again = True
             return
+        choice = self._shown_choice()
+        if choice is None:
+            self.preview_image.set_preview(None)
+            return
         self.preview_busy = True
-        design, layout_id = self.shown_key
-        werte = self._shown_caption()
-        args = (layout_id, design, werte["title"], werte["subtitle"], werte["font"],
-                werte["colour"], werte["size_mm"])
+        self.preview_key = self.shown_key
 
         def work() -> None:
             started = time.monotonic()
             try:
-                path = self.backend.compose_preview(*args)
+                sheet = self.backend.compose_preview(choice)
             except Exception:  # noqa: BLE001
                 log.exception("Preview failed")
-                path = None
+                sheet = None
             log.debug("Preview in %.0f ms", (time.monotonic() - started) * 1000)
-            self.bridge.preview.emit(path)
+            self.bridge.preview.emit(sheet)
 
         threading.Thread(target=work, name="ui-preview", daemon=True).start()
 
-    def _preview_ready(self, path) -> None:
+    def _shown_choice(self) -> Choice | None:
+        """The template in the preview, the way the guests would get it."""
+        entry = self._entry_of(self.shown_key) or self._new_entry(self.shown_key)
+        return next(iter(from_config([entry])), None)
+
+    def _preview_ready(self, sheet) -> None:
         self.preview_busy = False
         if self.page != "picture":
             # The page was left while the sheet was still being drawn.
             self.preview_again = False
             return
-        self.preview_image.set_path(Path(path) if path else None)
         if self.preview_again:
+            # Something changed while this one was being drawn. It is out of
+            # date, and the text would jump back to where it came from.
             self.preview_again = False
             self._compose_soon(0)
+            return
+        self.preview_image.set_preview(sheet)
+        self.text_mm = (self.preview_key, sheet.size_mm if sheet is not None else 0.0)
+        self._show_size()
 

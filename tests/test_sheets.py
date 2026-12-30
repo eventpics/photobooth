@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from PIL import Image, ImageChops
 
+from booth.captions import Style, Words
 from booth.layouts import build_layouts, compose
 
 work = Path(tempfile.mkdtemp(prefix="sheets-"))
@@ -36,8 +37,10 @@ for size_mm in (2.0, 4.5, 6.4, 9.0, 16.0):
                                 ("Hochzeit von Maximiliane und Christopher", "12.07.2026")):
             small = dataclasses.replace(layout, canvas=(1200, round(1200 * layout.canvas[1]
                                                                     / layout.canvas[0])))
-            made = compose(small, photos, title=title, subtitle=subtitle,
-                           caption_size_mm=size_mm, output_path=work / "sheet.jpg",
+            area = layout.text_area
+            words = Words(title, subtitle, Style(size_mm=size_mm),
+                          (area.x, area.y, area.w, area.h))
+            made = compose(small, photos, words=words, output_path=work / "sheet.jpg",
                            jpeg_quality=95)
             sheet = Image.open(made).convert("RGB")
             for frame, colour in zip(small.frames, COLOURS):

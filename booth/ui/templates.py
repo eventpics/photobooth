@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap
@@ -30,7 +30,8 @@ PLACE_INK = QColor("#3C372F")
 def paint_template(p: QPainter, sheet: QRectF, layout: dict[str, Any],
                    picture: QPixmap | None, place: QColor, over: bool = False, *,
                    radius: float = 5, corner: float = 2, figure: float = 15,
-                   share: float = 0.5, edge: bool = True, dim: float = 1.0) -> None:
+                   share: float = 0.5, edge: bool = True, dim: float = 1.0,
+                   photo: Callable[[int, QRectF], QPixmap | None] | None = None) -> None:
     """The sheet with its caption, and a numbered place for every photograph.
 
     `over` is for a scene. That is artwork with holes cut in it, and the
@@ -40,6 +41,9 @@ def paint_template(p: QPainter, sheet: QRectF, layout: dict[str, Any],
     `dim` holds the sheet back but never the places. A photograph is opaque:
     letting the motif show through promises a sheet where it runs on behind
     the pictures, and there will be a face there.
+
+    `photo` hands over the pictures that have been taken already, by number
+    and for a box of that size.
     """
     def artwork() -> None:
         if picture is None or picture.isNull():
@@ -69,9 +73,23 @@ def paint_template(p: QPainter, sheet: QRectF, layout: dict[str, Any],
             p.translate(box.center())
             p.rotate(-float(angles[i]))
             box.moveCenter(QPointF(0, 0))
+        if over:
+            # A little larger than the opening, whose rim covers what is too
+            # much. The screen of a television bulges past a straight edge.
+            more = box.width() * 0.012
+            box.adjust(-more, -more, more, more)
+        shot = photo(i, box) if photo is not None else None
+        if shot is not None and not shot.isNull():
+            if not over:
+                outline = QPainterPath()
+                outline.addRoundedRect(box, corner, corner)
+                p.setClipPath(outline)
+            p.drawPixmap(box, shot, QRectF(shot.rect()))
+            p.restore()
+            continue
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(place)
-        p.drawRoundedRect(box, corner, corner)
+        p.drawRoundedRect(box, 0 if over else corner, 0 if over else corner)
         # Numbered, because whoever looks at a sheet for four pictures wants
         # to know which place the next one goes into.
         if min(box.width(), box.height()) >= 14:
