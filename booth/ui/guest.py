@@ -1326,7 +1326,8 @@ class GuestScreen(QWidget):
         if self.state != "countdown" or shutter_at is None:
             return
         rest = shutter_at - time.monotonic()
-        self.count.set_text(str(max(0, math.ceil(rest))))
+        # Never a zero: the shutter may still be waiting for the light.
+        self.count.set_text(str(max(1, math.ceil(rest))))
 
     # -- gallery --------------------------------------------------------------------
     def _render_gallery(self) -> None:

@@ -333,6 +333,8 @@ class BoothSession:
             self._skip.clear()
             self._thread = threading.Thread(target=self._run, name="booth-session", daemon=True)
             self._thread.start()
+            # There is a countdown first, and that is time enough.
+            memory.fetch_back()
             return {"ok": True, "state": self.state, "layout": self.layout_id,
                     "choice": self.choice_id}
 
@@ -558,6 +560,8 @@ class BoothSession:
                     licht_an = True
                 if self._warten(ziel):
                     return {"ok": False, "error": "Abgebrochen"}
+            if self._await_light():
+                return {"ok": False, "error": "Abgebrochen"}
 
             with self._lock:
                 self.state = CAPTURING
@@ -752,6 +756,29 @@ class BoothSession:
         return max(getattr(self.light, "rise_s", 0.0),
                    max(0.0, min(ms, 5000.0)) / 1000.0)
 
+    #: How long a photograph waits at most for a lamp that heard late.
+    LIGHT_PATIENCE_S = 2.0
+
+    def _await_light(self) -> str:
+        """Hold the shutter while the lamp is still on its way up.
+
+        Normally it is not: it was told early enough. But when the box is
+        busy for a second, its command comes late, and the photograph would be
+        taken in the dark. The guests rather see the last digit for a moment
+        longer. Returns the same as _warten().
+        """
+        since = time.monotonic()
+        reason = ""
+        while not reason and time.monotonic() - since < self.LIGHT_PATIENCE_S:
+            rest = self.light.settles_in() if self.light is not None else 0.0
+            if rest <= 0:
+                break
+            reason = self._warten(time.monotonic() + min(rest, 0.05))
+        waited = time.monotonic() - since
+        if waited > 0.1:
+            log.warning("The light was late, the shutter waited %.1f s for it", waited)
+        return reason
+
     def _warten(self, bis: float) -> str:
         """Wait until a given moment.
 
@@ -847,6 +874,7 @@ class BoothSession:
                     grund = self._warten(ziel)
                     if grund:
                         break
+                grund = grund or self._await_light()
 
                 if grund == "cancel":
                     return self._abgebrochen()

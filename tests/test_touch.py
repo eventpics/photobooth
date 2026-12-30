@@ -1103,6 +1103,27 @@ def begin(*args):
     return prepare(*args)
 
 
+class Late(NoLight):
+    """A lamp that is not there yet when the countdown is over."""
+
+    ready = 0.0
+
+    def set(self, duty: float) -> None:
+        super().set(duty)
+        self.ready = time.monotonic() + 0.9
+
+    def settles_in(self) -> float:
+        return max(0.0, self.ready - time.monotonic())
+
+
+def photograph() -> dict:
+    missing.append(session.light.settles_in())
+    return take()
+
+
+take, missing = backend.camera.capture_still, []
+backend.camera.capture_still = photograph
+session.light = Late(backend.config)
 session_module.prepare = begin
 session.choose_layout(next(c.id for c in session.available_choices() if c.design == "sand"))
 check(session.start()["ok"], "eine Dreierserie beginnt")
@@ -1124,7 +1145,9 @@ session.next_shot()
 check(until(lambda: session.state == "review", 30), "nach der dritten Aufnahme kommt das Bild")
 check(begun == [2], "vorbereitet wurde es ein einziges Mal, vor der letzten Aufnahme")
 check(session.result_path.stat().st_size > 50_000, "und das Bild ist da")
+check(missing == [0, 0, 0], "die Leuchte kam jedes Mal zu spät, und jedes Foto hat auf sie gewartet")
 session.discard()
+session.light, backend.camera.capture_still = backend.light, take
 
 # -- the picture is on its way into the gallery -------------------------------------------
 let_through = threading.Event()

@@ -560,6 +560,17 @@ class Backend:
                 time.sleep(0.2)
         return bool(light.connected)
 
+    def _light_to(self, duty: float, at_least_s: float) -> None:
+        """Set the lamp for a measurement, and wait until it is that bright.
+
+        What is measured on the way there is wrong for the whole evening.
+        """
+        self.session._set_light(duty)
+        time.sleep(at_least_s)
+        deadline = time.monotonic() + 5
+        while self.light.settles_in() > 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+
     def _tune_capture_light(self, start: float, ramp_s: float) -> dict[str, Any]:
         """Find the dimmest capture light that still freezes movement.
 
@@ -583,8 +594,7 @@ class Backend:
         messungen: list[dict[str, Any]] = []
 
         def miss(wert: float) -> float | None:
-            self.session._set_light(wert)
-            time.sleep(max(ramp_s, 0.4))
+            self._light_to(wert, max(ramp_s, 0.4))
             try:
                 m = self.camera.measure_exposure()
             except Exception:  # noqa: BLE001 - the search is a bonus, not the job
@@ -746,8 +756,7 @@ class Backend:
                                "after": gefunden["duty"], "steps": gefunden["steps"]}
             capture_duty = gefunden["duty"]
         result["measured_at_duty"] = capture_duty
-        self.session._set_light(capture_duty)
-        time.sleep(max(ramp_s, 0.3))
+        self._light_to(capture_duty, max(ramp_s, 0.3))
         camera = self.camera
         try:
             # Three steps, and no fourth one: there used to be one that
@@ -795,7 +804,7 @@ class Backend:
                 round(licht["after"] * 100), round(licht["before"] * 100)), "good")
         if exposure.get("settled"):
             self._calibrate_step("Licht im Raum wird gemessen")
-            time.sleep(max(ramp_s, 0.3))
+            self._light_to(self.idle_light(), max(ramp_s, 0.3))
             # Kept beside the values in use, so that the settings can say
             # what is normal for this room, and find the way back to it.
             camera_cfg = self.config.section("camera")

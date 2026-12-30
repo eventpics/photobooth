@@ -31,6 +31,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..later import later, wait_for_writes
+
 log = logging.getLogger(__name__)
 
 #: What may appear in the configuration under light.kind.
@@ -84,6 +86,14 @@ class LightBase:
 
     def set(self, duty: float) -> None:
         self.value = max(0.0, min(1.0, float(duty)))
+
+    def settles_in(self) -> float:
+        """Seconds until the lamp is as bright as it was asked to be.
+
+        None at all on a wire. A lamp that is told by radio needs a moment,
+        and that only begins once it has been told.
+        """
+        return 0.0
 
     def stop(self) -> None:
         """Light off and connection closed."""
@@ -312,6 +322,8 @@ class GodoxLight(LightBase):
         self._stop: Any = None
         self._ready = threading.Event()
         self._gesendet: Any = None
+        #: The brightness the lamp was last told, and when.
+        self._told: tuple[float | None, float] = None, 0.0
         self.connected = False
         self.since = time.time()
         #: Has this lamp ever answered a status request? Not every model
@@ -382,6 +394,14 @@ class GodoxLight(LightBase):
             except RuntimeError:
                 log.debug("Godox loop is gone", exc_info=True)
 
+    def settles_in(self) -> float:
+        if not self.connected:
+            return 0.0                  # there is nobody to wait for
+        told, at = self._told
+        if told != self._wanted:
+            return self.rise_s          # it has not even heard of it
+        return max(0.0, at + self.rise_s - time.monotonic())
+
     def stop(self) -> None:
         """Lamp off, thread ended.
 
@@ -422,7 +442,7 @@ class GodoxLight(LightBase):
             self._loop.close()
 
     def _vorsprung(self, zustand: Any) -> Any:
-        """Raise the mesh counter and save it immediately.
+        """Raise the mesh counter and save it before the lamp hears a word.
 
         MeshState is immutable, hence a new state rather than an assignment -
         otherwise the increment quietly goes nowhere.
@@ -436,6 +456,7 @@ class GodoxLight(LightBase):
             log.debug("No sequence number to raise", exc_info=True)
             return zustand
         self._schluessel_sichern(neuer)
+        wait_for_writes()
         log.info("Godox mesh counter raised to %s", neuer.sequence_number)
         return neuer
 
@@ -448,13 +469,20 @@ class GodoxLight(LightBase):
         again. Observed exactly like that on the Pi. So: write beside it
         first, then rename, which is one step as far as the filesystem is
         concerned.
+
+        Not on this thread. It used to be, and then the card once took six
+        seconds. For that long the lamp heard nothing, and the photograph in
+        the middle of it was taken without its light. A number that gets lost
+        on the way is what the head start is for.
         """
-        vorlaeufig = self.state_path.with_suffix(".json.tmp")
-        try:
-            vorlaeufig.write_text(zustand.to_json(), encoding="utf-8")
+        text = zustand.to_json()
+
+        def write() -> None:
+            vorlaeufig = self.state_path.with_suffix(".json.tmp")
+            vorlaeufig.write_text(text, encoding="utf-8")
             vorlaeufig.replace(self.state_path)
-        except Exception:  # noqa: BLE001 - an old number beats no file at all
-            log.warning("Could not save the mesh state", exc_info=True)
+
+        later(write)
 
     async def _suchen(self) -> None:
         """A short scan, so BlueZ knows the lamp.
@@ -505,6 +533,7 @@ class GodoxLight(LightBase):
                             # than sending one.
                             await leuchte.set_params(brightness=round(jetzt[0] * 100),
                                                      cct=jetzt[1])
+                            self._told = jetzt[0], time.monotonic()
                             self._verbindung(True)
                         try:
                             await asyncio.wait_for(self._changed.wait(),

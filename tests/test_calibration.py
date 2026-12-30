@@ -13,10 +13,13 @@ say so when there is nothing to find.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import tempfile
+import threading
 import time
 import types
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,6 +33,7 @@ from booth.backend import Backend  # noqa: E402
 from booth.hardware import camera as cam  # noqa: E402
 from booth.hardware import focus  # noqa: E402
 from booth.hardware.light import GodoxLight  # noqa: E402
+from booth.later import wait_for_writes  # noqa: E402
 from booth.session import BoothSession  # noqa: E402
 
 W, H = 1944, 1296
@@ -259,9 +263,24 @@ for name, strong, room, low, high in (
         ("heller Tag", 0.10, 1.50, 0.05, 0.05)):
     backend = Backend.__new__(Backend)
     backend.session = backend.camera = Lamp(strong, room)
+    backend.light = types.SimpleNamespace(settles_in=lambda: 0.0)
     found = backend._tune_capture_light(1.0, 0.0)
     check(low <= found["duty"] <= high, f"{name}: {round(found['duty'] * 100)} %, "
           f"in {len(found['steps'])} Messungen")
+
+
+@dataclass(frozen=True)
+class Keys:
+    """What the lamp's library keeps: every command uses up a number."""
+
+    sequence_number: int = 100
+
+    def to_json(self) -> str:
+        return json.dumps({"sequence_number": self.sequence_number})
+
+
+def saved() -> int:
+    return json.loads(keys.read_text(encoding="utf-8")).get("sequence_number", 0)
 
 
 class Radio:
@@ -270,7 +289,9 @@ class Radio:
     sent: list[int] = []
     is_connected = True
 
-    def __init__(self, *_args, **_named) -> None: ...
+    def __init__(self, _address, state, state_writer) -> None:
+        self.state, self.write = state, state_writer
+        Radio.at_first = saved()
 
     async def __aenter__(self):
         return self
@@ -279,6 +300,8 @@ class Radio:
         return False
 
     async def set_params(self, brightness, cct=None) -> None:
+        self.state = replace(self.state, sequence_number=self.state.sequence_number + 1)
+        self.write(self.state)
         await asyncio.sleep(0.05)
         self.sent.append(brightness)
 
@@ -291,19 +314,45 @@ for name, inside in (("bleak", {"BleakScanner": types.SimpleNamespace(
                          find_device_by_address=in_reach)}),
                      ("godox_mesh_bt", {"GodoxController": Radio}),
                      ("godox_mesh_bt.state", {"MeshState": types.SimpleNamespace(
-                         load=lambda _path: object())})):
+                         load=lambda _path: Keys())})):
     sys.modules[name] = types.ModuleType(name)
     vars(sys.modules[name]).update(inside)
 
 keys = Path(tempfile.mkdtemp()) / "keys.json"
 keys.write_text("{}", encoding="utf-8")
 lamp = GodoxLight(Settings(light={"address": "A4", "mesh_state": str(keys)}), keys.parent)
+check(lamp.settles_in() == 0, "auf eine Leuchte, die nicht verbunden ist, wartet niemand")
 lamp.start()
+check(Radio.at_first == 100 + lamp.SEQUENCE_MARGIN,
+      "der Vorsprung des Zählers steht auf der Karte, bevor die Leuchte etwas hört")
 lamp.set(0.05)
 time.sleep(0.02)
 lamp.set(0.97)          # while "down" is still on its way
+check(lamp.settles_in() == lamp.rise_s, "bevor die Leuchte es weiß, zählt der Anstieg nicht")
 time.sleep(0.3)
 check(Radio.sent[-1] == 97, f"runter und sofort wieder hoch: die Leuchte ist oben {Radio.sent}")
+check(0.2 < lamp.settles_in() < 0.6, "danach zählt er herunter")
+time.sleep(0.6)
+check(lamp.settles_in() == 0, "und nach 0,7 s ist das Licht ganz da")
+
+
+class BusyCard(type(keys)):
+    """A memory card that is in the middle of writing a photograph."""
+
+    def write_text(self, *args, **named) -> int:
+        time.sleep(0.6)
+        return super().write_text(*args, **named)
+
+
+lamp.state_path = BusyCard(keys)
+lamp.set(0.05)
+time.sleep(0.1)
+lamp.set(0.97)
+time.sleep(0.3)
+check(Radio.sent[-2:] == [5, 97],
+      f"die Speicherkarte ist beschäftigt: die Leuchte erfährt es trotzdem sofort {Radio.sent}")
+lamp.state_path = keys
+
 for kind, wanted in ((lamp, 0.7), (types.SimpleNamespace(rise_s=0.0), 0.2)):
     session = types.SimpleNamespace(light=kind, config=Settings(gpio={"light_ramp_ms": 200}))
     check(BoothSession._light_ramp_s(session) == wanted,
@@ -312,5 +361,26 @@ lamp.set(0.05)
 time.sleep(0.2)
 lamp.stop()
 check(Radio.sent[-2:] == [5, 0], "beim Beenden geht sie aus")
+wait_for_writes()
+check(saved() == 100 + lamp.SEQUENCE_MARGIN + len(Radio.sent),
+      f"und die Karte kennt am Ende den letzten Zählerstand ({saved()})")
+
+# The command reached the lamp late. The photograph waits for the light.
+session = BoothSession.__new__(BoothSession)
+session._cancel, session._skip = threading.Event(), threading.Event()
+session.LIGHT_PATIENCE_S = 0.8
+for name, late, cancelled, low, high, answer in (
+        ("die Leuchte ist so weit: das Foto wartet nicht", 0.0, False, 0.0, 0.05, ""),
+        ("sie hört es 0,3 s zu spät: das Foto wartet so lange", 0.3, False, 0.28, 0.45, ""),
+        ("sie hört es nie: nach einer Weile wird trotzdem fotografiert", 99, False, 0.75, 1.0, ""),
+        ("abgebrochen wird auch in dieser Zeit sofort", 99, True, 0.0, 0.1, "cancel")):
+    there = time.monotonic() + late
+    session.light = types.SimpleNamespace(
+        settles_in=lambda there=there: max(0.0, min(0.7, there - time.monotonic())))
+    (session._cancel.set if cancelled else session._cancel.clear)()
+    began = time.monotonic()
+    said = session._await_light()
+    took = time.monotonic() - began
+    check(said == answer and low <= took <= high, f"{name} ({took:.2f} s)")
 
 print(f"\n{checks} Prüfungen, alle bestanden.")

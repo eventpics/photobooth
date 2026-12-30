@@ -25,8 +25,11 @@ _M_MMAP_THRESHOLD, _M_ARENA_MAX = -3, -8
 #: From this size on a block comes from the system and goes straight back to it.
 LARGE = 512 * 1024
 
-#: The files the interface consists of, by what is in their names.
-INTERFACE = ("libQt6", "PySide6", "libpyside6", "shiboken", "bin/python3")
+#: The files the booth works with, by what is in their names: the interface,
+#: then whatever takes a photograph, measures it, and makes a sheet out of it.
+PROGRAM = ("libQt6", "PySide6", "libpyside6", "shiboken", "bin/python3",
+           "simplejpeg", "turbojpeg", "_multiarray_umath", "PIL/_imaging", "libjpeg.",
+           "libsqlite3")
 
 
 def _library():
@@ -62,12 +65,16 @@ def forget(file) -> None:
 
 
 def fetch_back() -> threading.Thread:
-    """Have the whole interface back in memory, before somebody asks for it.
+    """Have the whole program back in memory, before somebody asks for it.
 
     The settings are the part that nobody opens all evening. Their code is
     long gone by then, and it came back from the card bit by bit while the
     page was being built, with the screen standing still for a second or two.
-    In one go it takes less time than a PIN.
+    In one go it takes less time than a PIN. The first photograph and the
+    first calibration waited in the same way, five seconds at worst, because
+    the card was busy with something else.
+
+    Where nothing is missing it takes a tenth of a second.
     """
     thread = threading.Thread(target=_fetch_back, name="fetch-back", daemon=True)
     thread.start()
@@ -80,13 +87,14 @@ def _fetch_back() -> None:
             files = {line.split(None, 5)[-1].strip() for line in maps if "/" in line}
     except OSError:
         return                                  # not Linux
+    room = bytearray(LARGE)
     for name in sorted(files):
-        if any(part in name for part in INTERFACE):
+        if any(part in name for part in PROGRAM):
             try:
                 # Really read, because asking Linux to do it (WILLNEED) gets
                 # no further than the first half megabyte of each file.
                 with open(name, "rb", buffering=0) as file:
-                    while file.read(LARGE):
+                    while file.readinto(room):
                         pass
             except OSError:
                 log.debug("Could not read %s ahead", name, exc_info=True)
