@@ -13,11 +13,13 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
 from .choices import Choice, resolve as resolve_choices
 from . import memory
+from .later import later
 from .layouts import compose
 from .overlays import build_background
 from .scenes import build_scenes
@@ -416,12 +418,8 @@ class BoothSession:
         with self._lock:
             if self.state != REVIEW:
                 return {"ok": False, "error": "Gerade gibt es nichts zu verwerfen", "stale": True}
-            for path in [*self.shot_paths, self.result_path]:
-                if path:
-                    try:
-                        Path(path).unlink(missing_ok=True)
-                    except OSError:
-                        log.warning("Could not delete %s", path)
+            for path in filter(None, [*self.shot_paths, self.result_path]):
+                later(partial(Path(path).unlink, missing_ok=True))
             # Straight back to the start. A separate "Geloescht" screen with
             # "Nochmal" and "Fertig" offered two routes to the same place:
             # Nochmal was the same as START, and Fertig went there anyway.

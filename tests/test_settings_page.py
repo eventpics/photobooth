@@ -13,6 +13,7 @@ sys.path.insert(0, WURZEL)
 from PySide6.QtWidgets import QApplication
 app = QApplication([])
 from booth.backend import build_backend
+from booth.later import wait_for_writes
 
 arbeit = Path(tempfile.mkdtemp(prefix="test-"))
 cfg = json.load(open(f"{WURZEL}/config.json"))
@@ -55,8 +56,13 @@ def tippe(design="", scene=""):
     raise SystemExit(f"  FEHLER: keine Kachel {schluessel} im Katalog")
 
 
+def datei():
+    wait_for_writes()
+    return json.loads(pfad.read_text(encoding="utf-8"))["booth"]
+
+
 def gespeichert():
-    return json.loads(pfad.read_text(encoding="utf-8"))["booth"].get("guest_choices")
+    return datei().get("guest_choices")
 
 pruefe(len(s.entries) == 4, f"vier Vorlagen zu Beginn")
 pruefe(s.shown_count == 4 and s.shown_layout == "grid4", "startet bei der Viererserie")
@@ -180,7 +186,7 @@ vorher = felder()
 s._pick_tab(s.TAB_TEXT); app.processEvents()
 s.size_ctl.changed.emit(9.0); app.processEvents()
 s._pick_tab(s.TAB_TEMPLATES); app.processEvents()
-pruefe(json.loads(pfad.read_text(encoding="utf-8"))["booth"]["caption_size_mm"] == 9.0,
+pruefe(datei()["caption_size_mm"] == 9.0,
        "die neue Schriftgröße ist gespeichert")
 pruefe(len(felder()) == len(vorher) and felder() != vorher,
        "und die Kacheln zeigen die Bilder entsprechend kleiner")

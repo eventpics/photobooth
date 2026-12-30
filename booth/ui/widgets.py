@@ -11,16 +11,16 @@ import logging
 import shutil
 import subprocess
 import time
-from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, QTimer, QVariantAnimation, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, QSizeF, QTimer, QVariantAnimation, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
 from . import theme
+from .pictures import part, picture
 
 log = logging.getLogger(__name__)
 
@@ -47,65 +47,6 @@ def qr_svg(text: str) -> bytes | None:
         log.warning("qrencode failed", exc_info=True)
         return None
     return done.stdout if done.returncode == 0 and done.stdout else None
-
-
-# -- Pictures ------------------------------------------------------------------
-#: The most recently used pictures at display size, oldest evicted first.
-#: Bounded by memory rather than by count, because the sizes differ wildly:
-#: A full-screen picture takes over 6 MB, a gallery thumbnail 0.1 MB. Eighty
-#: entries counted without regard to size came to several hundred MB on a Pi
-#: with 1 GB.
-_cache: "OrderedDict[tuple[str, int, int, bool, float], QPixmap]" = OrderedDict()
-_CACHE_BYTES = 60 * 1024 * 1024
-
-
-def _pixmap_bytes(pixmap: QPixmap) -> int:
-    return pixmap.width() * pixmap.height() * 4
-
-
-def load_picture(path: Path | str, width: int, height: int, cover: bool) -> QPixmap:
-    """Load a picture at display size, scaled down during decoding already.
-
-    A photograph from this box is 4608 x 3072 pixels. Decoding it in full and
-    then shrinking it to a 192 x 128 thumbnail costs several times what the
-    JPEG decoder needs when it scales while decoding.
-    cover: fill the area completely and crop what hangs over; otherwise fit
-    the whole picture inside.
-    """
-    path = Path(path)
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        return QPixmap()
-    key = (str(path), width, height, cover, mtime)
-    cached = _cache.get(key)
-    if cached is not None:
-        _cache.move_to_end(key)
-        return cached
-    reader = QImageReader(str(path))
-    reader.setAutoTransform(True)
-    size = reader.size()
-    if size.isValid() and size.width() > 0 and size.height() > 0:
-        mode = (Qt.AspectRatioMode.KeepAspectRatioByExpanding if cover
-                else Qt.AspectRatioMode.KeepAspectRatio)
-        target = size.scaled(QSize(width, height), mode)
-        # Never decode larger than the file actually is.
-        if target.width() < size.width():
-            reader.setScaledSize(target)
-    image: QImage = reader.read()
-    if image.isNull():
-        return QPixmap()
-    if cover and (image.width() > width or image.height() > height):
-        x = max(0, (image.width() - width) // 2)
-        y = max(0, (image.height() - height) // 2)
-        image = image.copy(x, y, min(width, image.width()), min(height, image.height()))
-    pixmap = QPixmap.fromImage(image)
-    _cache[key] = pixmap
-    total = sum(_pixmap_bytes(p) for p in _cache.values())
-    while total > _CACHE_BYTES and len(_cache) > 1:
-        _, old = _cache.popitem(last=False)
-        total -= _pixmap_bytes(old)
-    return pixmap
 
 
 def _rounded(rect: QRectF, radius: float) -> QPainterPath:
@@ -377,30 +318,27 @@ class Picture(QAbstractButton):
             self.selected = selected
             self.update()
 
-    def image_rect(self) -> QRectF:
-        """Where the picture actually sits (smaller than the widget when cover=False)."""
-        m = self.pad + self.frame_w
-        area = QRectF(self.rect()).adjusted(m, m, -m, -m)
-        if self.cover or self.path is None:
-            return area
-        pm = load_picture(self.path, round(area.width()), round(area.height()), cover=False)
-        if pm.isNull():
-            return area
-        w, h = pm.width(), pm.height()
-        return QRectF(area.center().x() - w / 2, area.center().y() - h / 2, w, h)
-
     def paintEvent(self, _event) -> None:  # noqa: N802
         if self.path is None:
             return
+        m = self.pad + self.frame_w
+        rect = QRectF(self.rect()).adjusted(m, m, -m, -m)
+        pm = picture(self.path, round(rect.width()), round(rect.height()), self.cover, self)
+        if pm is None:
+            return
+        if not self.cover:
+            # Where the picture actually sits: smaller than the widget.
+            size = QSizeF(pm.size()).scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            centre = rect.center()
+            rect = QRectF(centre.x() - size.width() / 2, centre.y() - size.height() / 2,
+                          size.width(), size.height())
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        rect = self.image_rect()
         if self.isDown():
             c = rect.center()
             rect = QRectF(c.x() - rect.width() * 0.485, c.y() - rect.height() * 0.485,
                           rect.width() * 0.97, rect.height() * 0.97)
-        pm = load_picture(self.path, round(rect.width()), round(rect.height()), cover=self.cover)
         if self.shadow_alpha:
             paint_shadow(p, rect, self.radius, 2 if self.cover else 12, 10 if self.cover else 34,
                          QColor(60, 50, 35), self.shadow_alpha)
@@ -408,8 +346,7 @@ class Picture(QAbstractButton):
         if self.background is not None:
             p.fillPath(clip, self.background)
         p.setClipPath(clip)
-        if not pm.isNull():
-            p.drawPixmap(rect, pm, QRectF(pm.rect()))
+        p.drawPixmap(rect, pm, part(pm, rect))
         p.setClipping(False)
         if self.frame_w and self.selected and self.frame_colour is not None:
             # The frame goes around the picture, not on top of it.

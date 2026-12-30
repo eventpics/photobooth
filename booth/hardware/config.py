@@ -13,6 +13,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from booth.later import later, wait_for_writes
+
 log = logging.getLogger(__name__)
 
 DEFAULT_PATH = Path(__file__).resolve().parent.parent.parent / "config.json"
@@ -26,6 +28,8 @@ class Config:
     def __init__(self, path: Path | None = None) -> None:
         self.path = Path(path) if path else DEFAULT_PATH
         self.data: dict[str, Any] = {}
+        #: Why the last writing failed: the card is full, or read-only.
+        self._trouble: OSError | None = None
         self.load()
 
     def load(self) -> None:
@@ -49,18 +53,33 @@ class Config:
                 self.data = json.load(fh)
         if frisch:
             self.save()
+            wait_for_writes()       # the next one to look for it has to find it
             log.warning("Keine %s gefunden, aus %s angelegt", self.path.name, quelle.name)
         else:
             log.info("Configuration loaded from %s", self.path)
 
     def save(self) -> None:
-        """Write the current configuration back to disk atomically."""
-        with _lock:
-            tmp = self.path.with_suffix(".json.tmp")
-            with tmp.open("w", encoding="utf-8") as fh:
-                json.dump(self.data, fh, indent=2, ensure_ascii=False)
-                fh.write("\n")
+        """Write the current configuration back to disk, without waiting for the card.
+
+        So it cannot tell whether this time went well, only about the last
+        one. A card that takes nothing any more is found out one change late.
+        """
+        with _lock:             # or an older state could end up behind a newer one
+            text = json.dumps(self.data, indent=2, ensure_ascii=False) + "\n"
+            later(lambda: self._write(text))
+        if self._trouble is not None:
+            raise self._trouble
+
+    def _write(self, text: str) -> None:
+        # Never half a file: written beside it and put in its place.
+        tmp = self.path.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(text, encoding="utf-8")
             tmp.replace(self.path)
+        except OSError as exc:
+            self._trouble = exc
+            raise
+        self._trouble = None
         log.info("Configuration written to %s", self.path)
 
     def section(self, name: str) -> dict[str, Any]:

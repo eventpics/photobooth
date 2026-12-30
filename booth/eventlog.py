@@ -12,7 +12,9 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
+
+from booth.later import later
 
 log = logging.getLogger(__name__)
 
@@ -65,12 +67,12 @@ class EventLog:
         with self._lock:
             self._items.append({"id": self._next_id, "at": now, "level": level, "text": text})
             self._next_id += 1
-            try:
-                with self.path.open("a", encoding="utf-8") as fh:
-                    fh.write(f"{now:.3f}\t{level}\t{text}\n")
-            except OSError:
-                log.debug("Could not append to event log", exc_info=True)
+            later(lambda: self._append(f"{now:.3f}\t{level}\t{text}\n"))
         log.info("Event: %s", text)
+
+    def _append(self, line: str) -> None:
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
 
     def clear(self) -> int:
         """Throw the list away, on disk as well.
@@ -82,10 +84,7 @@ class EventLog:
         with self._lock:
             count = len(self._items)
             self._items.clear()
-            try:
-                self.path.write_text("", encoding="utf-8")
-            except OSError:
-                log.warning("Could not empty the event log file")
+            later(lambda: self.path.write_text("", encoding="utf-8"))
         return count
 
     def recent(self, limit: int = 80, since_id: int = 0) -> list[dict[str, Any]]:

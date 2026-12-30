@@ -304,11 +304,16 @@ class EventPicsTarget:
     def _links_pfad(self) -> Path:
         return Path(self.cfg.get("link_store") or "eventpics-links.json")
 
+    #: What the file holds. The screen asks for a link ten times a second.
+    _links: dict[str, Any] | None = None
+
     def links_lesen(self) -> dict[str, Any]:
-        try:
-            return json.loads(self._links_pfad().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+        if self._links is None:
+            try:
+                self._links = json.loads(self._links_pfad().read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._links = {}
+        return self._links
 
     def link_merken(self, name: str, adresse: str, herunterladen: str = "") -> str:
         """Record the URL of this one picture.
@@ -320,14 +325,15 @@ class EventPicsTarget:
         The QR code is made from it, the one a guest uses to pull their own
         picture onto their phone without opening everyone else's gallery.
         """
-        daten = self.links_lesen()
-        daten[name] = {"url": adresse, "download_url": herunterladen or "",
-                       "at": time.time()}
+        daten = {**self.links_lesen(),
+                 name: {"url": adresse, "download_url": herunterladen or "",
+                        "at": time.time()}}
         # Keep only the most recent entries - the file must not grow forever.
         if len(daten) > 400:
             aeltest = sorted(daten.items(), key=lambda kv: kv[1].get("at", 0))
             for schluessel, _ in aeltest[:len(daten) - 400]:
                 daten.pop(schluessel, None)
+        self._links = daten
         try:
             ziel = self._links_pfad()
             ziel.parent.mkdir(parents=True, exist_ok=True)

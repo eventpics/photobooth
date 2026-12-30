@@ -94,6 +94,22 @@ def throttled() -> str:
         return "?"
 
 
+def waited() -> tuple[float, float, int]:
+    """What held up the calling thread since the start of the program.
+
+    Milliseconds at work, milliseconds in the queue for a processor, and how
+    often a page of memory had to be fetched back first. What is left of a
+    hang after that is waiting for the card or for another thread.
+    """
+    try:
+        import resource  # noqa: PLC0415 - RUSAGE_THREAD is Linux only
+        at_work, queued, _ = Path("/proc/thread-self/schedstat").read_text("ascii").split()
+        return (int(at_work) / 1e6, int(queued) / 1e6,
+                resource.getrusage(resource.RUSAGE_THREAD).ru_majflt)
+    except (OSError, ValueError, AttributeError):
+        return 0.0, 0.0, 0
+
+
 class Record:
     """One line for everything that happened."""
 
@@ -115,7 +131,7 @@ class Driver:
     #: walks through the settings between two groups.
     RESTLESS, HOSTS = 0.45, 0.22
     #: A press this late is one the guests notice.
-    HANG_S = 1.0
+    HANG_S = 0.5
 
     def __init__(self, app, window, backend, record: Record, folder: Path,
                  minutes: float, already: float = 0.0) -> None:
@@ -187,6 +203,7 @@ class Driver:
         #: Where every thread stands while the interface does not answer.
         self.stacks = (folder / "hangs.txt").open("a", encoding="utf-8")
         self.watched_from = 0.0
+        self.waited = waited()
         self.lag_timer = QTimer()
         self.lag_timer.timeout.connect(self._lag)
         self.lag_timer.start(20)
@@ -200,19 +217,21 @@ class Driver:
         late = now - self.lag_last
         if late > 0.12:
             self.lags = [*self.lags[-400:], (self.lag_last, now)]
-        if now - self.watched_from > 0.25:
+        if now - self.watched_from > 0.1:
             # Written by a thread of the C library, so it comes even when
             # Python itself is stuck. As long as this is called it stays quiet.
-            faulthandler.dump_traceback_later(self.HANG_S, repeat=True, file=self.stacks)
+            faulthandler.dump_traceback_later(self.HANG_S - 0.1, repeat=True, file=self.stacks)
             self.watched_from = now
         if late > self.HANG_S:
             self.stacks.write(f"^^^ {time.strftime('%H:%M:%S')} {late:.1f} s, "
                               f"{self.g.state}\n\n")
             self.stacks.flush()
+            at_work, queued, fetched = (b - a for a, b in zip(self.waited, waited()))
             self.record.write("hang", ms=round(late * 1000), state=self.g.state,
+                              at_work=round(at_work), queued=round(queued), fetched=fetched,
                               host=self.fidget.doing and (self.fidget.s.page or "start"),
                               before=list(self.finger.trail)[-3:])
-        self.lag_last = now
+        self.lag_last, self.waited = now, waited()
 
     def stall_ms(self, start: float, end: float) -> int:
         """The longest stall of the interface that falls into this time."""
@@ -303,6 +322,7 @@ class Driver:
         if self.fidget.doing:
             if not self.fidget.visit():
                 self.wait_until = time.monotonic() + 1.5
+                self.last_state = None      # a series that began meanwhile counts too
             return
         if self.finger.busy:
             return
@@ -317,6 +337,8 @@ class Driver:
             if now >= self.fidget_at:
                 self.fidgets -= 1
                 self.fidget_at = now + random.uniform(0.15, 1.2)
+                # Whatever comes next has to see first what this press did.
+                self.wait_until = max(self.wait_until, now + 1)
                 self.fidget.guest()
             return
         if now >= self.wait_until:
@@ -547,6 +569,7 @@ def run(minutes: float, source: Path, into: str = "") -> int:
 
     from booth.backend import build_backend  # noqa: PLC0415
     from booth.health import health  # noqa: PLC0415
+    from booth.later import wait_for_writes  # noqa: PLC0415
     from booth.ui import theme  # noqa: PLC0415
     from booth.ui.app import _shutdown, _stage_factor, heartbeat  # noqa: PLC0415
     from booth.ui.window import RESTART_CODE, MainWindow  # noqa: PLC0415
@@ -607,6 +630,7 @@ def run(minutes: float, source: Path, into: str = "") -> int:
                                         f"--into {folder.name}\n", encoding="utf-8")
     _shutdown(backend)
     # It holds the PIN and the key, and nobody needs it any more.
+    wait_for_writes()
     (folder / "config.json").unlink(missing_ok=True)
     return code
 
@@ -686,7 +710,8 @@ def report(folder: Path) -> int:
     hangs = kinds.get("hang", [])
     if hangs:
         worst = max(hangs, key=lambda e: e["ms"])
-        print(f"Anzeige: {len(hangs)} Mal länger als eine Sekunde gestanden, am längsten "
+        print(f"Anzeige: {len(hangs)} Mal länger als eine halbe Sekunde gestanden, davon "
+              f"{sum(e['ms'] > 1000 for e in hangs)} Mal länger als eine ganze, am längsten "
               f"{worst['ms'] / 1000:.1f} s um {clock(worst['at'])} "
               f"({worst.get('host') or worst.get('state')})")
     tenth = max(1, len(series) // 10)

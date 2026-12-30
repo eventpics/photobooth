@@ -395,7 +395,9 @@ class Fidget:
         self.doing, self.pause = doing, time.monotonic() + pause
 
     def _host_gear(self, _now: float) -> None:
-        if self.pin.isVisible():
+        if self.g.state != "idle":
+            self.doing = ""             # guests were faster, the gear is gone
+        elif self.pin.isVisible():
             self._to("pin")
         elif self.put_away():
             self.pause = time.monotonic() + 0.4

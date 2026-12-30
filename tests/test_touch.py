@@ -20,15 +20,16 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPointF, Qt
+from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
 from PySide6.QtWidgets import QApplication, QPushButton
 
 app = QApplication([])
 
 import booth.backend as backend_module
 from booth.hardware.light import NoLight
-from booth.ui import guest, scan, settings, theme, window
+from booth.later import later, wait_for_writes
+from booth.ui import guest, pictures, scan, settings, theme, window
 
 theme.load_fonts()
 
@@ -150,6 +151,7 @@ def until(done, seconds: float = 8.0) -> bool:
 
 
 def on_disk() -> dict:
+    wait_for_writes()
     return json.loads(stored.read_text(encoding="utf-8"))
 
 
@@ -196,6 +198,123 @@ check(g.format_zoom.isHidden() and session.chosen_layout == tiles[3].layout_id,
 turn(0.6)
 tap(tiles[3])
 check(g.format_zoom.isHidden(), "zweimal langsam tippen macht nichts groß")
+
+# -- the memory card is slow, the screen is not ----------------------------------------
+class Paints(QObject):
+    """Counts how often a widget is painted."""
+
+    count = 0
+
+    def eventFilter(self, _widget, event) -> bool:  # noqa: N802
+        self.count += event.type() == QEvent.Type.Paint
+        return False
+
+
+check(until(lambda: all(t.layout_id in g._tiles for t in tiles)), "jede Kachel hat ihr Blatt")
+# Unlike the one of the box, the stand-in for the live image is painted by Qt,
+# and takes the tiles above it along.
+g.preview.hide()
+turn(0.3)
+paints = Paints()
+for tile in tiles:
+    tile.installEventFilter(paints)
+turn(0.5)
+check(paints.count == 0, "Kacheln werden nur neu gemalt, wenn sich etwas ändert")
+tap(tiles[1])
+turn(0.1)
+check(paints.count > 0, "und dann auch wirklich")
+for tile in tiles:
+    tile.removeEventFilter(paints)
+g.preview.show()
+
+
+def longest_pause(done, seconds: float = 8.0) -> float:
+    """How long the interface was away at the worst, until `done`."""
+    worst, last, end = 0.0, time.monotonic(), time.monotonic() + seconds
+    while not done():
+        app.processEvents()
+        now = time.monotonic()
+        worst, last = max(worst, now - last), now
+        if now > end:
+            return seconds
+        time.sleep(0.005)
+    return worst
+
+
+photos = work / "photos"
+photos.mkdir()
+for i, shape in enumerate(((3000, 2000), (3000, 2000), (1000, 1500))):
+    picture = QImage(*shape, QImage.Format.Format_RGB32)
+    picture.fill(QColor("#C02020"))
+    # A frame of another colour shows whether anything was cut off or squeezed.
+    painter = QPainter(picture)
+    painter.fillRect(shape[0] // 10, shape[1] // 10, shape[0] * 8 // 10, shape[1] * 8 // 10,
+                     QColor("#2040C0"))
+    painter.end()
+    picture.save(str(photos / f"photo-{i}.jpg"))
+
+read = pictures._decode
+
+
+def slow_card(*key):
+    time.sleep(0.4)
+    return read(*key)
+
+
+pictures._decode = slow_card
+g._show_gallery([photos / "photo-0.jpg", photos / "photo-1.jpg", photos / "photo-2.jpg"])
+shown = lambda: sum(1 for key in pictures._cache if key[0].startswith(str(photos)))  # noqa: E731
+worst = longest_pause(lambda: shown() == 3)
+check(shown() == 3 and worst < 0.2,
+      f"drei Fotos von einer langsamen Karte, längste Pause {worst * 1000:.0f} ms")
+
+card = g.picture_card
+g._view_picture(photos / "photo-0.jpg")
+turn()
+first = card.picture.grab().toImage()
+check(first.pixelColor(first.width() // 2, first.height() // 2) == QColor("#2040C0")
+      or first.pixelColor(first.width() // 2, first.height() // 2).blue() > 150,
+      "ein Foto steht sofort groß da, erst aus der kleinen Fassung")
+until(lambda: shown() == 4)
+turn(0.05)
+large = card.picture.grab().toImage()
+edge = [large.pixelColor(large.width() * x // 100, large.height() * y // 100)
+        for x, y in ((3, 50), (97, 50), (50, 3), (50, 97))]
+check(all(c.red() > 150 and c.blue() < 90 for c in edge),
+      "und dann scharf, mit allen vier Rändern")
+g.picture_overlay.close_overlay()
+pictures._decode = read
+
+later(lambda: time.sleep(0.5))              # the card is busy with a photograph
+began = time.monotonic()
+backend.events.add("Zuerst")
+backend.set_idle_light(0.31)
+backend.events.add("Danach")
+gone = time.monotonic() - began
+check(gone < 0.1, f"Speichern hält niemanden auf ({gone * 1000:.0f} ms)")
+check(on_disk()["gpio"]["light_idle_duty"] == 0.31, "und gespeichert ist es trotzdem")
+lines = [line.split("\t")[2] for line
+         in backend.events.path.read_text(encoding="utf-8").splitlines()]
+check(lines[-3] == "Zuerst" and "31 %" in lines[-2] and lines[-1] == "Danach",
+      "die Meldungen stehen in ihrer Reihenfolge da")
+
+sheet = backend.sheet_base(tiles[0].layout_id, draw=False)
+whole = sheet.stat().st_size
+sheet.write_bytes(sheet.read_bytes()[:whole // 2])      # unplugged while it was written
+del g._tiles[tiles[0].layout_id]
+check(until(lambda: tiles[0].layout_id in g._tiles and sheet.stat().st_size == whole),
+      "ein halbes Blatt nach einem Stromausfall wird neu gezeichnet")
+
+asked = []
+sync, g._sync_formats = g._sync_formats, lambda: asked.append(1)
+s.open()
+backend.guests_allowed.clear()
+turn(0.3)
+check(not asked, "hinter den Einstellungen ruht die Startseite")
+win.back_to_guests()
+turn(0.15)
+check(asked, "und danach ist sie wieder da")
+g._sync_formats = sync
 
 # -- the order of the guests' row ------------------------------------------------------
 session.choose_layout(next(c.id for c in session.available_choices() if c.design == "sand"))

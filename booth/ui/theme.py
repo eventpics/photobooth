@@ -12,7 +12,7 @@ import logging
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
 
 from booth import palette
@@ -143,8 +143,9 @@ def tone_of(bild) -> QColor:
     Smooth, or Qt picks one pixel instead of averaging: a disco sheet with a
     bright spark in the corner counted as pale.
     """
-    return bild.toImage().scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
-                                 Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
+    image = bild if isinstance(bild, QImage) else bild.toImage()
+    return image.scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
 
 
 def place_on(sheet: QColor) -> QColor:

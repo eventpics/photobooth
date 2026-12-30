@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPainterPath, QPen, Q
 from PySide6.QtWidgets import QWidget
 
 from . import theme
+from .pictures import part
 from .widgets import paint_shadow
 
 #: Paper with nothing drawn on it yet, and what a place on it looks like. As
@@ -43,7 +44,7 @@ def paint_template(p: QPainter, sheet: QRectF, layout: dict[str, Any],
     the pictures, and there will be a face there.
 
     `photo` hands over the pictures that have been taken already, by number
-    and for a box of that size.
+    and for a box of that size. An empty one is on its way.
     """
     def artwork() -> None:
         if picture is None or picture.isNull():
@@ -84,7 +85,7 @@ def paint_template(p: QPainter, sheet: QRectF, layout: dict[str, Any],
                 outline = QPainterPath()
                 outline.addRoundedRect(box, corner, corner)
                 p.setClipPath(outline)
-            p.drawPixmap(box, shot, QRectF(shot.rect()))
+            p.drawPixmap(box, shot, part(shot, box))
             p.restore()
             continue
         p.setPen(Qt.PenStyle.NoPen)
@@ -92,7 +93,7 @@ def paint_template(p: QPainter, sheet: QRectF, layout: dict[str, Any],
         p.drawRoundedRect(box, 0 if over else corner, 0 if over else corner)
         # Numbered, because whoever looks at a sheet for four pictures wants
         # to know which place the next one goes into.
-        if min(box.width(), box.height()) >= 14:
+        if shot is None and min(box.width(), box.height()) >= 14:
             p.setPen(PLACE_INK)
             p.setFont(theme.font(min(figure, box.height() * share), bold=True))
             p.drawText(box, int(Qt.AlignmentFlag.AlignCenter), str(i + 1))
