@@ -571,6 +571,10 @@ g.format_zoom.close_overlay()
 for i, text in enumerate(spoken_errors()):
     g._toast(text)
     look(f"meldung {i + 1}", picture=i == 0)
+# A host may pick a pale text for a pale page. The messages do not go along.
+theme.apply({"background": "#FFFFFF", "text": "#FFFFFF"})
+look("meldung bei eigenen farben", target=g.toast)
+theme.apply(backend.config)
 g.toast.hide()
 
 # -- PIN and settings ----------------------------------------------------------

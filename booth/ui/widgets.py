@@ -509,9 +509,12 @@ TOAST_LIFT = 230
 class Toast(QWidget):
     """A short message that disappears by itself.
 
-    Dark on light, not light on light. This says something went wrong, and
-    the guest is standing two metres away looking at a bright screen, so it
-    is the size of something meant to be read from there.
+    White on a dark plate, whatever colours the host has picked. It used to
+    take the two colours of the page the other way round: a white plate in
+    the dark scheme, and white on white for a pale text on a pale ground.
+    This says something went wrong, and the guest is standing two metres away
+    looking at a bright screen, so it is the size of something meant to be
+    read from there.
     """
 
     def __init__(self, parent: QWidget) -> None:
@@ -540,10 +543,10 @@ class Toast(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.BONE)
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1))    # sets it off from a dark page
+        p.setBrush(theme.GLASS)
         p.drawRoundedRect(rect, 16, 16)
-        p.setPen(theme.INK)
+        p.setPen(QColor("#FFFFFF"))
         p.setFont(self.font_)
         p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.text)
         p.end()
