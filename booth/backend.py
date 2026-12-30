@@ -29,6 +29,7 @@ from booth.hardware.system import SystemMonitor
 from booth.layouts import build_layouts
 from booth.admin import AdminAuth
 from booth.choices import Choice
+from booth.drift import Drift
 from booth.session import BoothSession
 from booth.journal import Journal
 from booth.usb import UsbTarget
@@ -307,6 +308,8 @@ class Backend:
     mock: bool
     printer_ok: Callable[[], bool]
     printer_state: Callable[[], dict[str, Any]]
+    #: Whether the pictures still fit the calibration, see drift.py.
+    drift: Drift
     workers: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     #: Which settings each format's preview sheet on the card was drawn with.
@@ -766,6 +769,7 @@ class Backend:
                 except Exception as exc:  # noqa: BLE001 - report per step
                     log.exception("Calibration step %s failed", name)
                     result[name] = {"error": str(exc) or exc.__class__.__name__}
+            seen = self._look()
         finally:
             self.session._set_light(self.idle_light())
         for name, label, missed in (("exposure", "Belichtung", "kam nicht zur Ruhe"),
@@ -789,6 +793,8 @@ class Backend:
             self.events.add("Aufnahmelicht eingestellt: {} % statt {} %".format(
                 round(licht["after"] * 100), round(licht["before"] * 100)), "good")
         if exposure.get("settled"):
+            self._calibrate_step("Licht im Raum wird gemessen")
+            time.sleep(max(ramp_s, 0.3))
             # Kept beside the values in use, so that the settings can say
             # what is normal for this room, and find the way back to it.
             camera_cfg = self.config.section("camera")
@@ -800,11 +806,23 @@ class Backend:
                 # What was not found is not a measurement, even though a value
                 # is still in use.
                 "sharp": sharp or not camera.has_autofocus,
-                "lamp": lamp}
+                "lamp": lamp,
+                # For drift.py: the same view once with the light of the
+                # photographs and once without.
+                "look": {**seen, "room": camera.current_lux(), "usual": None} if seen else None}
             if not sharp:
                 camera_cfg["measured"]["lens_position"] = None
+                if seen:
+                    camera_cfg["measured"]["look"]["sharp"] = None
         self.config.save()
         return {"ok": True, **result}
+
+    def _look(self) -> dict[str, float | None] | None:
+        try:
+            return self.camera.look()
+        except Exception:  # noqa: BLE001 - the calibration stands without it
+            log.exception("Could not look at the calibrated picture")
+            return None
 
     def test_shot(self, countdown_s: float = 3.0) -> dict[str, Any]:
         result = self.session.test_shot(countdown_s)
@@ -855,6 +873,20 @@ class Backend:
             elif jetzt["printer"] is False:
                 self.events.add("Drucker abgesteckt", "warn")
         self._conn_seen = jetzt
+
+    DRIFTED = {"dark": "Die Fotos werden zu dunkel, es ist weniger Licht da als beim Einmessen",
+               "bright": "Die Fotos werden zu hell, es ist mehr Licht da als beim Einmessen",
+               "blurred": "Die Fotos werden unscharf, bitte die Linse ansehen"}
+
+    def _note_drift(self, drift: dict[str, Any]) -> None:
+        """Once when it begins and once when it is over, never every three seconds."""
+        what, calibrated = drift["what"], (self.measured() or {}).get("at")
+        before, since = getattr(self, "_drift_noted", ("", calibrated))
+        if what and what != before:
+            self.events.add(self.DRIFTED[what], "warn")
+        elif before and not what and since == calibrated and not drift["accepted"]:
+            self.events.add("Die Fotos passen wieder zum Einmessen", "good")
+        self._drift_noted = (what, calibrated)
 
     def reload_light(self) -> dict[str, Any]:
         """Rebuild the lamp after the settings switched to a different kind.
@@ -1074,20 +1106,16 @@ class Backend:
         if self.journal is not None:
             data["eventpics"]["queue"] = self.journal.stats("eventpics")
         self._verbindungen_merken(data)
-        # Calibrated once means: correct only as long as the light stays.
-        # If it gets markedly brighter - daylight instead of evening light,
-        # the ceiling light switched on - every picture is overexposed, and on
-        # screen that only shows once the guests have already been
-        # photographed. Only "brighter" can be said with confidence: the
-        # measurement was taken under the capture light, and usually only the
-        # weaker modelling light is burning now.
-        # Not during a shot: the camera is switching modes then.
+        # Calibrated once means: correct only as long as the light stays, see
+        # drift.py. The room is only looked at while nobody poses in it and
+        # nobody turns the light up and down in the settings.
         lux_now = None
         if self.session.state in ("idle", "await", "review", "done"):
             lux_now = getattr(self.camera, "current_lux", lambda: None)()
-        controls = self.config.section("camera").get("controls", {})
-        data["light"] = {"lux": lux_now, "calibrated_lux": controls.get("calibrated_lux"),
-                         "auto": bool(controls.get("ae_enable"))}
+            if lux_now and self.session.state == "idle" and self.guests_allowed.is_set():
+                self.drift.room(lux_now)
+        data["light"] = {"lux": lux_now, "drift": self.drift.state()}
+        self._note_drift(data["light"]["drift"])
         if self.usb is not None:
             self.usb.poll_presence()
             usb_status = self.usb.status()
@@ -1364,6 +1392,10 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
     gpio.on_press(_on_button)
 
     auth = AdminAuth(config)
+    drift = Drift(config)
+    camera.on_look = drift.photo
+    if hasattr(camera, "lamp"):
+        camera.lamp = session._light_value      # the stand-in has no eyes of its own
 
     return Backend(config=config, camera=camera, gpio=gpio, leds=leds, light=light,
                    sysmon=sysmon,
@@ -1371,7 +1403,7 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
                    session=session, auth=auth, capture_dir=capture_dir,
                    base_dir=base_dir, mock=use_mock,
                    printer_ok=lambda: bool(printer_state()["ready"]),
-                   printer_state=printer_state,
+                   printer_state=printer_state, drift=drift,
                    workers=workers, notes=notes, guests_allowed=guests_allowed,
                    previews=previews)
 

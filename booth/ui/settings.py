@@ -31,6 +31,7 @@ from .controls import (AlignControl, Card, ChoiceControl, ChoiceTile, ChooserOve
                        button, field, grid, hairline, label, set_on, setting_row, stacked,
                        step_head, style, tile_rows, touch_scrolling)
 from .keyboard import KeyboardOverlay
+from .notice import WORDS, explained
 from .scan import ScanScreen
 from .figures import StepArrow, StepScreen, UploadFigure
 from .shot import ShotScreen, fraction
@@ -455,6 +456,20 @@ class SettingsScreen(QWidget):
         if page == "picture":
             self._compose_soon(0)
             self._load_swatches()
+
+    def ask_to_calibrate(self, what: str) -> None:
+        """Straight from the notice on the start screen to what it is about."""
+        self.go("capture")
+        found = self.backend.measured() or {}
+        self.confirm.ask(
+            WORDS[what].title,
+            explained(what, self.backend.drift.state()["stops"], clock(found.get("at", 0))),
+            "Jetzt einmessen", lambda: self._open_shot("calibrate"),
+            cancel="So lassen", on_cancel=self._leave_it, danger=False)
+
+    def _leave_it(self) -> None:
+        self.backend.drift.accept()
+        self.close_screen()
 
     def _back(self) -> None:
         if self.page == "capture" and self.light_moved \
@@ -1780,12 +1795,13 @@ class SettingsScreen(QWidget):
         such = self.controls.get("gpio.light_auto_search")
         if such is not None:
             such.setChecked(bool(self.data["values"].get("gpio.light_auto_search")))
-        self.measured_line.say(*self._measured_in_words(gemessen, controls))
+        self.measured_line.say(*self._measured_in_words(
+            gemessen, controls, self.backend.drift.state()["what"]))
         self._use_light("capture" if self.capture_light else "idle")
 
     @staticmethod
-    def _measured_in_words(found: dict[str, Any] | None,
-                           controls: dict[str, Any]) -> tuple[str, QColor]:
+    def _measured_in_words(found: dict[str, Any] | None, controls: dict[str, Any],
+                           wrong: str = "") -> tuple[str, QColor]:
         if found is None:
             if controls.get("calibrated_lux") is None:
                 return "Noch nicht eingemessen.", theme.WARN
@@ -1795,6 +1811,8 @@ class SettingsScreen(QWidget):
         if found["changed"]:
             return (f"Eingemessen {wann}, seitdem ist das Licht beim Foto verstellt. "
                     "Bitte neu einmessen.", theme.WARN)
+        if wrong:
+            return f"Eingemessen {wann}, seitdem {WORDS[wrong].since}", theme.WARN
         if not found.get("lamp", True):
             return (f"Eingemessen {wann}, aber ohne die Leuchte. Bitte noch einmal, sobald "
                     "sie an ist.", theme.WARN)

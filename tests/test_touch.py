@@ -766,6 +766,76 @@ check("gpio.light_capture_duty" not in s.controls and s.light_ctl.isHidden(),
 nudge("camera.exposure_bias_ev", 1)
 check(controls["exposure_bias_ev"] == 0.0, "die Helligkeit der Fotos lässt sich weiter stellen")
 backend.light = lamp
+s.close_screen()
+turn()
+
+# -- the light has gone since the calibration ------------------------------------------
+backend.camera.look = lambda: {"lux": 313.0, "high": 80.0, "sharp": 0.9}
+backend.camera.current_lux = lambda: 200.0
+backend.calibrate(tune_light=False)
+kept = backend.config.section("camera")["measured"]["look"]
+check(kept["lux"] == 313.0 and kept["room"] == 200.0,
+      "das Einmessen merkt sich das Licht im Foto und das Licht im Raum")
+
+
+def at_the_notice():
+    """What a finger in the corner of the live picture would touch."""
+    return win.stage.childAt(g.notice.mapTo(win.stage, g.notice.rect().center()))
+
+
+def photographed(light: float, times: int = 3) -> None:
+    """Pictures in so much light, and what the start screen makes of them."""
+    for _ in range(times):
+        backend.camera.on_look({"lux": 313.0 * light, "high": 80.0 * light, "sharp": 0.9})
+    g._on_status({**backend.status(), "usb": {"present": True}})
+    turn()
+
+
+def to_the_question() -> dict:
+    """Tap the notice, type the PIN, and give back the buttons that are there."""
+    click(g.notice)
+    turn()
+    check(win.pin.isVisible(), "ein Tipp darauf fragt nach der PIN")
+    for digit in backend.config.section("booth")["pin"]:
+        click(win.pin, win.pin.key_rects[digit].center())
+    check(until(s.confirm.isVisible), "danach steht die Frage da")
+    return {each.text(): each for each in s.confirm.panel.findChildren(QPushButton)
+            if each.isVisible()}
+
+
+photographed(0.9)
+check(at_the_notice() is not g.notice, "passen die Fotos, steht auf der Startseite nichts")
+photographed(0.45)
+check(at_the_notice() is g.notice and g.notice.lines[0] == "Fotos zu dunkel",
+      "sind sie nur halb so hell, steht links unten im Livebild „Fotos zu dunkel“")
+g._on_status({**backend.status(), "usb": {"present": False}})
+check(at_the_notice() is not g.notice, "fehlt der Stick, ist nur das zu sehen")
+photographed(0.45)
+asked = to_the_question()
+check(s.page == "capture" and "seitdem ist es dunkler" in s.measured_line.words.text(),
+      "auf der Seite dahinter steht es auch")
+click(asked["So lassen"])
+turn()
+photographed(0.45, times=1)
+check(not s.isVisible() and at_the_notice() is not g.notice,
+      "„So lassen“ führt zurück, und der Hinweis ist weg")
+photographed(0.2)
+check(at_the_notice() is g.notice, "wird es noch einmal viel dunkler, kommt er wieder")
+click(to_the_question()["Jetzt einmessen"])
+turn()
+check(s.shot.isVisible() and s.shot.mode == "calibrate", "„Jetzt einmessen“ öffnet das Einmessen")
+backend.calibrate(tune_light=False)
+s._calibrated("")
+s.shot.close_screen()
+check(s.measured_line.words.text().startswith("Passt."), "danach steht wieder „Passt“ da")
+s.close_screen()
+photographed(1.0)
+check(at_the_notice() is not g.notice, "und die Startseite ist wieder leer")
+said = [each["text"] for each in backend.events.recent(12)]
+check(sum("zu dunkel" in each for each in said) == 2
+      and not any("passen wieder" in each for each in said),
+      "in den Meldungen steht es zweimal, einmal für jedes Mal")
+s.open()
 
 # -- the gallery -----------------------------------------------------------------------
 backend.config.section("eventpics")["enabled"] = True

@@ -110,6 +110,25 @@ def waited() -> tuple[float, float, int]:
         return 0.0, 0.0, 0
 
 
+def brought_in() -> tuple[int, int]:
+    """What the whole box has fetched into its memory since it was switched on.
+
+    Megabytes read from the cards, and megabytes unpacked from the swap, which
+    here lies compressed in the memory itself and is much faster.
+    """
+    found = {"pgpgin": 0, "pswpin": 0}
+    try:
+        with open("/proc/vmstat", encoding="ascii") as fh:
+            for line in fh:
+                name, _, value = line.partition(" ")
+                if name in found:
+                    found[name] = int(value)
+    except (OSError, ValueError):
+        pass
+    unpacked = found["pswpin"] * 4 // 1024
+    return found["pgpgin"] // 1024 - unpacked, unpacked
+
+
 class Record:
     """One line for everything that happened."""
 
@@ -117,8 +136,14 @@ class Record:
         self.path = folder / "log.jsonl"
 
     def write(self, event: str, **more) -> None:
+        from booth.later import later  # noqa: PLC0415
+
         line = json.dumps({"at": round(time.time(), 1), "event": event, **more},
                           ensure_ascii=False)
+        # Not on the interface's thread, or the test finds hangs of its own making.
+        later(lambda: self._append(line))
+
+    def _append(self, line: str) -> None:
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
         print(line, flush=True)
@@ -132,9 +157,14 @@ class Driver:
     RESTLESS, HOSTS = 0.45, 0.22
     #: A press this late is one the guests notice.
     HANG_S = 0.5
+    #: With --dusk the lamp plays the daylight: from this part of the test on
+    #: it shines so much brighter than the booth asks for. Soon that is gone.
+    #: The booth has to notice, and a host has to get from there to a new
+    #: calibration.
+    DAYLIGHT = ((0.0, 0.65), (0.1, 0.0))
 
     def __init__(self, app, window, backend, record: Record, folder: Path,
-                 minutes: float, already: float = 0.0) -> None:
+                 minutes: float, already: float = 0.0, dusk: bool = False) -> None:
         from PySide6.QtCore import QTimer  # noqa: PLC0415
 
         from tools.stress_fingers import Errors, Fidget, Finger, tame  # noqa: PLC0415
@@ -147,7 +177,7 @@ class Driver:
         self.fidget = Fidget(window, backend, record, self.finger, folder)
         self.fidget.measured = (folder / "measured.json").exists()
         #: A short test is the same evening with everything closer together.
-        self.squeeze = minutes / WHOLE
+        self.minutes, self.squeeze = minutes, minutes / WHOLE
         self.begun = time.monotonic() - already * 60
         self.phase = -1
         self.phase_ends = 0.0
@@ -186,6 +216,9 @@ class Driver:
                 self.captures.append((start, time.monotonic()))
 
         backend.camera.capture_still = timed_capture
+        self.dusk, self.daylight, self.said, self.said_at = dusk, 0.0, "", 0.0
+        shine = backend.light.set
+        backend.light.set = lambda duty: shine(min(1.0, duty + self.daylight))
         send = backend.eventpics.upload
 
         def upload(*args, **more):
@@ -203,7 +236,7 @@ class Driver:
         #: Where every thread stands while the interface does not answer.
         self.stacks = (folder / "hangs.txt").open("a", encoding="utf-8")
         self.watched_from = 0.0
-        self.waited = waited()
+        self.waited, self.brought_in = waited(), brought_in()
         self.lag_timer = QTimer()
         self.lag_timer.timeout.connect(self._lag)
         self.lag_timer.start(20)
@@ -213,6 +246,8 @@ class Driver:
 
     # -- measuring ---------------------------------------------------------------------
     def _lag(self) -> None:
+        from booth.later import later  # noqa: PLC0415
+
         now = time.monotonic()
         late = now - self.lag_last
         if late > 0.12:
@@ -221,14 +256,15 @@ class Driver:
             # Written by a thread of the C library, so it comes even when
             # Python itself is stuck. As long as this is called it stays quiet.
             faulthandler.dump_traceback_later(self.HANG_S - 0.1, repeat=True, file=self.stacks)
-            self.watched_from = now
+            self.watched_from, self.brought_in = now, brought_in()
         if late > self.HANG_S:
-            self.stacks.write(f"^^^ {time.strftime('%H:%M:%S')} {late:.1f} s, "
-                              f"{self.g.state}\n\n")
-            self.stacks.flush()
+            says = f"^^^ {time.strftime('%H:%M:%S')} {late:.1f} s, {self.g.state}\n\n"
+            later(lambda: (self.stacks.write(says), self.stacks.flush()))
             at_work, queued, fetched = (b - a for a, b in zip(self.waited, waited()))
+            read, unpacked = (b - a for a, b in zip(self.brought_in, brought_in()))
             self.record.write("hang", ms=round(late * 1000), state=self.g.state,
                               at_work=round(at_work), queued=round(queued), fetched=fetched,
+                              read_mb=read, unpacked_mb=unpacked,
                               host=self.fidget.doing and (self.fidget.s.page or "start"),
                               before=list(self.finger.trail)[-3:])
         self.lag_last, self.waited = now, waited()
@@ -319,6 +355,7 @@ class Driver:
             self.since = now
         if now >= self.phase_ends and self.phase < len(EVENING):
             self._next_phase(now)
+        self._light(now)
         if self.fidget.doing:
             if not self.fidget.visit():
                 self.wait_until = time.monotonic() + 1.5
@@ -343,6 +380,20 @@ class Driver:
             return
         if now >= self.wait_until:
             self._press_on(state, now)
+
+    def _light(self, now: float) -> None:
+        """Take the daylight away and give it back, and write down what the booth says."""
+        if self.dusk and self.g.state == "idle" and not self.fidget.doing:
+            part = (now - self.begun) / 60 / self.minutes
+            light = [much for since, much in self.DAYLIGHT if part >= since][-1]
+            if light != self.daylight:
+                self.daylight = light
+                self.record.write("light", more=light)
+                self.b.set_idle_light(self.b.idle_light())
+        said = "" if self.g.notice.isHidden() else self.g.notice.what
+        if said != self.said and self.g.state == "idle" and self.b.guests_allowed.is_set():
+            self.said, self.said_at = said, now
+            self.record.write("notice", says=said, drift=self.b.drift.state())
 
     def _follow(self, state: str, previous: str | None, now: float) -> None:
         """Keep the books: where a series begins, and what became of it."""
@@ -382,6 +433,9 @@ class Driver:
                 self._measure_first(now)
             elif g.camera_lost():
                 return
+            elif self.said and now - self.said_at > 180 * min(1.0, 4 * self.squeeze):
+                self.said_at = now              # the guests have seen it for a while
+                self.fidget.go_in("notice")
             elif self.template and not self.rush and random.random() < self.HOSTS:
                 self.template = ""              # one visit, then a group again
                 self.fidget.go_in("wander")
@@ -437,14 +491,14 @@ class Driver:
             "series", n=self.series, phase=EVENING[min(self.phase, len(EVENING) - 1)][1],
             template=self.template, result=self.result, restless=self.restless,
             seconds=round(now - self.series_start, 1), redos=self.redos,
-            shots=[{key: info.get(key) for key in ("file", "duration_ms", "save_ms")}
+            shots=[{key: info.get(key) for key in ("file", "duration_ms", "save_ms", "look")}
                    for info in self.shots],
             stalls_ms=[self.stall_ms(a, b) for a, b in self.captures],
             rss_mb=rss_mb(), free_mb=memory.get("MemAvailable"),
             swap_mb=memory.get("SwapTotal", 0) - memory.get("SwapFree", 0),
             cma_mb=memory.get("CmaFree"), temp=system.temperature(), cpu=system.cpu_percent(),
             throttled=throttled(), lamp=self.b.light.note,
-            lux=(self.g.status.get("light") or {}).get("lux"),
+            lux=(self.g.status.get("light") or {}).get("lux"), drift=self.b.drift.state(),
             widgets=len(self.app.allWidgets()), threads=threading.active_count(),
             files=sum(handles.values()), kinds_of_files=dict(handles.most_common(6)),
             memory=memory_kinds(),
@@ -528,8 +582,8 @@ def own_config(source: Path, folder: Path) -> Path:
     data.setdefault("eventpics", {})["link_store"] = str(folder / "links.json")
     if (folder / "measured.json").exists():
         # The second half of a test that was interrupted.
-        data.setdefault("camera", {})["controls"] = json.loads(
-            (folder / "measured.json").read_text(encoding="utf-8"))
+        data.setdefault("camera", {}).update(json.loads(
+            (folder / "measured.json").read_text(encoding="utf-8")))
     path = folder / "config.json"
     path.touch(mode=0o600)
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -563,7 +617,7 @@ def notice(stage, minutes: float):
     return says
 
 
-def run(minutes: float, source: Path, into: str = "") -> int:
+def run(minutes: float, source: Path, into: str = "", dusk: bool = False) -> int:
     from PySide6.QtCore import Qt, QTimer  # noqa: PLC0415
     from PySide6.QtWidgets import QApplication  # noqa: PLC0415
 
@@ -618,7 +672,7 @@ def run(minutes: float, source: Path, into: str = "") -> int:
     record.write("start", minutes=minutes, rss_mb=rss_mb(), throttled=throttled())
     drivers: list[Driver] = []      # held here, or Python would take it down
     QTimer.singleShot(int(8000 * min(1.0, 4 * minutes / WHOLE)) + 2000, lambda: drivers.append(
-        Driver(app, window, backend, record, folder, minutes, already)))
+        Driver(app, window, backend, record, folder, minutes, already, dusk)))
     code = app.exec()
     if drivers and code:
         drivers[0].write_presses()
@@ -626,8 +680,8 @@ def run(minutes: float, source: Path, into: str = "") -> int:
         # The booth healed itself, as it would on any other evening. The test
         # goes on where it was.
         record.write("restarted", why=(backend.events.last() or {}).get("text"))
-        (ROOT / ".run-once").write_text(f"stress-test --minutes {minutes:g} "
-                                        f"--into {folder.name}\n", encoding="utf-8")
+        (ROOT / ".run-once").write_text(f"stress-test --minutes {minutes:g} --into {folder.name}"
+                                        + (" --dusk" if dusk else "") + "\n", encoding="utf-8")
     _shutdown(backend)
     # It holds the PIN and the key, and nobody needs it any more.
     wait_for_writes()
@@ -727,6 +781,19 @@ def report(folder: Path) -> int:
     temps = [e["temp"] for e in series if e["temp"]]
     print(f"Temperatur: höchstens {max(temps, default=0):.0f} °C, "
           f"Meldungen zum Strom: {', '.join(sorted({e['throttled'] for e in series}))}")
+    for e in kinds.get("light", []):
+        print(f"Gespieltes Tageslicht: ab {clock(e['at'])} "
+              + (f"{round(100 * e['more'])} % mehr aus der Leuchte" if e["more"] else "weg"))
+    for e in kinds.get("notice", []):
+        print(f"Hinweis auf der Startseite: um {clock(e['at'])} "
+              + (f"„{e['says']}“, erwartet {e['drift']['stops']} Blenden"
+                 if e["says"] else "wieder weg"))
+    light = kinds.get("light", [])
+    for before, e in zip(light, light[1:]):
+        says = "dark" if e["more"] < before["more"] else "bright"
+        if not any(each["says"] == says and each["at"] > e["at"]
+                   for each in kinds.get("notice", [])):
+            wrong.append(f"{clock(e['at'])} das Licht war anders, und die Box hat es nicht gemerkt")
     lamp = [f"{clock(e['at'])} {e['lamp']}" for e in series if e["lamp"]]
     print(f"Leuchte: {'immer verbunden' if not lamp else f'{len(lamp)} Mal gestört'}")
     wrong += lamp
@@ -787,11 +854,13 @@ def main() -> int:
                         help="Dauer, sonst acht Stunden")
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     parser.add_argument("--into", default="", help="setzt einen unterbrochenen Test fort")
+    parser.add_argument("--dusk", action="store_true",
+                        help="die Leuchte spielt Tageslicht, das zwischendurch verschwindet")
     parser.add_argument("--report", action="store_true",
                         help="zeigt, was beim letzten Test herauskam")
     args = parser.parse_args()
     if not args.report:
-        return run(args.minutes, args.config, args.into)
+        return run(args.minutes, args.config, args.into, args.dusk)
     tests = sorted(p.parent for p in TESTS.glob("*/log.jsonl"))
     if not tests:
         print("Es gab noch keinen langen Test.")

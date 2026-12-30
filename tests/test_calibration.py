@@ -165,10 +165,10 @@ class FakeSensor:
         self._next_frame()
         return dict(self.now)
 
-    def capture_array(self, _name, wait=False):
+    def capture_arrays(self, _names, wait=False):
         self._next_frame()
         self.taken.append(self.lens)
-        return photograph(self.lens, self.scene(len(self.taken), self.lens))
+        return [photograph(self.lens, self.scene(len(self.taken), self.lens))], dict(self.now)
 
     @staticmethod
     def wait(job, timeout):

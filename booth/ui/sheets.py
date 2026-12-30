@@ -15,6 +15,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QMouseEvent, QPainter, Q
 from PySide6.QtWidgets import QWidget
 
 from . import theme
+from .notice import WORDS, what_is_wrong
 from .widgets import Button, Panel, Picture, SvgView, Label, place, put, qr_svg
 
 SHADOW = QColor(60, 50, 35)
@@ -180,11 +181,10 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
     usb = status.get("usb") or {}
     cards = []
     ok = bool(status.get("camera_ok"))
-    light = status.get("light") or {}
-    lux, calibrated = light.get("lux"), light.get("calibrated_lux")
-    too_bright = bool(ok and not light.get("auto") and lux and calibrated and lux > 3 * calibrated)
-    if too_bright:
-        cards.append(("Kamera", "warn", "zu hell", "neu einmessen"))
+    wrong = what_is_wrong(status) if ok else ""
+    if wrong:
+        cards.append(("Kamera", "warn", WORDS[wrong].short,
+                      "Leuchte einschalten" if wrong == "lamp" else "neu einmessen"))
     else:
         cards.append(("Kamera", "ok" if ok else "bad", "bereit" if ok else "fehlt",
                       "Livebild läuft" if ok else "kein Bild"))

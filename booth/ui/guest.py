@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QAbstractButton, QWidget
 from booth.session import MAX_COPIES, BoothSession, BoothSettings
 
 from . import theme
+from .notice import Notice, what_is_wrong
 from .pictures import aspect, fetcher, for_screen, picture
 from .preview import create_preview
 from .sheets import LightCard, NoteOverlay, Overlay, PictureCard, StatusCard, overall
@@ -490,12 +491,13 @@ class _Bridge(QObject):
 
 
 class GuestScreen(QWidget):
-    def __init__(self, parent: QWidget, backend, on_settings=None) -> None:
+    def __init__(self, parent: QWidget, backend, on_settings=None, on_notice=None) -> None:
         super().__init__(parent)
         self.setFixedSize(theme.STAGE_W, theme.STAGE_H)
         self.backend = backend
         self.session: BoothSession = backend.session
         self.on_settings = on_settings
+        self.on_notice = on_notice
         #: Called on every change of state: (new, previous).
         self.on_state_change = None
 
@@ -596,6 +598,10 @@ class GuestScreen(QWidget):
             "dann geht es sofort weiter.")
         place(self.usb_banner, theme.STAGE_W / 2 - 540, theme.STAGE_H / 2 - 190, 1080, 380)
         self.usb_banner.hide()
+        #: The pictures no longer fit the calibration. Beside START and clear
+        #: of the gallery, which may take both sides of the screen.
+        self.notice = Notice(self, on_click=self._on_notice)
+        self.notice.move(PREVIEW[0] + 28, PREVIEW[1] + PREVIEW[3] - 28 - Notice.H)
 
         #: The sheet between two shots of a series, with the places still to
         #: be filled. Behind the enlarged picture, never over it.
@@ -1207,6 +1213,7 @@ class GuestScreen(QWidget):
         # nothing - it only puzzles.
         for w in self.bar:
             w.setVisible(state == "idle")
+        self._show_notice()
         self.abort_btn.setVisible(state in ABBRECHBAR)
         self.abort_btn.raise_()
         if state == "capturing" and previous != "capturing":
@@ -1865,6 +1872,10 @@ class GuestScreen(QWidget):
         if self.on_settings is not None:
             self.on_settings()
 
+    def _on_notice(self, what: str) -> None:
+        if self.on_notice is not None:
+            self.on_notice(what)
+
     def refresh_after_settings(self) -> None:
         """Back from the settings: re-read everything that may have changed."""
         self._sheets_failed.clear()
@@ -1881,6 +1892,21 @@ class GuestScreen(QWidget):
 
     def _toast(self, text: str) -> None:
         self.toast.show_text(text)
+
+    def _show_notice(self) -> None:
+        """What the host should see to, while the guests go on. Only on the start screen.
+
+        And only while nothing worse is up: without a stick or a camera there
+        are no pictures at all.
+        """
+        no_pictures = self.camera_lost() or (self.status.get("usb") or {}).get("present") is False
+        what = "" if self.state != "idle" or no_pictures else what_is_wrong(self.status)
+        if what:
+            self.notice.say(what)
+        if bool(what) == self.notice.isHidden():
+            self.notice.setVisible(bool(what))
+            if not what:
+                self.preview.update()       # it does not repaint itself, see above
 
     # -- State of the booth ---------------------------------------------------------
     def _status_loop(self) -> None:
@@ -1902,6 +1928,7 @@ class GuestScreen(QWidget):
             self.status_card.set_status(status)
         self.lamp.dot = {"ok": theme.OK, "warn": theme.WARN, "bad": theme.ERR}[overall(status)]
         self.lamp.update()
+        self._show_notice()
 
     def _blink(self) -> None:
         """A fault blinks, so it is noticed in passing too."""

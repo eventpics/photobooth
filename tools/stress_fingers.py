@@ -27,6 +27,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
 from shiboken6 import isValid
 
+from booth.later import later
 from booth.ui import theme
 from booth.ui.controls import SliderControl, style
 from booth.ui.preview import set_preview_background
@@ -136,11 +137,15 @@ class Finger:
 
 def picture(folder, name: str) -> None:
     """The screen as it is now, half the size."""
-    try:
-        subprocess.Popen(["grim", "-s", "0.5", "-l", "1", str(folder / f"{name}.png")],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
-        pass        # no grim, no picture
+    def take() -> None:
+        try:
+            subprocess.run(["grim", "-s", "0.5", "-l", "1", str(folder / f"{name}.png")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass        # no grim, no picture
+
+    # Even starting it means reading it from the card first.
+    threading.Thread(target=take, name="grim", daemon=True).start()
 
 
 class Errors(logging.Handler):
@@ -322,10 +327,10 @@ class Fidget:
             self._at_the_pin()
         else:
             self.something()
-            self.at_pin = self.finger.under is self.g.gear
+            self.at_pin = self.finger.under in (self.g.gear, self.g.notice)
 
     def _at_the_pin(self) -> None:
-        """The gear led here. A few digits that are wrong, or back."""
+        """The gear or the notice led here. A few digits that are wrong, or back."""
         if len(self.pin.entered) < 3 and random.random() < 0.4:
             self._key(random.choice("0123456789"))
         else:
@@ -359,7 +364,13 @@ class Fidget:
 
     # -- a host ----------------------------------------------------------------------------
     def go_in(self, what: str) -> None:
-        """Start a visit to the settings: "measure" or "wander"."""
+        """Start a visit to the settings: "measure", "notice" or "wander".
+
+        The first two calibrate the booth. "notice" gets there by way of what
+        the start screen says about the light.
+        """
+        self.home.setdefault("camera", {})["measured"] = \
+            self.b.config.section("camera").get("measured")     # it learns as it goes
         self.b.config.data = copy.deepcopy(self.home)
         self._wear_the_colours()
         self.visits += 1
@@ -401,13 +412,15 @@ class Fidget:
             self._to("pin")
         elif self.put_away():
             self.pause = time.monotonic() + 0.4
+        elif self.what == "notice" and not self.g.notice.isVisible():
+            self.doing = ""             # the light came back by itself
         else:
-            self.press(self.g.gear)
+            self.press(self.g.notice if self.what == "notice" else self.g.gear)
             self.pause = time.monotonic() + 0.6
 
     def _host_pin(self, _now: float) -> None:
         if self.s.isVisible():
-            self._to("measure" if self.what == "measure" else "wander", 0.8)
+            self._to("wander" if self.what == "wander" else "measure", 0.8)
             return
         if not self.pin.isVisible():
             self._to("gear")            # it was put away again
@@ -444,7 +457,8 @@ class Fidget:
                 self.press(shot.close_btn)
                 self._to("leave", 1.5)
             return
-        wanted = self.button("Automatisch einmessen" if self.s.page == "capture"
+        wanted = self.button("Jetzt einmessen" if self.s.confirm.isVisible()
+                             else "Automatisch einmessen" if self.s.page == "capture"
                              else "Kamera und Licht")
         if wanted is not None:
             self.press(wanted)
@@ -528,10 +542,11 @@ class Fidget:
             wrong.append("the live picture did not come back")
         elif g.state == "idle" and not g.camera_lost() and not g.preview.isVisible():
             wrong.append("the live picture is hidden")
-        if self.what == "measure":
+        if self.what != "wander":
             self.home = copy.deepcopy(self.b.config.data)
-            (self.folder / "measured.json").write_text(json.dumps(
-                self.home.get("camera", {}).get("controls", {})), encoding="utf-8")
+            camera = self.home.get("camera", {})
+            kept = json.dumps({key: camera.get(key) for key in ("controls", "measured")})
+            later(lambda: (self.folder / "measured.json").write_text(kept, encoding="utf-8"))
         self.put_back(PUT_BACK)
         self.record.write("visit-over", seconds=round(time.monotonic() - self.since),
                           pages=dict(self.pages), wrong=wrong)

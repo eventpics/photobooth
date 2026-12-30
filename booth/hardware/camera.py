@@ -20,7 +20,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +54,8 @@ class CameraBase:
         self.running = False
         self.last_error: str | None = None
         self.last_capture: dict[str, Any] | None = None
+        #: Told how light and how sharp each photograph has become.
+        self.on_look: Callable[[dict[str, float | None]], None] = lambda look: None
 
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
@@ -97,6 +99,10 @@ class CameraBase:
     def preview_array(self):
         """One frame of the live image, as pixels. No file, no mode switch."""
         raise NotImplementedError
+
+    def look(self) -> dict[str, float | None] | None:
+        """How light and how sharp the picture is right now, see look.py."""
+        return None
 
     def begin_close_up(self) -> None:
         """Let the camera see something held right in front of it.
@@ -524,7 +530,13 @@ class PiCamera(CameraBase):
         return self._job(lambda: self.picam2.capture_metadata(wait=False), timeout, "Messwerte")
 
     def _array(self, name: str = "main", timeout: float = FRAME_TIMEOUT_S):
-        return self._job(lambda: self.picam2.capture_array(name, wait=False), timeout, "Bild")
+        return self._frame(name, timeout)[0]
+
+    def _frame(self, name: str = "main", timeout: float = FRAME_TIMEOUT_S):
+        """One frame, and what the camera has to say about this very one."""
+        arrays, seen = self._job(lambda: self.picam2.capture_arrays([name], wait=False),
+                                 timeout, "Bild")
+        return arrays[0], seen
 
     @property
     def has_autofocus(self) -> bool:
@@ -824,6 +836,15 @@ class PiCamera(CameraBase):
                 raise RuntimeError("Kamera ist nicht gestartet")
             return self._array("main")
 
+    def look(self) -> dict[str, float | None] | None:
+        from .look import figures  # noqa: PLC0415 - numpy comes with picamera2
+
+        with self.lock:
+            if self.picam2 is None:
+                return None
+            pixels, seen = self._frame("main")
+        return figures(pixels, seen)
+
     def begin_close_up(self) -> None:
         with self.lock:
             if self.picam2 is None:
@@ -861,7 +882,7 @@ class PiCamera(CameraBase):
         with self.lock:
             if self.picam2 is None:
                 raise RuntimeError("Kamera ist nicht gestartet")
-            pixels = self._array("main")
+            pixels, seen = self._frame("main")
         fertig = time.monotonic()
         info = {
             "file": path.name,
@@ -870,11 +891,12 @@ class PiCamera(CameraBase):
             "save_ms": None,
             "size": list(pixels.shape[1::-1]),
         }
-        self._save_async(pixels, path, int(cam.get("jpeg_quality", 90)), info)
+        self._save_async(pixels, seen, path, int(cam.get("jpeg_quality", 90)), info)
         self.last_capture = info
         return info
 
-    def _save_async(self, pixels, path: Path, quality: int, info: dict[str, Any]) -> None:
+    def _save_async(self, pixels, seen: dict[str, Any], path: Path, quality: int,
+                    info: dict[str, Any]) -> None:
         """Write the JPEG on a thread of its own.
 
         With a busy card this took up to two seconds in the stress test, and
@@ -890,6 +912,12 @@ class PiCamera(CameraBase):
                 log.exception("Writing %s failed", path.name)
                 self._write_errors.append(f"{path.name}: {exc}")
             info["save_ms"] = round((time.monotonic() - began) * 1000)
+            try:
+                from .look import figures  # noqa: PLC0415 - numpy comes with picamera2
+                info["look"] = figures(pixels, seen)
+                self.on_look(info["look"])
+            except Exception:  # noqa: BLE001 - the photograph is safe, that is what counts
+                log.exception("Could not measure %s", path.name)
             log.info("Still captured: %s", info)
 
         writer = threading.Thread(target=write, name="jpeg-writer")
@@ -922,6 +950,16 @@ class MockCamera(CameraBase):
         super().__init__(config, capture_dir)
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        #: How far the lamp is turned up, nought to one.
+        self.lamp: Callable[[], float] = lambda: 0.0
+
+    def look(self) -> dict[str, float | None] | None:
+        """A room with some daylight in it, and what the lamp adds."""
+        light = 120.0 + 500.0 * self.lamp()
+        return {"lux": light, "high": light / 4, "sharp": 0.9}
+
+    def current_lux(self) -> float | None:
+        return self.look()["lux"]
 
     def start(self) -> None:
         self.running = True
@@ -1061,7 +1099,9 @@ class MockCamera(CameraBase):
             "duration_ms": round((time.monotonic() - started) * 1000),
             "size": list(size),
             "note": "Mock: Datei hat Vorschaugröße, nicht die konfigurierte Aufnahmegröße",
+            "look": self.look(),
         }
+        self.on_look(info["look"])
         self.last_capture = info
         return info
 

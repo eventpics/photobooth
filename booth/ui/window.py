@@ -34,12 +34,15 @@ class MainWindow(QWidget):
         self.backend = backend
         self.stage = QWidget(self)
         self.stage.setFixedSize(theme.STAGE_W, theme.STAGE_H)
-        self.guest = GuestScreen(self.stage, backend, on_settings=self.open_pin)
+        self.guest = GuestScreen(self.stage, backend, on_settings=self.open_pin,
+                                 on_notice=self.open_pin)
         self.pin = PinScreen(self.stage, backend.auth, on_success=self.open_settings,
                              on_back=self.back_to_guests)
         self.settings = SettingsScreen(self.stage, backend, on_close=self.back_to_guests)
         self.resize(theme.STAGE_W, theme.STAGE_H)
 
+        #: What brought the host to the PIN, if it was the notice.
+        self.notice = ""
         self.started = time.monotonic()
         self.failures_in_row = 0
         self.guest.on_state_change = self._state_changed
@@ -79,16 +82,20 @@ class MainWindow(QWidget):
         QApplication.exit(RESTART_CODE)
 
     # -- switching -------------------------------------------------------------------
-    def open_pin(self) -> None:
+    def open_pin(self, notice: str = "") -> None:
+        """`notice` is what the box has to say, if that is what was tapped."""
         # Only from the idle start screen: nobody has any business in the
         # settings halfway through a shot.
         if self.backend.session.state != "idle":
             return
+        self.notice = notice
         self.backend.guests_allowed.clear()
         self.pin.open()
 
     def open_settings(self) -> None:
         self.settings.open()
+        if self.notice:
+            self.settings.ask_to_calibrate(self.notice)
 
     def lend_preview(self, slot: QWidget) -> None:
         """Hand the one live image over to a slot on the settings screen.
