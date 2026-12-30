@@ -877,8 +877,8 @@ def report(folder: Path) -> int:
               + (f"{round(100 * e['more'])} % mehr aus der Leuchte" if e["more"] else "weg"))
     for e in kinds.get("notice", []):
         print(f"Hinweis auf der Startseite: um {clock(e['at'])} "
-              + (f"„{WORDS[e['says']].card}“, erwartet {e['drift']['stops']} Blenden"
-                 if e["says"] else "wieder weg"))
+              + (f"„{WORDS[e['says']].card}“, Licht {e['drift']['stops']} Blenden, "
+                 f"Farbe {e['drift'].get('colour')}" if e["says"] else "wieder weg"))
     light = kinds.get("light", [])
     for before, e in zip(light, light[1:]):
         says = "dark" if e["more"] < before["more"] else "bright"

@@ -54,8 +54,8 @@ class CameraBase:
         self.running = False
         self.last_error: str | None = None
         self.last_capture: dict[str, Any] | None = None
-        #: Told how light and how sharp each photograph has become.
-        self.on_look: Callable[[dict[str, float | None]], None] = lambda look: None
+        #: Told how light, how yellow and how sharp each photograph is.
+        self.on_look: Callable[[dict[str, Any]], None] = lambda look: None
 
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
@@ -100,8 +100,8 @@ class CameraBase:
         """One frame of the live image, as pixels. No file, no mode switch."""
         raise NotImplementedError
 
-    def look(self) -> dict[str, float | None] | None:
-        """How light and how sharp the picture is right now, see look.py."""
+    def look(self) -> dict[str, Any] | None:
+        """How light, how yellow and how sharp the picture is now, see look.py."""
         return None
 
     def begin_close_up(self) -> None:
@@ -836,7 +836,7 @@ class PiCamera(CameraBase):
                 raise RuntimeError("Kamera ist nicht gestartet")
             return self._array("main")
 
-    def look(self) -> dict[str, float | None] | None:
+    def look(self) -> dict[str, Any] | None:
         from .look import figures  # noqa: PLC0415 - numpy comes with picamera2
 
         with self.lock:
@@ -953,10 +953,11 @@ class MockCamera(CameraBase):
         #: How far the lamp is turned up, nought to one.
         self.lamp: Callable[[], float] = lambda: 0.0
 
-    def look(self) -> dict[str, float | None] | None:
+    def look(self) -> dict[str, Any] | None:
         """A room with some daylight in it, and what the lamp adds."""
         light = 120.0 + 500.0 * self.lamp()
-        return {"lux": light, "high": light / 4, "sharp": 0.9}
+        return {"lux": light, "levels": [light / 4, light / 8, light / 16], "white": 0,
+                "yellow": 0.0, "sharp": 0.9}
 
     def current_lux(self) -> float | None:
         return self.look()["lux"]

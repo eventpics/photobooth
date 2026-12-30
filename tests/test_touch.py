@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
-from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 app = QApplication([])
 
@@ -772,7 +772,13 @@ s.close_screen()
 turn()
 
 # -- the light has gone since the calibration ------------------------------------------
-backend.camera.look = lambda: {"lux": 313.0, "high": 80.0, "sharp": 0.9}
+def seen(light: float, yellow: float = 0.0) -> dict:
+    """What look.py says about a picture in such light."""
+    return {"lux": 313.0 * light, "levels": [each * light for each in (80.0, 40.0, 20.0)],
+            "white": 0, "yellow": 0.8 + yellow, "sharp": 0.9}
+
+
+backend.camera.look = lambda: seen(1.0)
 backend.camera.current_lux = lambda: 200.0
 backend.calibrate(tune_light=False)
 kept = backend.config.section("camera")["measured"]["look"]
@@ -785,10 +791,10 @@ def at_the_notice():
     return win.stage.childAt(g.notice.mapTo(win.stage, g.notice.rect().center()))
 
 
-def photographed(light: float, times: int = 3) -> None:
-    """Pictures in so much light, and what the start screen makes of them."""
+def photographed(light: float, yellow: float = 0.0, times: int = 7) -> None:
+    """Pictures in such light, and what the start screen makes of them."""
     for _ in range(times):
-        backend.camera.on_look({"lux": 313.0 * light, "high": 80.0 * light, "sharp": 0.9})
+        backend.camera.on_look(seen(light, yellow))
     g._on_status({**backend.status(), "usb": {"present": True}})
     turn()
 
@@ -837,6 +843,18 @@ said = [each["text"] for each in backend.events.recent(12)]
 check(sum("zu dunkel" in each for each in said) == 2
       and not any("passen wieder" in each for each in said),
       "in den Meldungen steht es zweimal, einmal für jedes Mal")
+photographed(0.7, yellow=0.8)
+check(at_the_notice() is g.notice and g.notice.lines[0] == "Fotos zu gelb",
+      "ist mit dem Tageslicht die Farbe gegangen, steht „Fotos zu gelb“ da")
+asked = to_the_question()
+words = " ".join(each.text() for each in s.confirm.panel.findChildren(QLabel))
+check("Tageslicht weg" in words and "gelber geworden" in s.measured_line.words.text(),
+      "und die Frage dahinter spricht von der Farbe")
+click(asked["So lassen"])
+turn()
+photographed(0.7, yellow=0.8)
+check(at_the_notice() is not g.notice, "„So lassen“ gilt auch dafür")
+photographed(1.0)
 s.open()
 
 # -- the gallery -----------------------------------------------------------------------

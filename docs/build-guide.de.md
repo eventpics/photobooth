@@ -368,7 +368,9 @@ Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.
    und Licht" auf „Automatisch einmessen". Die Box sucht sich das Licht für das
    Foto und misst darunter Belichtung, Weißabgleich und Schärfe. Das dauert etwa
    eine halbe Minute. Sind dir die Fotos danach zu hell oder zu dunkel, stellst
-   du das gleich darunter bei „Nach Geschmack" ein, es wirkt sofort.
+   du das gleich darunter bei „Nach Geschmack" ein, es wirkt sofort. Ändert
+   sich das Licht später stark, etwa weil das Tageslicht weg ist, meldet sich
+   die Box auf der Startseite und bittet dich, neu einzumessen.
 4. **EventPics.** Den API-Schlüssel des Events als QR-Code vor die Kamera
    halten. Danach Event und Album auswählen.
 5. **USB-Stick.** Einen Stick anstecken, die Box legt dort jede Aufnahme ab.

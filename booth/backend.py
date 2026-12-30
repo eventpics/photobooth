@@ -817,7 +817,7 @@ class Backend:
         self.config.save()
         return {"ok": True, **result}
 
-    def _look(self) -> dict[str, float | None] | None:
+    def _look(self) -> dict[str, Any] | None:
         try:
             return self.camera.look()
         except Exception:  # noqa: BLE001 - the calibration stands without it
@@ -876,6 +876,8 @@ class Backend:
 
     DRIFTED = {"dark": "Die Fotos werden zu dunkel, es ist weniger Licht da als beim Einmessen",
                "bright": "Die Fotos werden zu hell, es ist mehr Licht da als beim Einmessen",
+               "yellow": "Die Fotos werden zu gelb, das Licht ist gelber als beim Einmessen",
+               "blue": "Die Fotos werden zu blau, das Licht ist blauer als beim Einmessen",
                "blurred": "Die Fotos werden unscharf, bitte die Linse ansehen"}
 
     def _note_drift(self, drift: dict[str, Any]) -> None:

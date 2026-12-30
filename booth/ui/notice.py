@@ -29,6 +29,12 @@ WORDS = {
     "bright": Words("zu hell", "Fotos zu hell", "Bitte neu einmessen",
                     "Die Fotos werden zu hell",
                     "ist es heller geworden. Bitte neu einmessen."),
+    "yellow": Words("zu gelb", "Fotos zu gelb", "Bitte neu einmessen",
+                    "Die Fotos werden zu gelb",
+                    "ist das Licht gelber geworden. Bitte neu einmessen."),
+    "blue": Words("zu blau", "Fotos zu blau", "Bitte neu einmessen",
+                  "Die Fotos werden zu blau",
+                  "ist das Licht blauer geworden. Bitte neu einmessen."),
     "blurred": Words("unscharf", "Fotos unscharf", "Bitte Linse abwischen",
                      "Die Fotos werden unscharf",
                      "sind die Fotos unscharf geworden. Bitte die Linse abwischen oder "
@@ -48,6 +54,12 @@ def explained(what: str, stops: float | None, when: str) -> str:
         return ("In den letzten Fotos ist nichts richtig scharf. Wisch zuerst die Linse mit "
                 "einem weichen Tuch ab. Hilft das nicht, stell dich an den Platz der Gäste, "
                 "halt ein Blatt mit Text vor dich und miss neu ein.")
+    if what in ("yellow", "blue"):
+        colour, why = (("gelber", "das Tageslicht weg") if what == "yellow"
+                       else ("blauer", "Tageslicht dazugekommen"))
+        return (f"Das Licht ist {colour} als beim Einmessen {when}. Meistens ist dann {why}. "
+                "Stell dich an den Platz der Gäste und miss neu ein, dann stimmen die Farben "
+                "wieder.")
     share = 2 ** (stops or 0.0)
     if what == "dark":
         light = f"nur noch etwa {max(5, round(share * 20) * 5)} Prozent vom Licht"

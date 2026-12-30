@@ -249,6 +249,12 @@ Foto selbst suchen** (`light_auto_search`). Es schaltet sich ab, sobald du das
 Licht beim Foto selbst verstellst. Dann wird nur unter deinem Wert gemessen, und
 das Ergebnis schlägt höchstens vor, mehr Licht zu geben.
 
+Eingemessen ist für das Licht, das gerade da war. Darum vergleicht die Box jedes
+Foto damit. Kommt nur noch halb so viel Licht an, wird es deutlich gelber oder
+ist in fünf Fotos hintereinander nichts mehr scharf, steht auf der Startseite
+zum Beispiel **„Fotos zu dunkel, bitte neu einmessen“**. Ein Tipp darauf führt
+nach der PIN zum Einmessen. Von selbst ändert die Box nichts.
+
 Die **Schärfe** wird im Bild gemessen. Der Autofokus der Kamera meldet immer
 eine Entfernung, auch vor einer leeren Wand. Darum macht die Box bei elf
 Stellungen der Linse ein Bild und nimmt die, bei der das Nächste in der Mitte am

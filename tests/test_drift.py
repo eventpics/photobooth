@@ -36,9 +36,11 @@ class Box:
     """A booth reduced to its settings, its clock and what drift.py makes of them."""
 
     #: Calibrated in daylight: a third of the light in a photograph is the lamp's.
-    DAY = {"lux": 313.0, "high": 80.0, "sharp": 0.9, "room": 200.0, "usual": None}
+    DAY = {"lux": 313.0, "levels": [80.0, 40.0, 20.0], "white": 0, "yellow": 0.8,
+           "sharp": 0.9, "room": 200.0, "usual": None}
     #: And in the evening, where nearly all of it is.
-    NIGHT = {"lux": 172.0, "high": 45.0, "sharp": 0.9, "room": 40.0, "usual": None}
+    NIGHT = {"lux": 172.0, "levels": [45.0, 22.0, 11.0], "white": 0, "yellow": 1.7,
+             "sharp": 0.9, "room": 40.0, "usual": None}
 
     def __init__(self, look: dict | None, data: dict | None = None) -> None:
         self.data = data or {"camera": {"controls": {"ae_enable": False}}}
@@ -62,11 +64,18 @@ class Box:
     def look(self) -> dict:
         return self.section("camera")["measured"]["look"]
 
-    def photos(self, *stops: float, clothes: float = 0.0, sharp: float = 0.85) -> str:
-        """Photographs so many stops from the calibration, in light or dark clothes."""
+    def photos(self, *stops: float, clothes: float = 0.0, sharp: float = 0.85,
+               yellow: float = 0.0, white: int = 0) -> str:
+        """Photographs so many stops from the calibration, in light or dark clothes.
+
+        `white` says how many of the brighter levels have reached the end of
+        the scale: they stay there, however much light is added.
+        """
         for each in stops:
-            self.drift.photo({"lux": self.look["lux"] * 2 ** (each + clothes),
-                              "high": self.look["high"] * 2 ** (each + clothes / 6),
+            levels = [level * 2 ** (each + clothes / 6) for level in self.look["levels"]]
+            levels[:white] = [self.look["levels"][0] * 1.2] * white
+            self.drift.photo({"lux": self.look["lux"] * 2 ** (each + clothes), "levels": levels,
+                              "white": white, "yellow": self.look["yellow"] + yellow,
                               "sharp": sharp})
         return self.drift.state()["what"]
 
@@ -89,12 +98,19 @@ check(box.drift.state()["what"] == "" and not box.idle(30, 5.0),
 box = Box(Box.DAY)
 check(box.photos(0.1, -0.3, 0.2, -0.5, -0.2) == "", "Fotos wie beim Einmessen: keine Meldung")
 box = Box(Box.DAY)
-check(box.photos(-1.4, -1.4) == "", "zwei dunkle Fotos sind noch kein Urteil")
-check(box.photos(-1.4) == "dark", "drei Fotos mit weniger als halb so viel Licht: „zu dunkel“")
-check(box.photos(-0.8, -0.8, -0.8) == "dark", "wird es nur ein wenig heller, bleibt die Meldung")
-check(box.photos(-0.5, -0.5, -0.5) == "", "passt es wieder, geht sie von selbst")
+check(box.photos(*[-1.4] * 4) == "", "eine ganze Serie einer Gruppe ist noch kein Urteil")
+check(box.photos(-1.4) == "dark", "fünf Fotos mit weniger als halb so viel Licht: „zu dunkel“")
+check(box.photos(*[-0.8] * 7) == "dark", "wird es nur ein wenig heller, bleibt die Meldung")
+check(box.photos(*[-0.5] * 7) == "", "passt es wieder, geht sie von selbst")
 box = Box(Box.NIGHT)
-check(box.photos(0.9, 1.0, 1.1) == "bright", "fast doppelt so viel Licht: „zu hell“")
+check(box.photos(*[1.0] * 7) == "", "doppelt so viel Licht geht noch")
+check(box.photos(*[1.4] * 7) == "bright", "mehr davon ist „zu hell“")
+box = Box(Box.NIGHT)
+check(box.photos(*[2.0] * 7, white=1) == "bright" and box.photos(*[2.0] * 7, white=3) == "bright",
+      "auch dann, wenn die hellsten Stellen schon weiß sind und nicht heller werden können")
+box = Box(Box.NIGHT)
+check(box.photos(*[0.0] * 7, clothes=0.9, white=1) == "",
+      "ein paar weiße Hemden dicht an der Leuchte lösen nichts aus")
 
 box = Box(Box.DAY)
 check(box.photos(*[0.0] * 5, clothes=-1.5) == "",
@@ -104,6 +120,26 @@ box = Box(Box.DAY)
 for clothes in (0.0, -1.0, 1.0, 0.0, -0.5):
     said = box.photos(-1.4, clothes=clothes)
 check(said == "dark", "fehlt das Licht wirklich, fällt es bei gemischten Gruppen auf")
+
+# -- and the colour of the light ------------------------------------------------------------
+box = Box(Box.DAY)
+check(box.photos(*[-0.5] * 7, yellow=0.4) == "", "ein wenig gelber: keine Meldung")
+check(box.photos(*[-0.6] * 7, yellow=0.8) == "yellow",
+      "Tageslicht weg, nicht halb so dunkel, aber gelb: „zu gelb“")
+check(box.photos(*[-1.3] * 7, yellow=0.9) == "dark", "ist beides der Fall, geht dunkel vor")
+box.drift.accept()
+check(box.drift.state()["what"] == "" and box.photos(*[-1.3] * 7, yellow=0.9) == "",
+      "„So lassen“ gilt dann für beides")
+check(box.photos(*[0.0] * 7) == "" and box.photos(*[-0.6] * 7, yellow=0.8) == "yellow",
+      "war das Tageslicht dazwischen wieder da, gilt es nicht mehr")
+box = Box(Box.NIGHT)
+check(box.photos(*[0.5] * 7, yellow=-0.8) == "blue",
+      "abends eingemessen, am nächsten Tag Tageslicht: „zu blau“")
+box = Box({**Box.DAY, "yellow": None})
+for _ in range(7):
+    box.drift.photo({**Box.DAY, "yellow": 2.0})
+check(box.drift.state()["what"] == "" and box.drift.state()["colour"] is None,
+      "ohne gemessene Farbe wird über die Farbe nicht geurteilt")
 
 # -- the room tells -----------------------------------------------------------------------
 box = Box(Box.DAY)
@@ -139,41 +175,41 @@ box.idle(12, 180.0)
 box.idle(12, 45.0)
 check(box.drift.state()["what"] == "" and -0.95 < box.stops() < -0.6,
       f"das Tageslicht geht: erwartet werden {box.stops()} Blenden")
-check(box.photos(0.0, 0.1, 0.0) == "" and abs(box.stops()) < 0.1,
+check(box.photos(0.0, 0.1, 0.0, 0.0, 0.1) == "" and abs(box.stops()) < 0.1,
       "sind die Fotos trotzdem richtig, glaubt die Box den Fotos")
 check(box.idle(30, 45.0) == "" and abs(box.stops()) < 0.1, "und bleibt auch danach dabei")
 check(box.idle(12, 5.0) == "dark", "bis es noch einmal viel dunkler wird")
 
 # -- the host decides ----------------------------------------------------------------------
 box = Box(Box.DAY)
-box.photos(-1.2, -1.2, -1.2)
+box.photos(*[-1.2] * 7)
 box.drift.accept()
-check(box.drift.state()["what"] == "" and box.photos(-1.3, -1.1, -1.4) == "",
+check(box.drift.state()["what"] == "" and box.photos(-1.3, -1.1, -1.4, -1.2, -1.3) == "",
       "„So lassen“: die Meldung kommt für dieses Licht nicht wieder")
-check(box.photos(-2.3, -2.3, -2.4) == "dark", "erst wenn noch einmal die Hälfte fehlt")
+check(box.photos(*[-2.3] * 7) == "dark", "erst wenn noch einmal die Hälfte fehlt")
 box.drift.accept()
-box.photos(0.0, 0.0, 0.0)
-check(box.photos(-1.2, -1.2, -1.2) == "dark",
+box.photos(*[0.0] * 7)
+check(box.photos(*[-1.2] * 7) == "dark",
       "war das Licht dazwischen wieder da, gilt „So lassen“ nicht mehr")
 box.calibrate(Box.NIGHT)
 check(box.drift.state()["what"] == "" and box.photos(0.0, 0.1) == "",
       "neu eingemessen: alles beginnt von vorne")
-box.photos(-1.5, -1.5, -1.5)
+check(box.photos(*[-1.5] * 7) == "dark", "und wird es noch einmal dunkler, meldet sie sich wieder")
 box.section("camera")["controls"]["ae_enable"] = True
 check(box.drift.state()["what"] == "", "regelt die Kamera selbst nach, gibt es nichts zu melden")
 
 # -- sharp or not --------------------------------------------------------------------------
 box = Box(Box.DAY)
-check(box.photos(0, 0, 0, sharp=0.4) == "", "drei unscharfe Fotos sind noch kein Urteil")
-check(box.photos(0, sharp=0.4) == "blurred", "vier hintereinander: „unscharf“")
+check(box.photos(0, 0, 0, 0, sharp=0.4) == "", "eine unscharfe Serie ist noch kein Urteil")
+check(box.photos(0, sharp=0.4) == "blurred", "fünf Fotos hintereinander: „unscharf“")
 check(box.photos(0, sharp=0.9) == "", "ein scharfes Foto, und die Meldung geht")
-check(box.photos(0, 0, 0, sharp=0.4) == "", "drei Leute, die springen, lösen nichts aus")
+check(box.photos(0, 0, 0, 0, sharp=0.4) == "", "vier Leute, die springen, lösen nichts aus")
 box.photos(0, 0, sharp=0.4)
 box.drift.accept()
-check(box.drift.state()["what"] == "" and box.photos(0, 0, 0, 0, sharp=0.9) == "",
+check(box.drift.state()["what"] == "" and box.photos(0, 0, 0, 0, 0, sharp=0.9) == "",
       "nach dem Abwischen entscheiden die nächsten Fotos")
 box = Box({**Box.DAY, "sharp": None})
-check(box.photos(0, 0, 0, 0, 0, sharp=0.2) == "",
+check(box.photos(*[0] * 7, sharp=0.2) == "",
       "ohne gemessene Schärfe wird über die Schärfe nicht geurteilt")
 
 # -- the figures themselves ----------------------------------------------------------------
@@ -205,9 +241,28 @@ SEEN = {"Lux": 300.0, "ExposureTime": 10000, "AnalogueGain": 4.0, "DigitalGain":
 normal = figures(scene(1.0), SEEN)
 half = figures(scene(0.5), SEEN)
 half_long = figures(scene(1.0), {**SEEN, "ExposureTime": 20000})
-check(0.45 < half["high"] / normal["high"] < 0.55, "halbes Licht ist in den Zahlen halb so viel")
-check(0.45 < half_long["high"] / normal["high"] < 0.55,
+check(0.45 < half["levels"][0] / normal["levels"][0] < 0.55,
+      "halbes Licht ist in den Zahlen halb so viel")
+check(0.45 < half_long["levels"][0] / normal["levels"][0] < 0.55,
       "auch dann, wenn doppelt so lang belichtet wurde")
+check([figures(scene(light), SEEN)["white"] for light in (1, 4, 8, 20)] == [0, 1, 2, 3],
+      "je mehr weiß geworden ist, desto weniger Helligkeiten zählen noch")
+
+
+def coloured(red: float, blue: float, gains: tuple = (2.0, 2.0), dress: bool = False) -> float:
+    """What the figures say about the colour of the light in such a picture."""
+    picture = (scene(1.0) * np.array([red, 1.0, blue]) ** (1 / 2.4)).round().astype(np.uint8)
+    if dress:
+        picture[400:1000, 700:1100] = (150, 20, 30)
+    return figures(picture, {**SEEN, "ColourGains": gains})["yellow"]
+
+
+white, warm = coloured(1.0, 1.0), coloured(1.0, 0.5)
+check(abs(white) < 0.05 and 0.85 < warm - white < 1.15,
+      f"halb so viel Blau ist eine Blende gelber: {warm - white:.2f}")
+check(abs(coloured(1.0, 1.0, gains=(2.0, 4.0)) - white - 1.0) < 0.05,
+      "gleicht die Kamera ein gelbes Licht aus, bleibt es in den Zahlen gelb")
+check(abs(coloured(1.0, 1.0, dress=True) - white) < 0.2, "ein rotes Kleid ist noch kein gelbes Licht")
 found = [figures(scene(1.0, blur), SEEN)["sharp"] for blur in (0.0, 1.5, 4.0)]
 check(found[0] > found[1] > found[2] and found[2] < 0.6 * found[0],
       "je unschärfer das Bild, desto kleiner die Zahl: "

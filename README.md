@@ -239,6 +239,13 @@ back if somebody has changed them by hand. **Licht beim Foto selbst suchen**
 move the capture light yourself. The measurement then happens under your value,
 and the result at most suggests giving more light.
 
+A calibration is right for the light it was made in. So the box compares every
+photograph with it. Once only half of that light is left, or the photographs
+have clearly turned yellow, or nothing is sharp in five of them in a row, the
+start screen says so, for example **Fotos zu dunkel, bitte neu einmessen**. A
+tap on it leads to the calibration, after the PIN. The box changes nothing by
+itself.
+
 **Focus** is measured in the picture. The camera's own autofocus always comes
 back with a distance, also from a blank wall. So the box takes a frame at eleven
 lens positions and picks the one at which the nearest thing in the middle has

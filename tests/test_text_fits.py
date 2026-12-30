@@ -426,7 +426,7 @@ bad = {**good, "light": {"drift": {"what": "dark"}},
        "lamp": {"monitored": True, "connected": False, "since": time.time() - 4000},
        "network": {"up": True, "online": False, "kind": "WLAN"},
        "eventpics": {"configured": False}}
-others = [*({**good, "light": {"drift": {"what": what}}} for what in ("bright", "blurred")),
+others = [*({**good, "light": {"drift": {"what": what}}} for what in ("bright", "yellow", "blue", "blurred")),
           {**good, "usb": {"present": True, "attached": True, "pending": 128}},
           {**good, "usb": {}, "network": {}, "printer": {}, "eventpics": {"configured": True}},
           {**good, "printer": {"queue": "x", "stopped": True}, "camera_ok": False},
