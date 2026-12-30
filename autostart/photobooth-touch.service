@@ -1,5 +1,5 @@
 [Unit]
-Description=Photobooth - Touchscreen im Mausmodus als echten Touchscreen einspielen
+Description=EventPics Photobooth touch bridge
 # Before the app, so the interface finds the virtual touchscreen already
 # there at startup. cage picks it up if it appears later, too.
 Before=photobooth.service

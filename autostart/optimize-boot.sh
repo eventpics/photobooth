@@ -40,7 +40,7 @@ DIENSTE=(
 MASKIERT=(plymouth-start.service)
 
 zurueck() {
-    echo "== Rueckbau =="
+    echo "== Rückbau =="
     for dienst in "${MASKIERT[@]}"; do
         sudo systemctl unmask "$dienst" >/dev/null 2>&1 || true
     done
@@ -73,11 +73,20 @@ done
 echo
 echo "== Bootvorgang =="
 # Boot without an initramfs - but only if the kernel can read the root
-# filesystem itself. Otherwise the box will not boot again afterwards.
-KERNEL="$(uname -r)"
-EINGEBAUT="/lib/modules/$KERNEL/modules.builtin"
-if grep -q '/ext4.ko' "$EINGEBAUT" && grep -q '/mmc_block.ko' "$EINGEBAUT" \
-   && ! grep -qv '^\s*\(#\|$\)' /etc/crypttab 2>/dev/null; then
+# filesystem itself. Otherwise the box will not boot again afterwards. Asked
+# of every kernel that is installed and not only of the one that is running:
+# the same card is meant to start in a Pi 4 and in a Pi 5, and those two take
+# different ones.
+reads_the_root_itself() {
+    local found=1 list
+    for list in /lib/modules/*/modules.builtin; do
+        [ -f "$list" ] || continue
+        grep -q '/ext4.ko' "$list" && grep -q '/mmc_block.ko' "$list" || return 1
+        found=0
+    done
+    return $found
+}
+if reads_the_root_itself && ! grep -qv '^\s*\(#\|$\)' /etc/crypttab 2>/dev/null; then
     if grep -q '^auto_initramfs=' "$FW/config.txt"; then
         sudo sed -i 's/^auto_initramfs=.*/auto_initramfs=0/' "$FW/config.txt"
     else
@@ -152,6 +161,6 @@ for dienst in "${MASKIERT[@]}"; do
 done
 
 echo
-echo "Fertig. Wirksam nach dem naechsten Start:  sudo reboot"
+echo "Fertig. Wirksam nach dem nächsten Start:  sudo reboot"
 echo "Messen danach:                            systemd-analyze"
-echo "Alles zurueck:                            bash $0 --undo"
+echo "Alles zurück:                            bash $0 --undo"

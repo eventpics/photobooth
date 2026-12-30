@@ -19,27 +19,27 @@ aktuelle_pin() {
 
 if [ "${1:-}" = "--if-default" ]; then
     if [ "$(aktuelle_pin)" != "$VORGABE" ]; then
-        echo "PIN ist bereits gesetzt. Aendern mit:  bash set-pin.sh"
+        echo "PIN ist bereits gesetzt. Ändern mit:  bash set-pin.sh"
         exit 0
     fi
     if [ ! -t 0 ]; then
-        echo "Keine Eingabe moeglich - die PIN bleibt $VORGABE. Aendern mit:  bash set-pin.sh"
+        echo "Keine Eingabe möglich, die PIN bleibt $VORGABE. Ändern mit:  bash set-pin.sh"
         exit 0
     fi
 fi
 
-echo "PIN fuer die Einstellungen der Fotobox (genau vier Ziffern)."
+echo "PIN für die Einstellungen der Fotobox (genau vier Ziffern)."
 while true; do
     read -r -s -p "Neue PIN:          " PIN; echo
     if ! [[ "$PIN" =~ ^[0-9]{4}$ ]]; then
         echo "Bitte genau vier Ziffern."; continue
     fi
     if [ "$PIN" = "$VORGABE" ]; then
-        echo "$VORGABE ist die Voreinstellung und fuer jeden nachzulesen. Bitte eine andere."; continue
+        echo "$VORGABE ist die Voreinstellung und für jeden nachzulesen. Bitte eine andere."; continue
     fi
     read -r -s -p "PIN wiederholen:   " PIN2; echo
     [ "$PIN" = "$PIN2" ] && break
-    echo "Die beiden Eingaben stimmen nicht ueberein."
+    echo "Die beiden Eingaben stimmen nicht überein."
 done
 
 # A running booth keeps the settings in memory and writes them back to the file
@@ -52,8 +52,8 @@ if systemctl cat "$DIENST" >/dev/null 2>&1; then
         sudo systemctl stop "$DIENST"
     fi
 elif pgrep -f "python.*photobooth\.py" >/dev/null; then
-    echo "Die Fotobox laeuft gerade von Hand gestartet."
-    echo "Bitte dort mit Strg+C beenden und diesen Befehl noch einmal ausfuehren."
+    echo "Die Fotobox läuft gerade, von Hand gestartet."
+    echo "Bitte dort mit Strg+C beenden und diesen Befehl noch einmal ausführen."
     exit 1
 fi
 

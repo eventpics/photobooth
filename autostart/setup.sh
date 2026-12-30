@@ -12,6 +12,11 @@ ORDNER="$(cd "$(dirname "$0")/.." && pwd)"
 BENUTZER="$(id -un)"
 UNITS=/etc/systemd/system
 
+#: Everything that starts by itself: the start screen, the touch bridge, the
+#: booth, the watchdog and the two halves of the shutdown screen.
+SERVICES=(photobooth-splash photobooth-touch photobooth photobooth-watchdog
+          photobooth-shutdown photobooth-shutdown-late)
+
 # A fresh clone has no config.json: the file carries the PIN and the API key
 # and is therefore not in the repository. Everything below reads from it, and
 # so does the booth itself, so it is made here, once, from the example.
@@ -35,12 +40,15 @@ alte_weg() {
 }
 
 entfernen() {
-    echo "== Rueckbau =="
+    echo "== Rückbau =="
     bash "$ORDNER/autostart/optimize-boot.sh" --undo | sed 's/^/   /' || true
-    sudo systemctl disable --now photobooth-watchdog.service photobooth-touch.service \
-                                 photobooth.service 2>/dev/null || true
-    sudo rm -f "$UNITS/photobooth.service" "$UNITS/photobooth-touch.service" \
-               "$UNITS/photobooth-watchdog.service"
+    # The shutdown screen is only switched off, not stopped: stopping it is
+    # what draws "you may pull the plug in a moment".
+    sudo systemctl stop photobooth-watchdog photobooth photobooth-touch 2>/dev/null || true
+    for name in "${SERVICES[@]}"; do
+        sudo systemctl disable "$name.service" 2>/dev/null || true
+        sudo rm -f "$UNITS/$name.service"
+    done
     alte_weg
     sudo rm -f /etc/udev/rules.d/99-photobooth-usb.rules
     sudo rm -f /etc/systemd/journald.conf.d/50-photobooth-journal.conf
@@ -63,7 +71,7 @@ sudo apt-get install -y --no-install-recommends \
 echo "   cage, python3-evdev"
 
 echo
-echo "== Hardware-PWM fuer das Licht =="
+echo "== Hardware-PWM für das Licht =="
 # Without this overlay lgpio generates the PWM in software. That is fine while
 # idle; under load the edges slip and the lamp flickers every few seconds. The
 # chip's PWM block does not have that problem.
@@ -79,13 +87,13 @@ if grep -q "^dtoverlay=pwm,pin=$LICHT_PIN," "$FW/config.txt"; then
 elif [ "$LICHT_PIN" = "12" ] || [ "$LICHT_PIN" = "13" ] || \
      [ "$LICHT_PIN" = "18" ] || [ "$LICHT_PIN" = "19" ]; then
     echo "dtoverlay=pwm,pin=$LICHT_PIN,func=2" | sudo tee -a "$FW/config.txt" >/dev/null
-    echo "   eingetragen fuer GPIO $LICHT_PIN - wirksam nach dem naechsten Neustart"
+    echo "   eingetragen für GPIO $LICHT_PIN, wirksam nach dem nächsten Neustart"
 else
     echo "   GPIO $LICHT_PIN kann keine Hardware-PWM, es bleibt bei der Software-PWM"
 fi
 
 echo
-echo "== Speicher fuer die Kamera =="
+echo "== Speicher für die Kamera =="
 # The camera streams at full resolution the whole time, and those frames live
 # in contiguous memory (CMA). Pi OS hands out 256 MB of it by default, and on
 # a 1 GB Pi 4 that was down to 0 to 23 MB free while the booth ran: the next
@@ -98,10 +106,10 @@ if grep -q "^dtoverlay=vc4-kms-v3d.*cma-" "$FW/config.txt"; then
         "$FW/config.txt" | head -1))"
 elif grep -q "^dtoverlay=vc4-kms-v3d" "$FW/config.txt"; then
     sudo sed -i "s/^dtoverlay=vc4-kms-v3d\(.*\)/dtoverlay=vc4-kms-v3d,cma-384\1/" "$FW/config.txt"
-    echo "   auf 384 MB gestellt - wirksam nach dem naechsten Neustart"
+    echo "   auf 384 MB gestellt, wirksam nach dem nächsten Neustart"
 else
     echo "dtoverlay=vc4-kms-v3d,cma-384" | sudo tee -a "$FW/config.txt" >/dev/null
-    echo "   eingetragen mit 384 MB - wirksam nach dem naechsten Neustart"
+    echo "   eingetragen mit 384 MB, wirksam nach dem nächsten Neustart"
 fi
 
 echo
@@ -134,7 +142,7 @@ else
 fi
 
 echo
-echo "== Aeltere Version =="
+echo "== Ältere Version =="
 alte_weg
 echo "   Browser-Kiosk entfernt, falls vorhanden"
 
@@ -158,19 +166,25 @@ echo "== Protokoll =="
 sudo install -D -m 644 "$ORDNER/autostart/50-photobooth-journal.conf" \
      /etc/systemd/journald.conf.d/50-photobooth-journal.conf
 sudo systemctl restart systemd-journald
-echo "   dauerhaft, hoechstens 50 MB"
+echo "   dauerhaft, höchstens 50 MB"
 
 echo
 echo "== Dienste =="
-for datei in photobooth.service photobooth-touch.service photobooth-watchdog.service; do
+for name in "${SERVICES[@]}"; do
     sed -e "s|@DIR@|$ORDNER|g" -e "s|@USER@|$BENUTZER|g" \
-        "$ORDNER/autostart/$datei" | sudo tee "$UNITS/$datei" >/dev/null
-    echo "   $datei"
+        "$ORDNER/autostart/$name.service" | sudo tee "$UNITS/$name.service" >/dev/null
+    echo "   $name"
 done
 sudo systemctl daemon-reload
-sudo systemctl enable photobooth.service photobooth-touch.service \
-                      photobooth-watchdog.service >/dev/null
+sudo systemctl enable "${SERVICES[@]/%/.service}" >/dev/null 2>&1
 echo "   alle eingeschaltet"
+
+echo
+echo "== Startbildschirm =="
+# Drawn now rather than in the middle of the first start, where it takes
+# fourteen seconds on a Pi 4.
+python3 "$ORDNER/autostart/boot-splash.py" --render | sed 's/^/   /' \
+    || echo "   ging nicht, der erste Start zeichnet ihn selbst"
 
 echo
 echo "== Start beschleunigen =="
@@ -185,16 +199,23 @@ sudo systemctl set-default multi-user.target >/dev/null
 echo "   lightdm aus, Startziel multi-user"
 
 echo
-echo "== PIN fuer die Einstellungen =="
-# No box should go into service with the default 1234 that appears in every
-# set of instructions. Forget the PIN later and set-pin.sh sets a new one.
-bash "$ORDNER/set-pin.sh" --if-default
+echo "== PIN für die Einstellungen =="
+# A new booth asks for it on its own screen. Only one that has been in use
+# since before there was such a question still has to be asked here: none
+# should go into service with the 1234 that appears in every set of
+# instructions.
+if python3 -c "import json,sys; sys.exit(not json.load(open(sys.argv[1]))['app'].get('first_start'))" \
+        "$ORDNER/config.json" 2>/dev/null; then
+    echo "   danach fragt die Box beim ersten Start am Bildschirm"
+else
+    bash "$ORDNER/set-pin.sh" --if-default
+fi
 
 echo
-echo "Fertig. Nach dem naechsten Einschalten startet die Box von selbst."
+echo "Fertig. Nach dem nächsten Einschalten startet die Box von selbst."
 echo
-echo "   Jetzt starten :  sudo systemctl start photobooth-touch photobooth photobooth-watchdog"
-echo "   Nachsehen     :  systemctl status photobooth"
-echo "   Protokoll     :  journalctl -t photobooth -f"
-echo "   PIN vergessen :  bash set-pin.sh"
-echo "   Alles zurueck :  bash autostart/setup.sh --remove"
+echo "   Jetzt neu starten:  sudo reboot"
+echo "   Nachsehen:          systemctl status photobooth"
+echo "   Protokoll:          journalctl -t photobooth -f"
+echo "   PIN vergessen:      bash set-pin.sh"
+echo "   Alles zurück:       bash autostart/setup.sh --remove"

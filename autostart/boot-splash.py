@@ -37,6 +37,7 @@ on the screen until cage paints over it. The join is invisible.
 from __future__ import annotations
 
 import argparse
+import itertools
 import math
 import os
 import sys
@@ -46,6 +47,8 @@ from pathlib import Path
 #: The stage the interface is designed for. The picture is built at this size
 #: and scaled to whatever the framebuffer actually is.
 STAGE_W, STAGE_H = 1920, 1080
+#: The screens a booth is built with, for when none is attached.
+USUAL = ((1920, 1080), (1920, 1200))
 
 PAPER = (255, 255, 255)
 MARK = (0, 0, 0)
@@ -365,13 +368,16 @@ def main() -> int:
     einmal = args.once or args.shutdown
 
     if args.render:
-        breite, hoehe, _, _ = framebuffer()
+        try:
+            shapes = [framebuffer()[:2]]
+        except (OSError, ValueError):        # a card made on another computer
+            shapes = USUAL
         # Both colour depths. On this Pi the framebuffer comes up at 32 bits
         # early in the boot and is reconfigured to 16 a moment later, and a
         # cache that holds only the depth seen from a running system misses
         # at exactly the moment it is needed - which cost fourteen seconds
         # and then an EFBIG when the 8 MB dump met a 4 MB framebuffer.
-        for tiefe in (16, 32):
+        for (breite, hoehe), tiefe in itertools.product(shapes, (16, 32)):
             geo = (breite, hoehe, tiefe, breite * tiefe // 8)
             for rolle, text, balken in (("boot", NOTE_START, True),
                                         ("shutdown", NOTE_ENDE, False)):

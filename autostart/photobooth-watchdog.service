@@ -1,5 +1,5 @@
 [Unit]
-Description=EventPics Photobooth - Waechter ueber die Oberflaeche
+Description=EventPics Photobooth watchdog
 After=photobooth.service
 
 [Service]

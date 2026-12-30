@@ -56,7 +56,7 @@ if [ ! -d vendor/godox-mesh/.git ]; then
 fi
 (cd vendor/godox-mesh && git fetch -q --depth 50 origin && git checkout -q "$GODOX_COMMIT" 2>/dev/null) \
     && echo "   Godox-Bibliothek auf $GODOX_COMMIT" \
-    || echo "   Godox-Bibliothek konnte nicht geholt werden (nur noetig fuer Godox-Leuchten)"
+    || echo "   Godox-Bibliothek konnte nicht geholt werden (nur nötig für Godox-Leuchten)"
 
 # Keep ipp-usb away from Selphy printers. The service grabs every USB printer
 # as it is plugged in, looks for IPP and a scanner, finds neither on a Selphy,
@@ -72,11 +72,11 @@ if [ -d /usr/share/ipp-usb ]; then
   blacklist = true
 QUIRK
     sudo systemctl restart ipp-usb 2>/dev/null || true
-    echo "   ipp-usb laesst den Selphy in Ruhe"
+    echo "   ipp-usb lässt den Selphy in Ruhe"
 fi
 
 echo
-echo "== Pruefung =="
+echo "== Prüfung =="
 python3 - <<'PY'
 import importlib, shutil
 for name in ("PIL", "gpiozero", "picamera2", "spidev", "PySide6.QtWidgets", "PySide6.QtSvg",
@@ -87,13 +87,13 @@ for name in ("PIL", "gpiozero", "picamera2", "spidev", "PySide6.QtWidgets", "PyS
     except Exception as exc:
         print(f"  FEHLT   {name}: {exc}")
 # Helpers the box runs without - just with fewer options.
-for werkzeug, wofuer in (("zbarimg",  "QR-Code fuer den EventPics-Schluessel"),
+for werkzeug, wozu in (("zbarimg",  "QR-Code für den EventPics-Schlüssel"),
                          ("qrencode", "QR-Code zum Herunterladen der Bilder"),
                          ("lpstat",   "Drucker")):
     if shutil.which(werkzeug):
         print(f"  ok      {werkzeug}")
     else:
-        print(f"  fehlt   {werkzeug} - ohne das kein {wofuer}")
+        print(f"  fehlt   {werkzeug}, ohne das kein {wozu}")
 PY
 echo
 echo "Fertig. Damit die Box beim Einschalten von selbst hochkommt:"
