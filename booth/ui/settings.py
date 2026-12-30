@@ -14,13 +14,15 @@ import time
 from typing import Any, Callable
 
 from PySide6.QtCore import QLineF, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from booth import captions, palette
 from booth.admin import CAPTION_MM_MAX, CAPTION_MM_MIN, apply_settings, read_settings
 from booth.choices import Choice, from_config
+from booth.later import later
+from booth.memory import give_back
 
 from . import theme
 from .controls import (AlignControl, Card, ChoiceControl, ChoiceTile, ChooserOverlay,
@@ -32,6 +34,7 @@ from .controls import (AlignControl, Card, ChoiceControl, ChoiceTile, ChooserOve
                        step_head, style, tile_rows, touch_scrolling)
 from .keyboard import KeyboardOverlay
 from .notice import WORDS, explained
+from .pictures import for_screen
 from .scan import ScanScreen
 from .figures import StepArrow, StepScreen, UploadFigure
 from .shot import ShotScreen, fraction
@@ -499,6 +502,25 @@ class SettingsScreen(QWidget):
         self.confirm.hide()
         self.hide()
         self.on_close()
+        QTimer.singleShot(1000, self._put_away)
+
+    def _put_away(self) -> None:
+        """Let go of the pages, a second after the guests have their screen back.
+
+        The catalogue alone holds thirty megabytes of small pictures. Kept for
+        the rest of the evening, they push something else out of the memory
+        that somebody is waiting for.
+        """
+        if self.isVisible():
+            return                      # opened again already
+        if self.page == "picture":
+            self.preview_image.set_preview(None)
+        self.choice_tiles = []
+        self.swatches_asked.clear()
+        self.swatch_cache.clear()
+        self.page = ""
+        self._build()
+        later(give_back)
 
     # -- building --------------------------------------------------------------------
     def _build(self) -> None:
@@ -1540,13 +1562,18 @@ class SettingsScreen(QWidget):
 
         def work() -> None:
             for name in todo:
-                path = None
+                if name not in self.swatches_asked:
+                    continue            # put away since, or somebody else had it
+                image = QImage()
                 try:
                     path = (self.backend.scene_thumbnail(name[6:]) if name.startswith("scene:")
                             else self.backend.background_swatch(name))
+                    # Read here as well: seventy of them on the interface's
+                    # thread are two seconds in which it hardly answers.
+                    image = for_screen(QImage(str(path))) if path else image
                 except Exception:  # noqa: BLE001
                     log.debug("Swatch %s failed", name, exc_info=True)
-                self.bridge.swatch.emit(name, path)
+                self.bridge.swatch.emit(name, image)
 
         threading.Thread(target=work, name="ui-swatches", daemon=True).start()
 
@@ -1554,15 +1581,16 @@ class SettingsScreen(QWidget):
     def _swatch_of(tile: ChoiceTile) -> str:
         return f"scene:{tile.scene}" if tile.scene else str(tile.design["id"])
 
-    def _swatch_ready(self, name: str, path) -> None:
+    def _swatch_ready(self, name: str, image: QImage) -> None:
         # Kept, because the catalogue is rebuilt whenever the arrangement
         # changes and drawing two dozen sheets again each time would make
         # every tap on "3 Bilder" wait for the disk.
+        if name not in self.swatches_asked:
+            return                      # put away in the meantime
         self.swatches_asked.discard(name)
-        bild = QPixmap(str(path)) if path else QPixmap()
-        if bild.isNull():
+        if image.isNull():
             return
-        self.swatch_cache[name] = bild
+        bild = self.swatch_cache[name] = QPixmap.fromImage(image)
         if self.page != "picture":
             return
         for tile in self.choice_tiles:

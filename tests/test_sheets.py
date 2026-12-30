@@ -19,7 +19,9 @@ sys.path.insert(0, str(ROOT))
 from PIL import Image, ImageChops
 
 from booth.captions import Style, Words
-from booth.layouts import build_layouts, compose
+from booth.layouts import build_layouts, compose, prepare
+from booth.overlays import build_background
+from booth.scenes import build_scenes
 
 work = Path(tempfile.mkdtemp(prefix="sheets-"))
 COLOURS = [(40, 60, 90), (90, 50, 70), (50, 90, 60), (110, 80, 30)]
@@ -60,3 +62,22 @@ for size_mm in (2.0, 4.5, 6.4, 9.0, 16.0):
                           f"{painted} Bildpunkte einer Aufnahme sind übermalt")
                     raise SystemExit(1)
 print(f"  ok   {looked} Aufnahmen angesehen, auf keiner liegt etwas")
+
+# On the booth the sheet is begun before the last photograph is taken. It has
+# to be the same sheet, also when the photographs turn out larger than expected.
+large = [work / f"large-{i}.jpg" for i in range(4)]
+for path, colour in zip(large, COLOURS):
+    Image.new("RGB", (3888, 2592), colour).save(path)
+fir = build_background((3600, 2400), "christmas-fir", work / "bg.png")
+halves = 0
+for layout, ground in ((build_layouts(6.4)["grid3_text"], fir), (build_layouts(6.4)["single"], None),
+                       (build_scenes()["tv-retro"], None)):
+    for shots, expected in ((photos, 900), (large, 3888), (large, 900)):
+        whole = compose(layout, shots, background_path=ground, output_path=work / "whole.jpg")
+        begun = compose(layout, shots, background_path=ground, output_path=work / "begun.jpg",
+                        prepared=prepare(layout, ground, expected))
+        halves += 1
+        if whole.read_bytes() != begun.read_bytes():
+            print(f"  FEHLER {layout.id}: vorbereitet sieht das Blatt anders aus")
+            raise SystemExit(1)
+print(f"  ok   {halves} Blätter sind vorbereitet genau dieselben")

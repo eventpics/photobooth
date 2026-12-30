@@ -12,6 +12,7 @@ import json
 import logging
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -20,7 +21,7 @@ from typing import Any, Callable
 from .choices import Choice, resolve as resolve_choices
 from . import memory
 from .later import later
-from .layouts import compose
+from .layouts import Layout, compose, prepare
 from .overlays import build_background
 from .scenes import build_scenes
 
@@ -791,6 +792,7 @@ class BoothSession:
             # loop. That is the only way a retake can take a shot back: the
             # next pass fills the same slot.
             erste = True
+            sheet: Future | None = None
             while len(self.shot_paths) < self.shots:
                 index = len(self.shot_paths) + 1
                 # Guests trigger every picture of a series. Pressing start is
@@ -824,6 +826,8 @@ class BoothSession:
                 # each digit lasts exactly one second and the shutter fires when
                 # the display reaches zero.
                 shutter_at = time.monotonic() + settings.countdown_s
+                if index == self.shots and sheet is None:
+                    sheet = self._prepare_sheet()
                 with self._lock:
                     self.shot = index
                     self.state = COUNTDOWN
@@ -878,7 +882,7 @@ class BoothSession:
                 self.state = COMPOSING
             # The last shots may still be being written.
             self.camera.wait_for_writes()
-            self.result_path = self._compose()
+            self.result_path = self._compose(sheet)
             # Composing cannot be interrupted; anyone who aborts during it is
             # picked up here.
             if self._cancel.is_set():
@@ -914,28 +918,50 @@ class BoothSession:
                 log.warning("Could not delete %s", path)
         self._set_light(self._idle_duty())
 
-    def _compose(self) -> Path:
-        """Put the sheet together the way the chosen entry describes it.
+    def _template(self) -> tuple[Choice, Layout, Path | None]:
+        """The chosen entry, its arrangement, and the file of its background.
 
         Design and caption come from the entry, not from the event: the
         guest picked a finished thing on the start screen, and two entries
         of the same arrangement may well differ in both.
         """
-        settings = self.settings
         # A text changed in the settings while the guests were posing gives
         # the entry another id. Their arrangement is still the right one.
         choice = self.choice_for(self.choice_id) or self.bare_choice(self.layout_id)
-        layout = choice.template(settings)
+        layout = choice.template(self.settings)
         if layout is None:
             raise ValueError(f"Die Vorlage {self.layout_id} gibt es nicht mehr")
         background = None
         if not choice.scene and not layout.full_bleed and choice.design:
             background = build_background(
                 layout.canvas, choice.design, self.result_dir / f"bg-{choice.design}.png")
+        return choice, layout, background
+
+    def _prepare_sheet(self) -> Future:
+        """The sheet without its photographs, while the last one is being posed for."""
+        def work():
+            _, layout, background = self._template()
+            size = self.config.section("camera").get("capture_size") or (0, 0)
+            return prepare(layout, background, int(size[0]))
+
+        helper = ThreadPoolExecutor(1, thread_name_prefix="prepare-sheet")
+        sheet = helper.submit(work)
+        helper.shutdown(wait=False)
+        return sheet
+
+    def _compose(self, sheet: Future | None = None) -> Path:
+        """Put the sheet together the way the chosen entry describes it."""
+        prepared = None
+        if sheet is not None:
+            try:
+                prepared = sheet.result()
+            except Exception:  # noqa: BLE001 - then compose() does it, only later
+                log.warning("Preparing the sheet failed", exc_info=True)
+        choice, layout, background = self._template()
         stamp = time.strftime("%Y%m%d-%H%M%S")
         try:
             return compose(layout, self.shot_paths, background_path=background,
-                           words=choice.words(settings),
+                           words=choice.words(self.settings), prepared=prepared,
                            output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")
         finally:
             memory.give_back()

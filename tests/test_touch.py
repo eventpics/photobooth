@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -22,11 +23,12 @@ sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
 app = QApplication([])
 
 import booth.backend as backend_module
+import booth.session as session_module
 from booth.hardware.light import NoLight
 from booth.later import later, wait_for_writes
 from booth.ui import guest, pictures, scan, settings, theme, window
@@ -905,6 +907,72 @@ s.log_page._filter("error")
 turn()
 check(s.log_page.level == "error" and "100" in s.log_page.filter.buttons["error"].text(),
       "nach Schweregrad gefiltert bleiben die hundert Fehler")
+
+# -- closed settings weigh nothing -----------------------------------------------------
+read_on = []
+for_screen = settings.for_screen
+settings.for_screen = lambda image: read_on.append(threading.current_thread()) or for_screen(image)
+
+
+def catalogue_is_drawn() -> bool:
+    drawn = [t for t in s.choice_tiles if t.scene or t.design.get("art")]
+    return bool(drawn) and all(t.pixmap and not t.pixmap.isNull() for t in drawn)
+
+
+s.swatch_cache.clear()
+s.go("picture")
+check(until(catalogue_is_drawn, 30), "im Katalog hat jede Vorlage ihr Bild")
+check(read_on and threading.main_thread() not in read_on,
+      "gelesen werden die Bilder nicht dort, wo der Finger bedient wird")
+parts = len(s.findChildren(QWidget))
+s.close_screen()
+turn(1.3)
+check(not s.swatch_cache and not s.choice_tiles and len(s.findChildren(QWidget)) < parts / 2,
+      "sind die Einstellungen zu, ist davon nichts mehr im Speicher")
+s.open()
+s.go("picture")
+check(until(catalogue_is_drawn, 30), "und beim nächsten Mal steht alles wieder da")
+s.close_screen()
+s.open()
+turn(1.3)
+check(s.isVisible() and s.page == "" and len(s.findChildren(QWidget)) > 50,
+      "gleich wieder geöffnet bleibt die Seite stehen")
+s.close_screen()
+win.back_to_guests()
+
+# -- the sheet is begun while the last picture is being posed for ----------------------
+backend.config.section("booth")["countdown_s"] = 2
+prepare, begun = session_module.prepare, []
+
+
+def begin(*args):
+    begun.append(len(session.shot_paths))
+    return prepare(*args)
+
+
+session_module.prepare = begin
+session.choose_layout(next(c.id for c in session.available_choices() if c.design == "sand"))
+session.usb = None                          # no stick on a desk
+check(session.start()["ok"], "eine Dreierserie beginnt")
+
+
+
+def waits_for(shot: int) -> bool:
+    return until(lambda: session.state == "await" and session.shot == shot, 20)
+
+
+check(waits_for(2), "nach der ersten Aufnahme wartet die Box")
+session.next_shot()
+check(waits_for(3) and not begun, "nach der zweiten auch, und vorbereitet ist noch nichts")
+session.next_shot()
+check(until(lambda: session.state == "countdown"), "der letzte Countdown läuft")
+session.abort()
+check(waits_for(3), "abgebrochen wird nur diese Aufnahme")
+session.next_shot()
+check(until(lambda: session.state == "review", 30), "nach der dritten Aufnahme kommt das Bild")
+check(begun == [2], "vorbereitet wurde es ein einziges Mal, vor der letzten Aufnahme")
+check(session.result_path.stat().st_size > 50_000, "und das Bild ist da")
+session.discard()
 
 print(f"\n{checks} Prüfungen, alle bestanden.")
 finish(0)

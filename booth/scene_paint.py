@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -41,13 +40,7 @@ WET_SPILL = 0.05
 
 
 # -- the artwork ------------------------------------------------------------------------
-#: The artwork used last, ready to be laid over a sheet. One, because an
-#: evening mostly prints one template, and each is fifteen megabytes.
-_kept: dict[str, Any] = {}
-_kept_lock = threading.Lock()
-
-
-def artwork(layout, width: int, keep: bool = False):
+def artwork(layout, width: int):
     """A scene's artwork with its openings, its number painted in, colours weighted.
 
     "Weighted" is Pillow's RGBa: the colour is multiplied by the opacity.
@@ -56,21 +49,13 @@ def artwork(layout, width: int, keep: bool = False):
     """
     from PIL import Image  # noqa: PLC0415
 
-    with _kept_lock:
-        if _kept.get("id") == layout.id and _kept["art"].width >= width:
-            return _kept["art"]
     number = (layout.look or {}).get("number")
     with Image.open(overlay_file(layout, width)) as raw:
-        if number:
-            art = raw.convert("RGBA")
-            put_number(art, number)
-            art = art.convert("RGBa")
-        else:
-            art = raw.convert("RGBa")
-    if keep:
-        with _kept_lock:
-            _kept.update(id=layout.id, art=art)
-    return art
+        if not number:
+            return raw.convert("RGBa")
+        art = raw.convert("RGBA")
+    put_number(art, number)
+    return art.convert("RGBa")
 
 
 def overlay_file(layout, width: int) -> Path:
@@ -337,8 +322,11 @@ def _strip(picture, size: tuple[int, int], top: int, bottom: int, whole: float):
                           box=(0, top * k, picture.width, bottom * k))
 
 
-def paint(layout, shot_paths: list[Path], size: tuple[int, int], keep: bool = False):
-    """The finished sheet of a scene, everything but its caption."""
+def paint(layout, shot_paths: list[Path], size: tuple[int, int], art=None):
+    """The finished sheet of a scene, everything but its caption.
+
+    `art` is its artwork, if that has been read beforehand.
+    """
     from PIL import Image, ImageChops  # noqa: PLC0415
 
     look = layout.look or {}
@@ -364,7 +352,8 @@ def paint(layout, shot_paths: list[Path], size: tuple[int, int], keep: bool = Fa
     wet = _reflection(sheet, mirror["from"], mirror["stretch"]) if wet_map else None
     first = round(mirror["from"] * size[1]) if wet_map else 0
 
-    art = artwork(layout, size[0], keep)
+    if art is None:
+        art = artwork(layout, size[0])
     for top in range(0, size[1], STRIP):
         bottom = min(size[1], top + STRIP)
         part = sheet.crop((0, top, size[0], bottom)).convert("RGBA")

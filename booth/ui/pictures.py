@@ -75,9 +75,10 @@ def fetcher() -> Fetcher:
 #: Bounded by memory rather than by count, because the sizes differ wildly:
 #: A full-screen picture takes over 6 MB, a gallery thumbnail 0.1 MB. Eighty
 #: entries counted without regard to size came to several hundred MB on a Pi
-#: with 1 GB.
+#: with 1 GB. This is a sheet with its four photographs, one of them enlarged,
+#: and a gallery beside it. More would only be series that are long over.
 _cache: "OrderedDict[tuple[str, int, int, bool], QPixmap]" = OrderedDict()
-_CACHE_BYTES = 60 * 1024 * 1024
+_CACHE_BYTES = 28 * 1024 * 1024
 
 #: Who has to be painted again once a picture is there.
 _waiting: dict[tuple, list[QWidget]] = {}

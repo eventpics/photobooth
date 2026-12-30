@@ -17,6 +17,7 @@ a scene lies on top of them, see scene_paint.py.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -276,57 +277,79 @@ def _load_fitted(path: Path, target_w: int, target_h: int):
         return _fit_cover(image.convert("RGB"), target_w, target_h)
 
 
-#: The decoded background sheet, kept for the next composition. Only one entry:
-#: a booth uses one style at a time, and a 1800x1200 sheet is a few megabytes.
-_BACKGROUND_CACHE: dict[str, Any] = {}
-
-
-def _background_image(path: Path, size: tuple[int, int]):
-    """The background, decoded once and kept until the file changes."""
-    from PIL import Image  # noqa: PLC0415
-
-    key = (str(path), path.stat().st_mtime, size)
-    if _BACKGROUND_CACHE.get("key") == key:
-        return _BACKGROUND_CACHE["image"]
-    with Image.open(path) as raw:
-        image = _fit_cover(raw.convert("RGB"), *size)
-    _BACKGROUND_CACHE.clear()
-    _BACKGROUND_CACHE.update(key=key, image=image)
-    return image
-
-
-#: Masks are keyed by size only, and every cell of a grid has the same size -
-#: drawing the same rounded rectangle once per picture was pure repetition.
-_MASK_CACHE: dict[tuple[int, int], Any] = {}
-
-
 def _rounded_mask(size: tuple[int, int]):
     """Alpha mask with rounded corners, drawn oversized and scaled down so the
     curve stays smooth instead of showing the staircase of a 1:1 draw."""
     from PIL import Image, ImageDraw  # noqa: PLC0415
 
-    cached = _MASK_CACHE.get(size)
-    if cached is not None:
-        return cached
     factor = 4
-    big = (size[0] * factor, size[1] * factor)
-    radius = round(min(big) * CORNER_RADIUS)
-    mask = Image.new("L", big, 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, big[0] - 1, big[1] - 1],
-                                           radius=radius, fill=255)
-    smooth = mask.resize(size, Image.LANCZOS)
-    if len(_MASK_CACHE) > 16:          # a change of layout must not grow without bound
-        _MASK_CACHE.clear()
-    _MASK_CACHE[size] = smooth
-    return smooth
+    radius = round(min(size) * factor * CORNER_RADIUS)
+    # Only one corner is drawn, the others are its mirror images and the rest
+    # is solid. All of it at once is a hundred megabytes for a large picture.
+    side = min(radius // factor + 8, *size)
+    corner = Image.new("L", (side * factor, side * factor), 0)
+    ImageDraw.Draw(corner).rounded_rectangle([0, 0, 4 * side * factor, 4 * side * factor],
+                                             radius=radius, fill=255)
+    corner = corner.resize((side, side), Image.LANCZOS)
+    mask = Image.new("L", size, 255)
+    for right in (False, True):
+        for low in (False, True):
+            mask.paste(corner, (size[0] - side if right else 0, size[1] - side if low else 0))
+            corner = corner.transpose(Image.FLIP_TOP_BOTTOM)
+        corner = corner.transpose(Image.FLIP_LEFT_RIGHT)
+    return mask
+
+
+def _sheet_size(layout: Layout, photo_width: int) -> tuple[int, int]:
+    """The sheet grows to the width of the shots.
+
+    The area in the template is only the lower bound for printing (10x15 cm at
+    600 dpi); if the shots are larger, scaling them down would be pure loss.
+    Especially for the borderless single picture: nothing but the photograph
+    is on that sheet, and 3888x2592 down to 3600x2400 throws away a seventh of
+    the width for nothing.
+
+    Growing to fit rather than a second constant that has to match
+    capture_size: pairs like that have already drifted apart twice today.
+    """
+    if photo_width <= layout.canvas[0]:
+        return layout.canvas
+    return photo_width, round(photo_width * layout.canvas[1] / layout.canvas[0])
+
+
+def _empty_sheet(layout: Layout, background_path: Path | None, size: tuple[int, int]):
+    """The background, for the photographs to be laid on."""
+    from PIL import Image  # noqa: PLC0415
+
+    if background_path and Path(background_path).exists() and not layout.full_bleed:
+        with Image.open(background_path) as raw:
+            return _fit_cover(raw.convert("RGB"), *size)
+    return Image.new("RGB", size, layout.background_colour)
+
+
+def prepare(layout: Layout, background_path: Path | None, photo_width: int):
+    """All of a sheet that needs no photograph, for compose() to use up.
+
+    The empty sheet, or the artwork of a scene. Reading and scaling it takes
+    the booth longer than everything else. Made while the last picture of a
+    series is still being posed for, it costs nobody any time, and none of it
+    has to be kept: forty megabytes, where there is one gigabyte in all.
+    """
+    if layout.overlay:
+        from .scene_paint import artwork  # noqa: PLC0415
+
+        return artwork(layout, layout.canvas[0])
+    return _empty_sheet(layout, background_path, _sheet_size(layout, photo_width))
 
 
 def compose(layout: Layout, shot_paths: list[Path],
             background_path: Path | None = None, words=None,
-            output_path: Path | None = None, jpeg_quality: int = 92) -> Path:
+            output_path: Path | None = None, jpeg_quality: int = 92,
+            prepared=None) -> Path:
     """One finished sheet: the photographs in their places, and the caption.
 
-    `words` is a captions.Words, or None for a sheet without any.
+    `words` is a captions.Words, or None for a sheet without any. `prepared`
+    is what prepare() made of the same layout, and is drawn on.
     """
 
     if len(shot_paths) < layout.shots:
@@ -335,32 +358,24 @@ def compose(layout: Layout, shot_paths: list[Path],
     if layout.overlay:
         from .scene_paint import paint  # noqa: PLC0415
 
-        canvas = paint(layout, shot_paths, layout.canvas, keep=layout.canvas == SCENE_CANVAS)
+        canvas = paint(layout, shot_paths, layout.canvas, prepared)
     else:
-        canvas = _arranged(layout, shot_paths, background_path)
+        canvas = _arranged(layout, shot_paths, background_path, prepared)
     captions.draw(canvas, words, [frame.px(canvas.size) for frame in layout.frames])
 
     output_path = Path(output_path) if output_path else Path(f"{layout.id}.jpg")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(output_path, "JPEG", quality=jpeg_quality, optimize=True)
+    canvas.save(output_path, "JPEG", quality=jpeg_quality)
     log.info("Composed %s -> %s %s", layout.id, output_path.name, canvas.size)
     return output_path
 
 
-def _arranged(layout: Layout, shot_paths: list[Path], background_path: Path | None):
+def _arranged(layout: Layout, shot_paths: list[Path], background_path: Path | None, prepared):
     """The photographs laid out on their background."""
     from PIL import Image  # noqa: PLC0415
 
-    # The sheet grows to the width of the shots. The area in the template is
-    # only the lower bound for printing (10x15 cm at 600 dpi); if the shots
-    # are larger, scaling them down would be pure loss. Especially for the
-    # borderless single picture: nothing but the photograph is on that sheet,
-    # and 3888x2592 down to 3600x2400 throws away a seventh of the width for
-    # nothing.
-    #
-    # Growing to fit rather than a second constant that has to match
-    # capture_size: pairs like that have already drifted apart twice today.
-    canvas_size = layout.canvas
+    from .scene_paint import HANDS  # noqa: PLC0415
+
     widest = 0
     for path in shot_paths[:layout.shots]:
         try:
@@ -368,20 +383,20 @@ def _arranged(layout: Layout, shot_paths: list[Path], background_path: Path | No
                 widest = max(widest, raw.width)
         except OSError:
             continue
-    if widest > canvas_size[0]:
-        canvas_size = (widest, round(widest * layout.canvas[1] / layout.canvas[0]))
-    canvas = Image.new("RGB", canvas_size, layout.background_colour)
+    size = _sheet_size(layout, widest)
+    sheet = prepared if prepared is not None and prepared.size == size \
+        else _empty_sheet(layout, background_path, size)
 
-    if background_path and Path(background_path).exists() and not layout.full_bleed:
-        canvas.paste(_background_image(Path(background_path), canvas_size), (0, 0))
-
-    for frame, path in zip(layout.frames, shot_paths):
-        x, y, w, h = frame.px(canvas_size)
-        tile = _load_fitted(Path(path), w, h)
-        # A picture sitting on a background gets rounded corners; a full
-        # bleed print has no background to round against.
-        canvas.paste(tile, (x, y), None if layout.full_bleed else _rounded_mask((w, h)))
-    return canvas
+    places = [frame.px(size) for frame in layout.frames]
+    # Side by side: decoding and scaling leave the interpreter free.
+    with ThreadPoolExecutor(HANDS) as hands:
+        photos = hands.map(lambda place, path: _load_fitted(Path(path), *place[2:]),
+                           places, shot_paths)
+        for (x, y, w, h), photo in zip(places, photos):
+            # A picture sitting on a background gets rounded corners; a full
+            # bleed print has no background to round against.
+            sheet.paste(photo, (x, y), None if layout.full_bleed else _rounded_mask((w, h)))
+    return sheet
 
 
 def prepare_for_print(layout: Layout, image_path: Path,
