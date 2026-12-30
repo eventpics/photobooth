@@ -923,6 +923,8 @@ class Backend:
         import subprocess  # noqa: PLC0415
         import threading as _threading  # noqa: PLC0415
 
+        from booth.later import wait_for_writes  # noqa: PLC0415
+
         self.events.add("Box wird heruntergefahren")
 
         def spaeter() -> None:
@@ -937,6 +939,9 @@ class Backend:
                 self.light.stop()
             except Exception:  # noqa: BLE001 - das Herunterfahren hat Vorrang
                 log.debug("Could not switch the light off before shutdown", exc_info=True)
+            # From here on the program is ended from outside, without a chance
+            # to finish anything.
+            wait_for_writes()
             for befehl in (["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"],
                            ["systemctl", "poweroff"]):
                 try:

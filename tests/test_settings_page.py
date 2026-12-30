@@ -192,3 +192,6 @@ pruefe(len(felder()) == len(vorher) and felder() != vorher,
        "und die Kacheln zeigen die Bilder entsprechend kleiner")
 
 print(f"\n{ok} Prüfungen, alle bestanden.")
+shutil.rmtree(arbeit, ignore_errors=True)
+sys.stdout.flush()
+os._exit(0)                 # some of its threads would still like to draw

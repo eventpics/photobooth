@@ -48,6 +48,7 @@ NUR_AUF_DER_BOX=(
     --exclude='godox-mesh-state.json'       # the lamp's mesh keys
     --exclude='godox-mesh-state.json.*'
     --exclude='captures'                    # photographs of real people
+    --exclude='.run-once'                   # a tool booked for the next start
     --exclude='booth.db'
     --exclude='booth.db-shm'
     --exclude='booth.db-wal'

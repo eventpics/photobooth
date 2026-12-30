@@ -16,6 +16,7 @@ should have received a copy of the licence along with this program; it is in
 the file LICENSE, and also at <https://www.gnu.org/licenses/>.
 """
 
+import faulthandler
 import os
 import sys
 from importlib import import_module
@@ -42,6 +43,10 @@ def booked_tool() -> str:
 
 
 if __name__ == "__main__":
+    # A crash inside Qt or the camera leaves no Python error. With this the
+    # journal at least says where every thread stood.
+    faulthandler.enable()
+
     from booth.memory import keep_little
 
     keep_little()       # first, because it only counts for threads still to come

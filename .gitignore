@@ -12,6 +12,7 @@ booth.db
 booth.db-shm
 booth.db-wal
 events.log
+.run-once
 
 # The configuration of an actual box. It carries the settings PIN and, once
 # the gallery is set up, the EventPics API key. config.example.json is the

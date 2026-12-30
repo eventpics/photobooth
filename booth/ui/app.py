@@ -9,8 +9,10 @@ import signal
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 from booth.health import health
+from booth.later import wait_for_writes
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +21,7 @@ log = logging.getLogger(__name__)
 HEARTBEAT = Path("/dev/shm/photobooth-alive")
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> NoReturn:
     parser = argparse.ArgumentParser(description="EventPics Photobooth")
     parser.add_argument("--config", type=Path, default=None, help="Pfad zur config.json")
     parser.add_argument("--window", action="store_true",
@@ -105,8 +107,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # Shut down cleanly on Ctrl+C and on systemd's SIGTERM. Python only sees
     # signals while it is running itself - the timer makes sure it does.
-    signal.signal(signal.SIGINT, lambda *_: app.quit())
-    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    # Not with quit(): that closes the windows first, while the camera still
+    # draws into one of them. Three times out of four the booth crashed right
+    # there, before it had switched off the lamp.
+    signal.signal(signal.SIGINT, lambda *_: app.exit(0))
+    signal.signal(signal.SIGTERM, lambda *_: app.exit(0))
     tick = QTimer()
     tick.timeout.connect(health.beat)
     tick.start(250)
@@ -128,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
 
     code = app.exec()
     _shutdown(backend)
-    return code
+    leave(code)
 
 
 def heartbeat() -> None:
@@ -176,11 +181,24 @@ def _stage_factor(app) -> float:
     return min(size.width() / STAGE_W, size.height() / STAGE_H)
 
 
+def leave(code: int) -> NoReturn:
+    """End the program at once. All that matters has to be done by now.
+
+    Returning would have Python take itself apart, with two dozen threads
+    still at work in it, and now and then it crashes over that.
+    """
+    wait_for_writes()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
 def _shutdown(backend) -> None:
     """Light off, camera closed. A failure here must not hold up the exit."""
     for step in (lambda: backend.session.cancel(),
                  lambda: backend.light.stop(),
                  lambda: backend.camera.stop(),
+                 lambda: backend.camera.wait_for_writes(),
                  lambda: backend.gpio.stop(),
                  lambda: backend.leds.stop(),
                  lambda: backend.sysmon.stop()):

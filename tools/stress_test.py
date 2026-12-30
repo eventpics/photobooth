@@ -17,8 +17,9 @@ On the booth it is booked for one start, eight hours or as long as it says:
     echo "stress-test --minutes 10" > .run-once
 
 Then restart the booth. Afterwards it is the ordinary booth again, and so it is
-after a crash or when somebody pulls the plug. The settings open as always, and
-as long as they are open the driver waits. How it went, also while it runs:
+when somebody pulls the plug. After a crash the test goes on where it was, and
+the report names it. The settings open as always, and as long as they are open
+the driver waits. How it went, also while it runs:
 
     nice python3 tools/stress_test.py --report
 """
@@ -35,6 +36,7 @@ import sqlite3
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -233,10 +235,9 @@ class Driver:
         # tick to release its frames: if it stalls, so does the shot.
         self.lag_last = time.monotonic()
         self.lags: list[tuple[float, float]] = []
-        #: Where every thread stands while the interface does not answer.
-        self.stacks = (folder / "hangs.txt").open("a", encoding="utf-8")
-        self.watched_from = 0.0
-        self.waited, self.brought_in = waited(), brought_in()
+        self.waited, self.brought_in, self.asked_at = waited(), brought_in(), 0.0
+        self.over = threading.Event()
+        threading.Thread(target=self._watch, name="hangs", daemon=True).start()
         self.lag_timer = QTimer()
         self.lag_timer.timeout.connect(self._lag)
         self.lag_timer.start(20)
@@ -252,14 +253,9 @@ class Driver:
         late = now - self.lag_last
         if late > 0.12:
             self.lags = [*self.lags[-400:], (self.lag_last, now)]
-        if now - self.watched_from > 0.1:
-            # Written by a thread of the C library, so it comes even when
-            # Python itself is stuck. As long as this is called it stays quiet.
-            faulthandler.dump_traceback_later(self.HANG_S - 0.1, repeat=True, file=self.stacks)
-            self.watched_from, self.brought_in = now, brought_in()
         if late > self.HANG_S:
             says = f"^^^ {time.strftime('%H:%M:%S')} {late:.1f} s, {self.g.state}\n\n"
-            later(lambda: (self.stacks.write(says), self.stacks.flush()))
+            later(lambda: self._note(says))
             at_work, queued, fetched = (b - a for a, b in zip(self.waited, waited()))
             read, unpacked = (b - a for a, b in zip(self.brought_in, brought_in()))
             self.record.write("hang", ms=round(late * 1000), state=self.g.state,
@@ -267,7 +263,39 @@ class Driver:
                               read_mb=read, unpacked_mb=unpacked,
                               host=self.fidget.doing and (self.fidget.s.page or "start"),
                               before=list(self.finger.trail)[-3:])
+        if now - self.asked_at > 0.1:
+            self.asked_at, self.brought_in = now, brought_in()
         self.lag_last, self.waited = now, waited()
+
+    def _watch(self) -> None:
+        """Writes down where every thread stands while the interface does not answer.
+
+        faulthandler has dump_traceback_later() for this. But that reads the
+        stacks while everybody goes on working, and after an hour it took the
+        whole booth down with it. Asked from a Python thread, nobody else is
+        at work in Python.
+        """
+        from booth.later import later  # noqa: PLC0415
+
+        ram = "/dev/shm" if Path("/dev/shm").is_dir() else None
+        written = 0.0
+        # Not straight onto the card: that may be what everybody is waiting for.
+        with tempfile.TemporaryFile(dir=ram, buffering=0) as page:
+            while not self.over.wait(0.1):
+                now = time.monotonic()
+                if min(now - self.lag_last, now - written) < self.HANG_S - 0.1:
+                    continue
+                written = now
+                page.seek(0)
+                page.truncate()
+                faulthandler.dump_traceback(page)
+                page.seek(0)
+                stacks = page.read().decode("utf-8", "replace")
+                later(lambda stacks=stacks: self._note(stacks + "\n"))
+
+    def _note(self, text: str) -> None:
+        with (self.folder / "hangs.txt").open("a", encoding="utf-8") as fh:
+            fh.write(text)
 
     def stall_ms(self, start: float, end: float) -> int:
         """The longest stall of the interface that falls into this time."""
@@ -522,7 +550,7 @@ class Driver:
         self.write_presses()
         self.record.write("finished", series=self.series, driver_errors=self.driver_errors,
                           waiting=waiting, rss_mb=rss_mb())
-        self.app.quit()
+        self.app.exit(0)
 
     def write_presses(self) -> None:
         self.record.write("presses", count=self.finger.count, visits=self.fidget.visits,
@@ -572,6 +600,41 @@ def memory_kinds() -> dict[str, int]:
 
 
 # -- running it ----------------------------------------------------------------------------
+#: So many starts a test gets, and then it is the ordinary booth again.
+STARTS = 6
+
+
+def entries(folder: Path) -> list[dict]:
+    """What the record says so far. A crash can leave half a line behind."""
+    found = []
+    path = folder / "log.jsonl"
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else ():
+        try:
+            found.append(json.loads(line))
+        except ValueError:
+            continue
+    return found
+
+
+def boot_id() -> str:
+    """A different one each time the box is switched on."""
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
+
+
+def last_words(crash: Path) -> str:
+    """Where the program stood when it crashed, if it was able to say so."""
+    try:
+        said = crash.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        said = ""
+    what = said.partition("Fatal Python error: ")[2].partition("\n")[0]
+    where = said.partition("Current thread")[2].partition("  File ")[2].partition("\n")[0]
+    return ", ".join(filter(None, (what, where))) or "ohne ein Wort"
+
+
 def own_config(source: Path, folder: Path) -> Path:
     """The booth's settings, with everything the test writes kept apart."""
     data = json.loads(source.read_text(encoding="utf-8"))
@@ -618,6 +681,14 @@ def notice(stage, minutes: float):
 
 
 def run(minutes: float, source: Path, into: str = "", dusk: bool = False) -> int:
+    before = entries(TESTS / into) if into else []
+    starts = [i for i, each in enumerate(before) if each["event"] == "start"]
+    if starts and (len(starts) >= STARTS or before[starts[-1]].get("boot") != boot_id()):
+        # It crashes again and again, or the box was switched off in between.
+        # Whoever does that wants the booth back and not a test.
+        (TESTS / into / "config.json").unlink(missing_ok=True)
+        return 0
+
     from PySide6.QtCore import Qt, QTimer  # noqa: PLC0415
     from PySide6.QtWidgets import QApplication  # noqa: PLC0415
 
@@ -625,7 +696,7 @@ def run(minutes: float, source: Path, into: str = "", dusk: bool = False) -> int
     from booth.health import health  # noqa: PLC0415
     from booth.later import wait_for_writes  # noqa: PLC0415
     from booth.ui import theme  # noqa: PLC0415
-    from booth.ui.app import _shutdown, _stage_factor, heartbeat  # noqa: PLC0415
+    from booth.ui.app import _shutdown, _stage_factor, heartbeat, leave  # noqa: PLC0415
     from booth.ui.window import RESTART_CODE, MainWindow  # noqa: PLC0415
 
     logging.basicConfig(level=logging.INFO,
@@ -645,12 +716,17 @@ def run(minutes: float, source: Path, into: str = "", dusk: bool = False) -> int
     (folder / "pictures").mkdir(parents=True, exist_ok=True)
     record = Record(folder)
     already = 0.0
-    if record.path.exists():
-        with record.path.open(encoding="utf-8") as fh:
-            already = (time.time() - json.loads(fh.readline())["at"]) / 60
+    if before:
+        already = (time.time() - before[0]["at"]) / 60
+        with record.path.open("a", encoding="utf-8") as fh:
+            fh.write("\n")              # in case the last line was cut off
+        if not any(each["event"] == "restarted" for each in before[starts[-1]:]):
+            record.write("crashed", text=last_words(folder / f"crash-{len(starts)}.txt"))
     # A crash inside Qt or the camera leaves no Python error, only this.
-    crash = (folder / "crash.txt").open("a", encoding="utf-8")
+    crash = (folder / f"crash-{len(starts) + 1}.txt").open("w", encoding="utf-8")
     faulthandler.enable(crash)
+    for old in TESTS.glob("*/config.json"):
+        old.unlink()                    # with PIN and key, from a test that was cut short
     backend = build_backend(own_config(source, folder), data_dir=folder)
     theme.apply(backend.config)
     window = MainWindow(backend)
@@ -658,7 +734,7 @@ def run(minutes: float, source: Path, into: str = "", dusk: bool = False) -> int
     window.showFullScreen()
 
     for each in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(each, lambda *_: app.quit())
+        signal.signal(each, lambda *_: app.exit(0))     # as in booth/ui/app.py
     alive = QTimer()
     alive.timeout.connect(heartbeat)
     alive.start(5000)
@@ -669,24 +745,32 @@ def run(minutes: float, source: Path, into: str = "", dusk: bool = False) -> int
     beat.timeout.connect(says.raise_)
     beat.start(250)
     health.start()
-    record.write("start", minutes=minutes, rss_mb=rss_mb(), throttled=throttled())
+    record.write("start", minutes=minutes, boot=boot_id(), rss_mb=rss_mb(),
+                 throttled=throttled())
+    again = ROOT / ".run-once"
+    if "INVOCATION_ID" in os.environ:
+        # As a service it is started again after a crash, and then goes on.
+        again.write_text(f"stress-test --minutes {minutes:g} --into {folder.name}"
+                         + (" --dusk" if dusk else "") + "\n", encoding="utf-8")
     drivers: list[Driver] = []      # held here, or Python would take it down
     QTimer.singleShot(int(8000 * min(1.0, 4 * minutes / WHOLE)) + 2000, lambda: drivers.append(
         Driver(app, window, backend, record, folder, minutes, already, dusk)))
     code = app.exec()
-    if drivers and code:
-        drivers[0].write_presses()
+    for driver in drivers:
+        driver.over.set()
+        if code:
+            driver.write_presses()
     if code == RESTART_CODE:
         # The booth healed itself, as it would on any other evening. The test
         # goes on where it was.
         record.write("restarted", why=(backend.events.last() or {}).get("text"))
-        (ROOT / ".run-once").write_text(f"stress-test --minutes {minutes:g} --into {folder.name}"
-                                        + (" --dusk" if dusk else "") + "\n", encoding="utf-8")
+    else:
+        again.unlink(missing_ok=True)
     _shutdown(backend)
     # It holds the PIN and the key, and nobody needs it any more.
     wait_for_writes()
     (folder / "config.json").unlink(missing_ok=True)
-    return code
+    leave(code)
 
 
 # -- what came out -------------------------------------------------------------------------
@@ -715,18 +799,20 @@ TROUBLE = (("exception", "Fehler im Programm", "text"), ("error", "Fehlermeldung
            ("no-start", "Start ging nicht", "why"), ("covered", "verdeckt", "what"),
            ("lost-in-settings", "in den Einstellungen verlaufen", "page"),
            ("no-way-out", "kam nicht aus den Einstellungen", "page"),
-           ("restarted", "Neustart", "why"), ("driver-error", "Fehler im Test", "trace"))
+           ("crashed", "Absturz", "text"), ("restarted", "Neustart", "why"),
+           ("driver-error", "Fehler im Test", "trace"))
 
 
 def report(folder: Path) -> int:
     """How it went, as far as it has come. Returns 1 when something was wrong."""
-    entries = [json.loads(line) for line in
-               (folder / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+    from booth.ui.notice import WORDS  # noqa: PLC0415
+
+    found = entries(folder)
     kinds: dict[str, list[dict]] = {}
-    for entry in entries:
+    for entry in found:
         kinds.setdefault(entry["event"], []).append(entry)
     series, wrong = kinds.get("series", []), []
-    begun, last = entries[0]["at"], entries[-1]["at"]
+    begun, last = found[0]["at"], found[-1]["at"]
     print(f"Langer Test {folder.name}: von {clock(begun)} bis {clock(last)} Uhr, "
           f"{(last - begun) / 3600:.1f} Stunden"
           + ("" if "finished" in kinds else ", noch nicht zu Ende oder abgebrochen"))
@@ -768,6 +854,11 @@ def report(folder: Path) -> int:
               f"{sum(e['ms'] > 1000 for e in hangs)} Mal länger als eine ganze, am längsten "
               f"{worst['ms'] / 1000:.1f} s um {clock(worst['at'])} "
               f"({worst.get('host') or worst.get('state')})")
+        for e in sorted(hangs, key=lambda e: -e["ms"])[:5]:
+            print(f"  {time.strftime('%H:%M:%S', time.localtime(e['at']))} {e['ms']} ms "
+                  f"({e.get('host') or e.get('state')}): {e.get('at_work', 0)} ms gerechnet, "
+                  f"{e.get('queued', 0)} ms angestanden, {e.get('fetched', 0)} Mal Speicher "
+                  f"nachgeladen, {e.get('read_mb', 0)} MB von den Karten")
     tenth = max(1, len(series) // 10)
     rss = [e["rss_mb"] for e in series]
     print(f"Speicher: am Anfang {statistics.median(rss[:tenth]):.0f} MB, am Ende "
@@ -786,7 +877,7 @@ def report(folder: Path) -> int:
               + (f"{round(100 * e['more'])} % mehr aus der Leuchte" if e["more"] else "weg"))
     for e in kinds.get("notice", []):
         print(f"Hinweis auf der Startseite: um {clock(e['at'])} "
-              + (f"„{e['says']}“, erwartet {e['drift']['stops']} Blenden"
+              + (f"„{WORDS[e['says']].card}“, erwartet {e['drift']['stops']} Blenden"
                  if e["says"] else "wieder weg"))
     light = kinds.get("light", [])
     for before, e in zip(light, light[1:]):
