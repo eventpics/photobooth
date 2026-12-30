@@ -668,7 +668,6 @@ class PictureCard(Card):
         self.picture = Picture(self, radius=8, cover=True, shadow_alpha=0)
         self.qr_panel = Panel(self)
         self.qr = QrCode(self.qr_panel)
-        self.qr.came.connect(self.qr_panel.show)
         place(self.qr, 14, 14, 190, 190)
         self.qr_text = Label(self.qr_panel, theme.font(16), theme.DIM)
         self.qr_text.set_text("Scannen und\naufs Handy holen")
@@ -705,7 +704,7 @@ class PictureCard(Card):
         place(self.picture, left, oben, img_w, img_h)
         self.qr.set_link(link)
         place(self.qr_panel, left + img_w + 16, oben + img_h / 2 - 135, 218, 270)
-        self.qr_panel.setVisible(self.qr.ready)     # otherwise as soon as it is
+        self.qr_panel.setVisible(qr_w > 0)
         x = (w - row_w) / 2
         cy = self.OBEN + self.MAX_H + (self.UNTEN - row_h) / 2
         put(self.print_btn, x, cy, pb.width(), pb.height())

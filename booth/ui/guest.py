@@ -1506,15 +1506,17 @@ class GuestScreen(QWidget):
             self.session.shorten(DONE_QUICK_S)
         if zeigt_feld:
             place(self.qr_panel, left + img_w + gap, cy - 135, 218, 270)
-            self.qr.set_link(link)
-            self.qr.setVisible(self.qr.ready)
-            self.qr_wait.setVisible(not self.qr.ready)
-            if self.qr.ready:
+            if link:
+                self.qr.set_link(link)
+                self.qr.show()
+                self.qr_wait.hide()
                 self.qr_text.set_text("Scannen und\naufs Handy holen")
             else:
+                self.qr.hide()
                 self.qr_wait.set_text("Bild wird\nhochgeladen …"
-                                      if link or hochladen["state"] == "laeuft"
+                                      if hochladen["state"] == "laeuft"
                                       else "Kommt in die Galerie,\nsobald wieder Netz da ist")
+                self.qr_wait.show()
                 self.qr_text.set_text("")
             self.qr_panel.show()
         else:

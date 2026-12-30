@@ -1091,12 +1091,13 @@ check(until(lambda: g.qr_wait.isVisible() and "hochgeladen" in g.qr_wait.text, 1
       "behalten: daneben steht, dass es gerade hochgeladen wird")
 turn(1.0)
 let_through.set()
-check(until(lambda: g.qr.isVisible() and not g.qr_wait.isVisible(), 10),
+check(until(lambda: g.qr.isVisible() and g.qr.renderer and not g.qr_wait.isVisible(), 10),
       "ist es oben, steht dort der QR-Code")
 g._view_picture(g.selected)
-check(until(g.picture_card.qr_panel.isVisible), "ebenso daneben, wenn man das Bild groß ansieht")
+check(until(lambda: card.qr_panel.isVisible() and card.qr.renderer),
+      "ebenso daneben, wenn man das Bild groß ansieht")
 g._view_picture(photos / "photo-0.jpg")
-check(not g.picture_card.qr_panel.isVisible(), "ein Bild, das nicht oben ist, hat keinen")
+check(not card.qr_panel.isVisible(), "ein Bild, das nicht oben ist, hat keinen")
 g.picture_overlay.close_overlay()
 for each, times in looked.most_common(30):
     print(f"       {times:4d} Mal {each}")

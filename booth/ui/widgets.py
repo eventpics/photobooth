@@ -7,7 +7,6 @@ the Pi than Qt stylesheets, which are re-evaluated on every repaint.
 
 from __future__ import annotations
 
-import logging
 import shutil
 import subprocess
 import time
@@ -16,7 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import (QByteArray, QEasingCurve, QPointF, QRectF, QSize, QSizeF, QTimer,
-                            QVariantAnimation, Qt, Signal)
+                            QVariantAnimation, Qt)
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton, QWidget
@@ -24,8 +23,6 @@ from shiboken6 import isValid
 
 from . import theme
 from .pictures import fetcher, part, picture
-
-log = logging.getLogger(__name__)
 
 
 def finger_time(event) -> float:
@@ -676,8 +673,6 @@ class QrCode(QWidget):
     five seconds. So the code is there a moment after it was asked for.
     """
 
-    came = Signal()
-
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -685,10 +680,6 @@ class QrCode(QWidget):
         self.possible = shutil.which("qrencode") is not None
         self.link: str | None = None
         self.renderer: QSvgRenderer | None = None
-
-    @property
-    def ready(self) -> bool:
-        return self.renderer is not None
 
     def set_link(self, link: str | None) -> None:
         if link == self.link:
@@ -703,7 +694,6 @@ class QrCode(QWidget):
         if svg and link == self.link and isValid(self):
             self.renderer = QSvgRenderer(QByteArray(svg))
             self.update()
-            self.came.emit()
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         if self.renderer is None:
