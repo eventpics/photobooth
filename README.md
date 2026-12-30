@@ -64,12 +64,13 @@ fit a laptop. Esc quits.
 
 ### Stress test
 
-`tools/stress_test.py` operates the real app the way guests at a wedding would:
-single pictures, series of three and four, a hectic block with changing layouts,
-with retries and discards in between. Every series lands in `/tmp/stress.jsonl`
-with its duration, capture time, memory, temperature and upload queue. How to
-start it on the Pi is documented at the top of the file. The pictures really are
-saved and uploaded.
+`tools/stress_test.py` operates the real app the way guests at a wedding would,
+for eight hours: every released template, quiet spells and a crowd, retries and
+discards, and three quarters of an hour without a network. It runs on a copy of
+the configuration and keeps its pictures, journal and messages in a folder of its
+own under `captures/long-test`. Nothing is printed, but the pictures really are
+uploaded to the event that is set. How to start it on the Pi is documented at the
+top of the file, and `python3 tools/stress_test.py --report` says how it went.
 
 On a Pi 4 with 1 GB (September 2026): 40 hectic series without a failure, median
 0.27 s and at most 0.36 s from the shutter to the next step, 290 to 360 MB of

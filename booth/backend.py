@@ -1111,8 +1111,11 @@ class Backend:
         return data
 
 
-def build_backend(config_path: Path | None = None) -> Backend:
+def build_backend(config_path: Path | None = None, data_dir: Path | None = None) -> Backend:
     """Builds everything and starts the background workers.
+
+    `data_dir` is where the journal and the messages are kept. A test names a
+    folder of its own and leaves no trace in those of the booth.
 
     The real camera is only prepared, not started: the interface first
     attaches its preview widget to the camera and starts it itself. The other
@@ -1122,6 +1125,7 @@ def build_backend(config_path: Path | None = None) -> Backend:
     use_mock = resolve_mock(config.get("app", "mock", "auto"))
 
     base_dir = Path(__file__).resolve().parent.parent
+    data_dir = data_dir or base_dir
     capture_dir = base_dir / config.get("app", "capture_dir", "captures")
 
     camera, camera_note = _start_camera(config, capture_dir, use_mock)
@@ -1156,7 +1160,7 @@ def build_backend(config_path: Path | None = None) -> Backend:
 
     # One journal, several destinations. USB is the first; the gallery upload
     # plugs into exactly the same machinery.
-    events = EventLog(base_dir / "events.log")
+    events = EventLog(data_dir / "events.log")
     events.add("Fotobox gestartet")
 
     # The caption size used to be a percentage of a size derived from the text
@@ -1201,7 +1205,7 @@ def build_backend(config_path: Path | None = None) -> Backend:
         light.set(float(config.section("gpio").get("light_idle_duty", 0.2)))
     except Exception:  # noqa: BLE001 - no lamp is not a reason to fail the start
         log.debug("Could not set the modelling light at start", exc_info=True)
-    journal = Journal(base_dir / "booth.db")
+    journal = Journal(data_dir / "booth.db")
     journal.start_over()
     usb = UsbTarget(config, events=events)
     eventpics = EventPicsTarget(config, events=events)

@@ -64,12 +64,14 @@ Bühne passend für einen Laptop. Beenden mit Esc.
 
 ### Stresstest
 
-`tools/stress_test.py` bedient die echte App wie Gäste auf einer Hochzeit:
-Einzelbilder, 3er- und 4er-Serien, ein hektischer Block mit wechselnden
-Layouts, dazwischen Wiederholen und Verwerfen. Jede Serie landet mit Dauer,
-Aufnahmezeit, Speicher, Temperatur und Upload-Warteschlange in
-`/tmp/stress.jsonl`. Wie er auf dem Pi gestartet wird, steht oben in der Datei.
-Die Bilder werden dabei wirklich gespeichert und hochgeladen.
+`tools/stress_test.py` bedient die echte App acht Stunden lang wie Gäste auf
+einer Hochzeit: alle freigegebenen Vorlagen, ruhige Phasen und Andrang, dazwischen
+Wiederholen und Verwerfen und eine Dreiviertelstunde ohne Netz. Er läuft auf einer
+Kopie der Konfiguration, seine Bilder, seine Liste und seine Meldungen liegen in
+einem eigenen Ordner unter `captures/long-test`. Gedruckt wird nichts, die Bilder
+gehen aber wirklich in das eingestellte Event. Wie er auf dem Pi gestartet wird,
+steht oben in der Datei, und `python3 tools/stress_test.py --report` zeigt, was
+dabei herauskam.
 
 Auf dem Pi 4 mit 1 GB (September 2026): 40 hektische Serien ohne Fehler, vom
 Auslösen bis zum nächsten Schritt im Median 0,27 s und höchstens 0,36 s,

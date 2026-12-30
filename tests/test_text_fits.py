@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import math
 import os
 import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -507,6 +509,14 @@ for control in s.tab_stack.currentWidget().findChildren(controls.ChoiceControl):
     control.click()
     look(f"auswahl {control.title}")
     s.chooser._pick(None)
+for control in s.tab_stack.currentWidget().findChildren(controls.FontControl):
+    control.click()
+    look("auswahl schrift")
+    s.font_chooser._pick(None)
+for control in s.tab_stack.currentWidget().findChildren(controls.MoreColoursDot):
+    control.click()
+    look("auswahl farbe")
+    s.colour_picker._pick(None)
 released = [s._entry_key(e) for e in s.entries]
 for key in released:                     # the note under the switch, with every name
     s._show_template(key)
@@ -583,7 +593,9 @@ some = {"done": 1234, "pending": 12, "failed": 0, "last_done_at": time.time() - 
 for i, more in enumerate(({"pending": 0}, {}, {"online": False}, {"configured": False},
                           {"done": 0, "pending": 0, "last_done_at": None},
                           {"done": 0, "pending": 1}, {"done": 1, "pending": 0},
-                          {"failed": 1}, {"failed": 123, "last_error":
+                          {"waiting_for": "event.pics antwortet nicht, bitte später noch "
+                                          "einmal versuchen (HTTP 503)"},
+                          {"pending": 0, "failed": 1}, {"pending": 0, "failed": 123, "last_error":
                            "event.pics hat das Bild abgelehnt: Die Datei ist größer als "
                            "erlaubt, höchstens 25 MB"})):
     s._uploads_counted({**some, **more})
@@ -647,6 +659,16 @@ for mode in ("lower", "upper", "symbol"):
     s.keyboard._layout()
     look(f"tastatur {mode}")
 s.keyboard._finish(False)
+s.keyboard.ask_text("Titel", "Runder Geburtstag von\nMaximiliane\nund\nChristopher\n2026",
+                    lambda _t: None, lines=5)
+look("tastatur mehrere zeilen")
+s.keyboard._finish(False)
+
+s.go("capture")
+s._value_changed("gpio.light_capture_duty", 0.31)
+s._back()
+look("frage nach dem licht")
+s.confirm._close(None)
 
 for purpose in ("eventpics", "wifi"):
     s.scan.open(purpose)
@@ -700,6 +722,9 @@ if faults:
     for text, why in faults.items():
         print(f"    {text[:110]}\n         {why}")
 print("  ok   jeder Text passt" if not faults else "", flush=True)
+# The workers of the booth never end by themselves, and one that is still drawing
+# would complain here that its folder is gone.
+logging.disable(logging.CRITICAL)
+threading.excepthook = lambda _args: None
 shutil.rmtree(work, ignore_errors=True)
-# The workers of the booth never end by themselves.
 os._exit(1 if faults else 0)

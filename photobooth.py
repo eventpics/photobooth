@@ -22,20 +22,22 @@ from importlib import import_module
 from pathlib import Path
 
 #: A tool that needs the screen and the camera for itself is named in this file
-#: by whoever wants to run it. It counts for one start: the file is gone before
-#: the tool runs, so a crash or a power cut always ends with the booth again.
+#: by whoever wants to run it, with its options behind the name, as on a command
+#: line. It counts for one start: the file is gone before the tool runs, so a
+#: crash or a power cut always ends with the booth again.
 RUN_ONCE = Path(__file__).resolve().parent / ".run-once"
 
 
 def booked_tool() -> str:
     try:
-        name = RUN_ONCE.read_text(encoding="utf-8").strip()
+        booked = RUN_ONCE.read_text(encoding="utf-8").split()
         RUN_ONCE.unlink()
     except OSError:
-        name = ""       # the ordinary start: nobody booked anything
-    if name:
+        booked = []     # the ordinary start: nobody booked anything
+    if booked:
         # Remembered here for a tool that starts itself again for the screen.
-        os.environ["PHOTOBOOTH_TOOL"] = name
+        os.environ["PHOTOBOOTH_TOOL"] = booked[0]
+        sys.argv[1:] = booked[1:]
     return os.environ.get("PHOTOBOOTH_TOOL", "")
 
 
