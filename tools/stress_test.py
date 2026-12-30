@@ -141,6 +141,21 @@ def brought_in() -> tuple[int, int]:
     return found["pgpgin"] // 1024 - unpacked, unpacked
 
 
+def stop_sensor() -> None:
+    """Let no more frames come out of the camera, the way it once happened by itself.
+
+    The sensor is told to rest for twenty seconds between two frames. After four
+    of them libcamera gives it up, "Camera frontend has timed out", and that is
+    what the booth has to get over. libcamera writes its own value with every
+    frame, so this has to say it again and again until the sensor has heard it.
+    """
+    for name in Path("/sys/class/video4linux").glob("v4l-subdev*/name"):
+        if name.read_text(encoding="ascii").startswith("imx"):
+            say = ["v4l2-ctl", "-d", f"/dev/{name.parent.name}", "-c", "vertical_blanking=760000"]
+            for _ in range(60):
+                subprocess.run(say, capture_output=True, check=False)
+
+
 class Record:
     """One line for everything that happened."""
 
@@ -182,6 +197,8 @@ class Driver:
     #: test, as it happened once by itself: first while nobody is there, then
     #: while a group is waiting for its photograph.
     CUTS = ((0.25, "idle"), (0.55, "countdown"))
+    #: After so many looks without a new frame the camera counts as gone.
+    DARK = 25
 
     def __init__(self, app, window, backend, record: Record, folder: Path,
                  minutes: float, already: float = 0.0, dusk: bool = False,
@@ -241,8 +258,8 @@ class Driver:
         backend.camera.capture_still = timed_capture
         self.dusk, self.daylight, self.said, self.said_at = dusk, 0.0, "", 0.0
         self.cuts = [each for each in self.CUTS if cut and each[0] > already / minutes]
-        #: When the camera was cut off, and from which frame on it is back.
-        self.cut_at: tuple[float, int] | None = None
+        #: The newest frame of the camera, when it came, and how many looks ago.
+        self.frame, self.frame_at, self.dark = -1, 0.0, 0
         shine = backend.light.set
         backend.light.set = lambda duty: shine(min(1.0, duty + self.daylight))
         send = backend.eventpics.upload
@@ -492,23 +509,27 @@ class Driver:
             self.record.write("notice", says=said, drift=self.b.drift.state())
 
     def _cut(self, now: float, state: str) -> None:
-        """Take the camera away from the booth, and see how long it takes to get it back."""
-        camera = self.b.camera
-        if self.cut_at is not None:
-            since, back = self.cut_at
-            if camera.frames >= back:
-                self.cut_at = None
-                self.record.write("pictures-back", seconds=round(now - since, 1), state=state)
-        elif self.cuts and state == self.cuts[0][1] and not self.fidget.doing \
+        """Take the camera away from the booth, and see how long it takes to get it back.
+
+        Its frames alone say whether it is gone. So one that stops by itself
+        is in the report as well.
+        """
+        frames = self.b.camera.frames
+        if frames is None or not self.b.camera.running:
+            return                      # a stand-in has none to lose
+        if frames != self.frame:
+            if self.dark >= self.DARK:
+                self.record.write("pictures-back", seconds=round(now - self.frame_at, 1),
+                                  state=state)
+            self.frame, self.frame_at, self.dark = frames, now, 0
+        else:
+            self.dark += 1
+            if self.dark == self.DARK:
+                self.record.write("cut", state=state)
+        if self.cuts and state == self.cuts[0][1] and not self.fidget.doing \
                 and (now - self.begun) / 60 / self.minutes >= self.cuts[0][0]:
             self.cuts.pop(0)
-            if camera.frames is None:
-                return                  # a stand-in has none to lose
-            # Behind the back of picamera2, which goes on waiting for them. What
-            # was already under way still arrives.
-            camera.picam2.camera.stop()
-            self.cut_at = now, camera.frames + 8
-            self.record.write("cut", state=state)
+            threading.Thread(target=stop_sensor, name="cut", daemon=True).start()
 
     def _follow(self, state: str, previous: str | None, now: float) -> None:
         """Keep the books: where a series begins, and what became of it."""
@@ -883,8 +904,34 @@ def brightness(path: Path) -> tuple[float, float] | None:
     return sum(i * n for i, n in enumerate(counts)) / total, sum(counts[250:]) / total
 
 
+def dark_ones(means: list[float]) -> list[int]:
+    """The pictures darker than the ones before and the ones after.
+
+    Darker than one of the two is what happens when the light changes. The
+    others lie within a tenth of each other, and one without the lamp had
+    three fifths of their brightness.
+    """
+    found = []
+    for i, mean in enumerate(means):
+        sides = [side for side in (means[max(0, i - 4):i], means[i + 1:i + 5]) if side]
+        if sides and mean < 0.8 * min(map(statistics.median_low, sides)):
+            found.append(i)
+    return found
+
+
 def clock(at: float) -> str:
     return time.strftime("%H:%M", time.localtime(at))
+
+
+def closed(said: list[dict]) -> list[tuple[dict, dict]]:
+    """From when to when nothing got through. A booth that restarts meanwhile says it twice."""
+    spans, since = [], None
+    for e in said:
+        since = since or e
+        if e["open"]:
+            spans.append((since, e))
+            since = None
+    return spans
 
 
 #: What the record calls a trouble, and what the report calls it.
@@ -900,6 +947,7 @@ TROUBLE = (("exception", "Fehler im Programm", "text"), ("error", "Fehlermeldung
 
 def report(folder: Path) -> int:
     """How it went, as far as it has come. Returns 1 when something was wrong."""
+    from booth.session import TEST_DIR_NAME  # noqa: PLC0415
     from booth.ui.notice import WORDS  # noqa: PLC0415
 
     found = entries(folder)
@@ -979,12 +1027,13 @@ def report(folder: Path) -> int:
         print(f"Hinweis auf der Startseite: um {clock(e['at'])} "
               + (f"„{WORDS[e['says']].card}“, Licht {e['drift']['stops']} Blenden, "
                  f"Farbe {e['drift'].get('colour')}" if e["says"] else "wieder weg"))
-    back = kinds.get("pictures-back", [])
     for e in kinds.get("cut", []):
-        after = next((each for each in back if each["at"] >= e["at"]), None)
-        print(f"Kamera angehalten um {clock(e['at'])} ({e['state']}): "
-              + (f"nach {after['seconds']} Sekunden kamen wieder Bilder" if after
-                 else "sie kam nicht wieder"))
+        after = next((each for each in found if each["at"] >= e["at"]
+                      and each["event"] in ("pictures-back", "start")), None)
+        print(f"Kamera ausgefallen um {clock(e['at'])} ({e['state']}): "
+              + ("sie kam nicht wieder" if after is None else
+                 f"nach {after['seconds']} Sekunden kamen wieder Bilder" if "seconds" in after else
+                 f"erst nach {after['at'] - e['at']:.0f} Sekunden und einem Neustart wieder da"))
     light = kinds.get("light", [])
     for before, e in zip(light, light[1:]):
         says = "dark" if e["more"] < before["more"] else "bright"
@@ -1011,7 +1060,7 @@ def report(folder: Path) -> int:
                 if sent != sorted(sent):
                     wrong.append("Die Galerie bekam die Bilder nicht der Reihe nach")
                 shut = [(name, *pair) for name, kind in (("Ohne Netz", AWAY), ("Event voll", FULL))
-                        for pair in zip(kinds.get(kind, [])[::2], kinds.get(kind, [])[1::2])]
+                        for pair in closed(kinds.get(kind, []))]
                 for name, off, on in shut:
                     late = [row[2] for row in rows if row[1] == "done" and row[2] > on["at"]]
                     through = late[on["waiting"] - 1] - on["at"] if len(late) >= on["waiting"] > 0 \
@@ -1022,11 +1071,12 @@ def report(folder: Path) -> int:
                              f", {through:.0f} Sekunden danach waren alle oben"))
 
     # A shot the lamp missed is much darker than those around it. Compared with
-    # its neighbours, because daylight comes and goes in such a long time.
-    pictures = sorted((folder / "pictures").rglob("capture-*.jpg"))
+    # its neighbours, because daylight comes and goes in such a long time. Not
+    # the test photographs: before those, a host has turned every slider.
+    pictures = sorted(path for path in (folder / "pictures").rglob("capture-*.jpg")
+                      if path.parent.name != TEST_DIR_NAME)
     means = [(path, *seen) for path in pictures if (seen := brightness(path)) is not None]
-    dark = [path.name for i, (path, mean, _) in enumerate(means)
-            if mean < 0.6 * statistics.median(m for _, m, _ in means[max(0, i - 10):i + 11])]
+    dark = [means[i][0].name for i in dark_ones([mean for _, mean, _ in means])]
     print(f"Helligkeit: {len(means)} Aufnahmen angesehen, {len(dark)} auffällig dunkel")
     wrong += [f"dunkel: {name}" for name in dark]
     quarters: dict[float, list[tuple[float, float]]] = {}

@@ -57,6 +57,8 @@ def main(pulse: int) -> None:
     while os.getppid() == test:
         time.sleep(LOOK_S)
         now, last = time.monotonic(), struct.unpack("d", beat[:8])[0]
+        if not last:
+            continue                # caught while it was being written
         if now - last > SILENT_S:
             looks, since = looks + 1, last
             look(test, above, seen)
