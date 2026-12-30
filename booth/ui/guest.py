@@ -573,13 +573,11 @@ class GuestScreen(QWidget):
 
         self.preview = create_preview(self, self.backend.camera)
         place(self.preview, *PREVIEW)
-        # Round off the corners of the live image. Sits above the image and
-        # below everything that stands on it.
+        # Round off the corners of the live image. Right above the image and
+        # below everything that stands on it, and it stays there: raised later
+        # on, the top left one was painted across the first template.
         self.preview_corners = RoundedCorners(self, radius=PREVIEW_RADIUS)
         place(self.preview_corners, *PREVIEW)
-        # Explicitly raised: the live image is underneath and already exists,
-        # otherwise the corners would have no effect.
-        self.preview_corners.raise_()
         self.count = CountdownText(self)
         place(self.count, *PREVIEW)
         # On a Pi with no real camera: do not quietly show a test pattern,
@@ -1254,7 +1252,6 @@ class GuestScreen(QWidget):
         # sit here one pass too early, and while the window was not open yet
         # it reported False regardless. The corners stayed invisible.
         self.preview_corners.setVisible(bild_sichtbar)
-        self.preview_corners.raise_()
         self.count.setVisible(state in ONLY_PICTURE)
         if state == "ready":
             self.count.set_text("Stellt euch auf!", medium=True)
@@ -1393,7 +1390,6 @@ class GuestScreen(QWidget):
         if self.preview.parent() is self:
             self.preview.setVisible(on)
         self.preview_corners.setVisible(on)
-        self.preview_corners.raise_()
 
     def _chosen_layout(self) -> dict[str, Any]:
         """The format this run is using, as the session describes it."""

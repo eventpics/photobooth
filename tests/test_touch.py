@@ -24,7 +24,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPointF, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QMargins, QObject, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
@@ -227,6 +227,28 @@ turn(0.4)
 g._sync_formats()
 turn(0.1)
 tiles = [t for t in g.format_btns if not t.isHidden()]
+
+
+def round_corners(moment: str) -> None:
+    """The live picture has round corners, and nothing but the picture has them.
+
+    Looks at what is on the screen: both have been wrong while every widget
+    said that all was well.
+    """
+    x, y, width, _height = guest.PREVIEW
+    tile = next(t for t in g.format_btns if not t.isHidden())
+    on_it = QRect(tile.mapTo(win, QPoint(16, 16)), tile.size().shrunkBy(QMargins(16, 16, 16, 16)))
+    shown = win.grab().toImage()
+    g.preview_corners.hide()
+    without = win.grab().toImage()
+    g.preview_corners.show()
+    corner = (x + width - 3, y + 3)
+    check(shown.pixelColor(*corner).rgb() == theme.INK.rgb() != without.pixelColor(*corner).rgb(),
+          f"{moment} hat das Livebild runde Ecken")
+    check(shown.copy(on_it) == without.copy(on_it), f"{moment} liegt keine davon über einer Vorlage")
+
+
+round_corners("nach dem Einschalten")
 
 
 def tap(tile, dx: int = 0, dy: int = 0) -> None:
@@ -849,6 +871,9 @@ check(controls["exposure_bias_ev"] == 0.0, "die Helligkeit der Fotos lässt sich
 backend.light = lamp
 s.close_screen()
 turn()
+win.back_to_guests()
+turn(0.2)
+round_corners("zurück aus den Einstellungen")
 
 # -- the light has gone since the calibration ------------------------------------------
 def seen(light: float, yellow: float = 0.0) -> dict:

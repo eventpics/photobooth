@@ -172,7 +172,7 @@ class MainWindow(QWidget):
         if preview.parent() is not self.guest:
             preview.setParent(self.guest)
             place(preview, *PREVIEW)
-            preview.stackUnder(self.guest.count)
+            preview.stackUnder(self.guest.preview_corners)
             preview.setVisible(not self.guest.camera_lost())
 
     def back_to_guests(self) -> None:
