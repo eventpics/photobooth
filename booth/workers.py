@@ -41,8 +41,8 @@ class SinkWorker(threading.Thread):
         self.interval = interval
         #: Whether the destination is switched on at all.
         self.ready = ready
-        #: The queue is stuck, and the log says so already.
-        self.stuck = False
+        #: Why the queue is stuck, as the log has it already.
+        self.stuck = ""
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -91,13 +91,17 @@ class SinkWorker(threading.Thread):
         except Exception as exc:  # noqa: BLE001 - whatever it is, it is tried again
             message = str(exc) or exc.__class__.__name__
             self.journal.failed(item["id"], self.sink, message)
-            if not self.stuck:
-                self.stuck = True
-                self._say(f"{self.label}: Die Bilder warten ({message})", "warn")
+            # Whole sentences are meant for the host. One of those is told even
+            # if the network has been away before.
+            sentence = message.endswith(".")
+            if not self.stuck or (sentence and message != self.stuck):
+                self.stuck = message
+                self._say(f"{self.label}: " + (message if sentence
+                                               else f"Die Bilder warten ({message})"), "warn")
             return "failed"
         self.journal.done(item["id"], self.sink)
         if self.stuck:
-            self.stuck = False
+            self.stuck = ""
             self._say(f"{self.label}: Es geht weiter, die ältesten Bilder zuerst", "good")
         if item["kind"] == "result":
             self._say(f"{path.name} auf {self.label} gesichert", "good")

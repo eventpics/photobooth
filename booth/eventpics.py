@@ -4,8 +4,12 @@ The route has two steps, exactly as the API demo at
 event.pics/en/tutorial/api-demo.html shows them:
 
     POST /getuploadurl   {apiKey, linkId, fileName, takenAt, fileSize, albumId?}
-                         -> {uploadUrl}
+                         -> {uploadUrl, freeBytes}
     PUT  <uploadUrl>     the file contents
+
+Every event has a storage of its own, and it can be full. Then there is a 403
+with the code "storage-full" and no uploadUrl. A 403 without a code says that
+the key is no good or the event belongs to somebody else.
 
 fileSize is optional in the API, and leaving it out cost a gallery its ZIP:
 the server then stores -1 for "unknown", and the download adds those up to
@@ -63,8 +67,17 @@ AGENT = "EventPics-Photobooth/0.7.0"
 class EventPicsError(RuntimeError):
     """Something in the way. The pictures wait and are tried again."""
 
-    #: What the server answered, 0 if it did not.
+    #: What the server answered, 0 if it did not, and what it said with it.
     status = 0
+    answer: dict[str, Any] = {}
+
+
+class StorageFull(EventPicsError):
+    """No room left in the event. The host makes some, and the pictures follow."""
+
+    CODE = "storage-full"
+    TEXT = ("Der Speicher des Events ist voll. Die Bilder bleiben auf der Box und gehen von "
+            "selbst hoch, sobald wieder Platz ist.")
 
 
 class PictureRefused(EventPicsError, Refused):
@@ -157,6 +170,11 @@ class EventPicsTarget:
         self.config = config
         self.events = events
         self.timeout = timeout
+        #: Room left in each event, in bytes, as the server last put it, and
+        #: the events that had none for a picture. Not kept on the card: after
+        #: a start the server says it again.
+        self.free: dict[str, int] = {}
+        self.full: set[str] = set()
 
     # -- settings ----------------------------------------------------------
     @property
@@ -193,7 +211,21 @@ class EventPicsTarget:
             "link_id": self.link_id,
             "album_id": str(self.cfg.get("album_id", "")),
             "event_title": str(self.cfg.get("event_title", "")),
+            "free_bytes": self.free.get(self.link_id),
+            "full": self.no_room,
         }
+
+    @property
+    def no_room(self) -> bool:
+        """The event of this evening had no room for the last picture."""
+        return self.link_id in self.full
+
+    def _has_free(self, event: str, free: Any) -> None:
+        """Keep what the server says about the room in an event, if it says it."""
+        if isinstance(free, int) and free >= 0:
+            self.free[event] = free
+        else:
+            self.free.pop(event, None)
 
     # -- setup without a keyboard -----------------------------------------
     def uebernehmen(self, gefunden: dict[str, str]) -> list[str]:
@@ -280,6 +312,11 @@ class EventPicsTarget:
             fehler = EventPicsError(
                 f"HTTP {exc.code} {körper.decode('utf-8', 'replace').strip()}".strip())
             fehler.status = exc.code
+            try:
+                said = json.loads(körper)
+            except ValueError:
+                said = None
+            fehler.answer = said if isinstance(said, dict) else {}
             raise fehler from exc
         except urllib.error.URLError as exc:
             raise EventPicsError(f"Keine Verbindung: {exc.reason}") from exc
@@ -294,9 +331,16 @@ class EventPicsTarget:
             f"{self.basis}/geteventsandalbums",
             kopf={"Authorization": f"Bearer {self.api_key}"})
         try:
-            return json.loads(körper.decode("utf-8"))
+            found = json.loads(körper.decode("utf-8"))
         except ValueError as exc:
             raise EventPicsError("Unerwartete Antwort beim Laden der Events") from exc
+        for event in (found.get("events") if isinstance(found, dict) else None) or []:
+            name = event.get("linkId") or event.get("id")
+            before = self.free.get(name, 0)
+            self._has_free(name, event.get("freeBytes"))
+            if self.free.get(name, 0) > before:
+                self.full.discard(name)         # somebody has made room
+        return found
 
     # -- One direct link per picture --------------------------------------
     #: A file beside the captures holding file name -> media id.
@@ -371,12 +415,18 @@ class EventPicsTarget:
                 daten=json.dumps(rumpf).encode("utf-8"),
                 kopf={"Content-Type": "application/json"})
         except EventPicsError as exc:
-            # About this file, or about an event of the past that is gone or
-            # belongs to another account. Neither is a reason to hold up the
-            # pictures of tonight.
+            full = exc.answer.get("code") == StorageFull.CODE
+            if full:
+                self._has_free(event, exc.answer.get("freeBytes"))
+                self.full.add(event)
+            # About this file, or about an event of the past that is gone, has
+            # no room or belongs to another account. None of that is a reason
+            # to hold up the pictures of tonight.
             if (exc.status in (400, 413, 415, 422)
                     or (exc.status in (403, 404) and event != self.link_id)):
-                raise PictureRefused(str(exc)) from exc
+                raise PictureRefused(StorageFull.TEXT if full else str(exc)) from exc
+            if full:
+                raise StorageFull(StorageFull.TEXT) from exc
             raise
         try:
             antwort = json.loads(körper.decode("utf-8"))
@@ -433,13 +483,17 @@ class EventPicsTarget:
             raise PictureRefused(
                 f"{pfad.name} ist {len(inhalt) / 1048576:.1f} MB groß, "
                 f"erlaubt sind {MAX_UPLOAD // 1048576} MB")
-        url, antwort = self._upload_url(pfad, len(inhalt), ziel or self.destination())
+        ziel = ziel or self.destination()
+        url, antwort = self._upload_url(pfad, len(inhalt), ziel)
         typ = self._inhaltstyp(url, pfad)
         status, _ = self._anfrage(url, method="PUT", daten=inhalt,
                                   kopf={"Content-Type": typ,
                                         "Content-Length": str(len(inhalt))})
         if status >= 300:
             raise EventPicsError(f"PUT {status}")
+        event = ziel.partition("/")[0]
+        self._has_free(event, antwort.get("freeBytes"))
+        self.full.discard(event)
 
         # Recorded only after a successful upload: a URL for a picture that
         # never arrived would be a link into nothing.

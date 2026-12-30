@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QScroll
 from booth import captions, palette
 from booth.admin import CAPTION_MM_MAX, CAPTION_MM_MIN, apply_settings, read_settings
 from booth.choices import Choice, from_config
+from booth.eventpics import StorageFull
 from booth.later import later
 from booth.memory import give_back
 
@@ -88,6 +89,17 @@ PAGES: list[tuple[str, str, str]] = [
 SCENE_MM_MIN = 1.0
 
 PAGE_TITLES = {key: title for key, title, _ in PAGES}
+
+
+#: An event with less room than this is running out of it, in bytes.
+LITTLE_ROOM = 500 * 1024 ** 2
+
+
+def amount(size: int) -> str:
+    """Bytes the way the EventPics account puts them: "3,2 GB", "312 MB"."""
+    if size >= 1024 ** 3:
+        return f"{size / 1024 ** 3:.1f} GB".replace(".", ",")
+    return f"{size / 1024 ** 2:.0f} MB"
 
 
 def clock(at: float) -> str:
@@ -1919,10 +1931,24 @@ class SettingsScreen(QWidget):
         self.event_ctl.changed.connect(self._event_chosen)
         self.album_ctl = ChoiceControl(self.chooser, "Album", [("", "Kein Album")], ep["album_id"])
         self.album_ctl.changed.connect(lambda _v: self._save_event())
+        self.room = StateLine()
+        self.room.words.setWordWrap(False)
+        speicher = setting_row("Freier Speicher", " ", self.room)
+        self.room_help = speicher.findChild(QLabel, "rowHelp")
+        #: Only there while the server says how much room is left.
+        self.room_row = QWidget()
+        zeilen = QVBoxLayout(self.room_row)
+        zeilen.setContentsMargins(0, 0, 0, 0)
+        zeilen.setSpacing(0)
+        zeilen.addWidget(hairline())
+        zeilen.addWidget(speicher)
         self.ep_access.box.addWidget(stacked([
             schluessel,
-            setting_row("Event", "Hierhin kommen die Bilder.", self.event_ctl),
-            setting_row("Album", "", self.album_ctl)]))
+            setting_row("Event", "Hierhin kommen die Bilder.", self.event_ctl)]))
+        self.ep_access.box.addWidget(self.room_row)
+        self.ep_access.box.addWidget(hairline())
+        self.ep_access.box.addWidget(setting_row("Album", "", self.album_ctl))
+        self._show_room()
         self.ep_access.box.addWidget(hairline())
         self.ep_access.box.addSpacing(16)
         stand = QHBoxLayout()
@@ -1953,7 +1979,8 @@ class SettingsScreen(QWidget):
             try:
                 stats = self.backend.journal.stats("eventpics")
                 stats["online"] = self.backend.eventpics_reachable()
-                stats["configured"] = self.backend.eventpics.status()["configured"]
+                gallery = self.backend.eventpics.status()
+                stats.update({key: gallery.get(key) for key in ("configured", "full")})
             except Exception:  # noqa: BLE001 - a count, nothing more
                 log.debug("Counting the uploads failed", exc_info=True)
                 return
@@ -1966,6 +1993,25 @@ class SettingsScreen(QWidget):
         if self.page == "eventpics":
             self.upload_figure.set_counts(stats)
             self.upload_line.say(*self._uploads_in_words(stats))
+            self._show_room()
+
+    def _show_room(self) -> None:
+        """What is left in the chosen event, and nothing while nobody knows."""
+        gallery, event = self.backend.eventpics, self.event_ctl.current
+        free, full = gallery.free.get(event), event in gallery.full
+        self.room_row.setVisible(full or free is not None)
+        said = ""
+        if full:
+            self.room.say("voll", theme.WARN)
+            said = ("Lösch Bilder im Event oder erweitere den Speicher, dann gehen die "
+                    "übrigen von selbst hoch.")
+        elif free is not None:
+            little = free < LITTLE_ROOM
+            self.room.say(amount(free), theme.WARN if little else theme.SAGE)
+            if little:
+                said = "Wird knapp. Ist er voll, warten die Bilder auf der Box."
+        self.room_help.setText(said)
+        self.room_help.setVisible(bool(said))
 
     @staticmethod
     def _uploads_in_words(stats: dict[str, Any]) -> tuple[str, QColor]:
@@ -1977,6 +2023,8 @@ class SettingsScreen(QWidget):
                 return ("Keine Verbindung zu event.pics. Die Bilder bleiben auf der Box und "
                         "gehen von selbst hoch, sobald das Netz wieder da ist, die ältesten "
                         "zuerst.", theme.WARN)
+            if stats.get("full"):
+                return StorageFull.TEXT, theme.WARN
             if stats.get("waiting_for"):
                 return (f"Die Bilder warten und werden immer wieder versucht. "
                         f"{stats['waiting_for']}", theme.WARN)
@@ -2090,6 +2138,7 @@ class SettingsScreen(QWidget):
                                "Bitte neu wählen.", theme.ERR)
         else:
             self.ep_status.say("Verbunden. Jetzt noch ein Event wählen.", theme.WARN)
+        self._show_room()
 
     def _selected_event(self) -> dict[str, Any] | None:
         for ev in self.epevents:

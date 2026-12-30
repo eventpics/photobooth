@@ -17,7 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from booth.eventpics import MAX_UPLOAD, EventPicsError, EventPicsTarget  # noqa: E402
+from booth.eventpics import (MAX_UPLOAD, EventPicsError, EventPicsTarget,  # noqa: E402
+                             PictureRefused, StorageFull)
 
 GEPRUEFT = 0
 
@@ -49,13 +50,23 @@ class Mitschnitt(EventPicsTarget):
     def __init__(self) -> None:
         super().__init__(FakeConfig())
         self.anfragen: list[dict] = []
+        #: What the server adds to its answer, or the error it gives instead.
+        self.dazu: dict = {}
+        self.fehler: tuple[int, dict] | None = None
+        self.events: list[dict] = []
 
     def _anfrage(self, url, *, method="GET", daten=None, kopf=None):
         self.anfragen.append({"url": url, "method": method, "daten": daten,
                               "kopf": kopf or {}})
+        if url.endswith("/geteventsandalbums"):
+            return 200, json.dumps({"events": self.events}).encode()
         if url.endswith("/getuploadurl"):
+            if self.fehler:
+                fehler = EventPicsError(f"HTTP {self.fehler[0]} {self.fehler[1]}")
+                fehler.status, fehler.answer = self.fehler
+                raise fehler
             return 200, json.dumps({"uploadUrl": "https://speicher.invalid/put?x=1",
-                                    "mediaUrl": ""}).encode()
+                                    "mediaUrl": "", **self.dazu}).encode()
         return 200, b""
 
 
@@ -119,6 +130,68 @@ def main() -> None:
             modul.MAX_UPLOAD = alt
         pruefe(not ziel.anfragen, "bei einer zu großen Datei geht keine Anfrage hinaus")
         pruefe(MAX_UPLOAD == 95 * 1024 * 1024, "die Grenze ist 95 MB, wie vom Server verlangt")
+
+        # 6. The storage of the event: how much is left, and none left at all
+        ziel = Mitschnitt()
+        pruefe(ziel.status()["free_bytes"] is None and not ziel.status()["full"],
+               "solange der Server nichts sagt, weiß die Box nichts über den Speicher")
+        ziel.dazu = {"freeBytes": 310378496}
+        ziel.upload(bild)
+        pruefe(ziel.status()["free_bytes"] == 310378496, "nach jedem Bild gilt der neue Rest")
+        for dazu in ({"freeBytes": None}, {}):
+            ziel.dazu = dazu
+            ziel.upload(bild)
+            pruefe(ziel.status()["free_bytes"] is None and len(ziel.anfragen) % 2 == 0,
+                   f"bei {dazu or 'fehlendem Feld'} geht das Bild normal hoch, ohne Angabe")
+
+        voll = (403, {"error": "Storage of this event is full.", "code": "storage-full",
+                      "freeBytes": 1200000})
+        ziel.fehler = voll
+        try:
+            ziel.upload(bild)
+            pruefe(False, "ein volles Event wird erkannt")
+        except PictureRefused:
+            pruefe(False, "ein volles Event lässt die Bilder von heute warten")
+        except StorageFull as fehler:
+            pruefe(str(fehler) == "Der Speicher des Events ist voll. Die Bilder bleiben auf der "
+                   "Box und gehen von selbst hoch, sobald wieder Platz ist.",
+                   "ein volles Event wird erkannt und in klaren Worten gemeldet")
+        pruefe(ziel.status()["full"] and ziel.status()["free_bytes"] == 1200000,
+               "die Box merkt sich, dass es voll ist, und den Rest")
+        try:
+            ziel.upload(bild, "samstag/")
+            pruefe(False, "ein volles Event von früher hält die Bilder von heute nicht auf")
+        except PictureRefused as fehler:
+            pruefe("HTTP" not in str(fehler),
+                   "ein volles Event von früher hält die Bilder von heute nicht auf")
+        ziel.fehler = (403, {"error": "Invalid API key."})
+        try:
+            ziel.upload(bild)
+            pruefe(False, "ein 403 ohne code bleibt, was es war")
+        except StorageFull:
+            pruefe(False, "ein 403 ohne code bleibt, was es war")
+        except EventPicsError as fehler:
+            pruefe("403" in str(fehler), "ein 403 ohne code bleibt, was es war")
+
+        ziel.events = [{"title": "Heute", "linkId": "ye8Itau4", "freeBytes": 1200000},
+                       {"title": "Samstag", "linkId": "samstag", "freeBytes": None},
+                       {"title": "Alt", "linkId": "alt"}]
+        ziel.events_and_albums()
+        pruefe(ziel.status()["full"] and "samstag" not in ziel.free and "alt" not in ziel.free,
+               "die Liste der Events sagt, wo noch wie viel frei ist, und voll bleibt voll")
+        ziel.events[0]["freeBytes"] = 5 * 1024 ** 3
+        ziel.events_and_albums()
+        pruefe(not ziel.status()["full"] and ziel.status()["free_bytes"] == 5 * 1024 ** 3,
+               "ist wieder Platz, weiß die Box das nach dem Laden der Liste")
+        ziel.fehler = voll
+        try:
+            ziel.upload(bild)
+        except StorageFull:
+            pass
+        ziel.fehler, ziel.dazu = None, {"freeBytes": 900}
+        ziel.upload(bild)
+        pruefe(not ziel.status()["full"] and ziel.status()["free_bytes"] == 900,
+               "und auch, sobald ein Bild wieder durchgeht")
 
     print(f"\n{GEPRUEFT} Prüfungen, alle bestanden.")
 

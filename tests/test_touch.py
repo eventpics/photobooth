@@ -33,6 +33,7 @@ app = QApplication([])
 import booth.backend as backend_module
 import booth.captions as captions
 import booth.session as session_module
+from booth.eventpics import StorageFull
 from booth.hardware.camera import PiCamera
 from booth.hardware.light import NoLight
 from booth.later import later, wait_for_writes
@@ -954,6 +955,37 @@ stats.update(done=104, pending=0)
 s._ask_uploads()
 check(until(lambda: s.upload_line.words.text().startswith("Alles oben.")),
       "sind alle geladen, steht das da")
+
+# How much room is left in the event, as long as the server says so.
+room, online = backend.eventpics, True
+s.event_ctl.set_options([("e1", "Feier"), ("e2", "Taufe")], "e1")
+s._ask_uploads()
+turn(0.2)
+check(not s.room_row.isVisible(), "sagt der Server nichts zum Speicher, steht nichts da")
+for free, words, note in ((3.2 * 1024 ** 3, "3,2 GB", ""), (312 * 1024 ** 2, "312 MB", "knapp"),
+                          (500 * 1024 ** 2, "500 MB", "")):
+    room.free = {"e1": int(free)}                       # as after every upload
+    s._ask_uploads()
+    check(until(lambda: s.room.words.text() == words and s.room_row.isVisible())
+          and s.room_help.isVisible() == bool(note) and note in s.room_help.text(),
+          f"freier Speicher: {words}{', mit Warnung' if note else ''}")
+room.free["e2"] = 5 * 1024 ** 3
+s.event_ctl.set_options([("e1", "Feier"), ("e2", "Taufe")], "e2")
+s._show_goal()
+check(s.room.words.text() == "5,0 GB", "zu einem anderen Event gehört ein anderer Speicher")
+s.event_ctl.set_options([("e1", "Feier"), ("e2", "Taufe")], "e1")
+room.full, stats["pending"] = {"e1"}, 4
+backend.eventpics.status = lambda: {"configured": True, "full": True}
+s._ask_uploads()
+check(until(lambda: s.room.words.text() == "voll")
+      and s.upload_line.words.text() == StorageFull.TEXT,
+      "ein volles Event steht in klaren Worten da")
+check(guest.GuestScreen.UPLOAD_WORDS["voll"] and "Netz" not in guest.GuestScreen.UPLOAD_WORDS["voll"],
+      "und den Gästen wird kein fehlendes Netz erzählt")
+room.free, room.full, stats["pending"] = {}, set(), 0
+backend.eventpics.status = lambda: {"configured": True}
+s._ask_uploads()
+check(until(lambda: not s.room_row.isVisible()), "weiß es der Server nicht mehr, verschwindet die Zeile")
 
 # The key comes in as a code held up to the camera. The way back out of the
 # scan has to end on a page that shows it, not in the old one.

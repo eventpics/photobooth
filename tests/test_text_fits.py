@@ -285,6 +285,7 @@ import booth.backend as backend_module
 from booth.ui import controls, figures, guest, keyboard, log, pin, scan, settings, sheets
 from booth.ui import preview, shot, splash, templates, widgets, window
 from booth.admin import all_fields
+from booth.eventpics import StorageFull
 from booth.hardware.camera import CameraStalled, PiCamera
 from booth.overlays import BACKGROUNDS
 from booth.scenes import build_scenes
@@ -479,6 +480,7 @@ for name, printer, upload, link in (
         ("fertig ohne drucker", False, "aus", None),
         ("fertig laedt hoch", False, "laeuft", None),
         ("fertig wartet auf netz", False, "wartet", None),
+        ("fertig wartet auf platz", False, "voll", None),
         ("fertig mit drucker", True, "aus", "https://event.pics/w/abc")):
     g.status = {"printer_ok": printer}
     backend.upload_state = lambda _name, state=upload: {"state": state}
@@ -535,6 +537,8 @@ bad = {**good, "light": {"drift": {"what": "dark"}},
        "eventpics": {"configured": False}}
 others = [*({**good, "light": {"drift": {"what": what}}} for what in ("bright", "yellow", "blue", "blurred")),
           {**good, "usb": {"present": True, "attached": True, "pending": 128}},
+          {**good, "eventpics": {"configured": True, "enabled": True, "full": True,
+                                 "queue": {"pending": 1234}}},
           {**good, "usb": {}, "network": {}, "printer": {}, "eventpics": {"configured": True}},
           {**good, "printer": {"queue": "x", "stopped": True}, "camera_ok": False},
           {**good, "printer": {"queue": "x", "attached": False}},
@@ -708,7 +712,15 @@ for i, more in enumerate(({"pending": 0}, {}, {"online": False}, {"configured": 
                            "erlaubt, höchstens 25 MB"})):
     s._uploads_counted({**some, **more})
     look(f"galerie stand {i + 1}")
+s._uploads_counted({**some, "full": True, "waiting_for": StorageFull.TEXT})
 s._eventpics_result("events", {"ok": True, "events": events})
+for free, full in ((3.2 * 1024 ** 3, False), (199.9 * 1024 ** 3, False),
+                   (312 * 1024 ** 2, False), (1200000, True)):
+    backend.eventpics.free, backend.eventpics.full = {"e1": int(free)}, {"e1"} if full else set()
+    s._show_room()
+    look(f"galerie speicher {free / 1024 ** 2:.0f}")
+backend.eventpics.free, backend.eventpics.full = {}, set()
+s._show_room()
 s.event_ctl.click()
 look("auswahl event")
 s.chooser._pick(None)

@@ -482,10 +482,10 @@ class Backend:
     def upload_state(self, name: str) -> dict[str, Any]:
         """Where this picture stands on its way into the gallery.
 
-        Four answers, and the screen says each of them in plain words: off,
-        on its way, in the gallery, or waiting for a network that is not
-        there. Anything else would be an empty space and a guest wondering
-        whether the box took the picture at all.
+        Five answers, and the screen says each of them in plain words: off,
+        on its way, in the gallery, waiting for a network that is not there,
+        or for room in the event. Anything else would be an empty space and a
+        guest wondering whether the box took the picture at all.
         """
         if not self.eventpics.enabled():
             return {"state": "aus"}
@@ -501,8 +501,9 @@ class Backend:
         if zustand is None and self.session.keeping(name):
             zustand = "pending"         # kept, but not in the journal yet
         if zustand in ("pending", "working"):
-            netz = self.eventpics_reachable()
-            return {"state": "laeuft" if netz else "wartet"}
+            if not self.eventpics_reachable():
+                return {"state": "wartet"}
+            return {"state": "voll" if self.eventpics.no_room else "laeuft"}
         if zustand == "failed":
             return {"state": "wartet"}
         return {"state": "aus" if zustand is None else "laeuft"}
@@ -959,10 +960,13 @@ class Backend:
         """The account's events and albums, to pick from instead of typing out."""
         from booth.eventpics import EventPicsError  # noqa: PLC0415
 
+        full = self.eventpics.no_room
         try:
             data = self.eventpics.events_and_albums()
         except EventPicsError as exc:
             return {"ok": False, "error": str(exc)}
+        if full and not self.eventpics.no_room and self.journal is not None:
+            self.journal.wake("eventpics")      # there is room again
         events = []
         for ev in ((data.get("events") if isinstance(data, dict) else None) or []):
             events.append({

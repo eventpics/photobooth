@@ -491,6 +491,10 @@ fetches the list of events and albums with the key, and you pick on the same
 page where the pictures go. The key lands in `config.json`, which is in
 `.gitignore` and which `tools/deploy.sh` leaves alone.
 
+Next to the event stands how much storage it has left, as a warning below 500 MB.
+When it is full no picture is lost: they wait on the booth and go up by
+themselves as soon as there is room in the event again.
+
 ## Worth knowing
 
 - **PWM light and short exposures work against each other.** A dimmed LED strip

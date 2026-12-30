@@ -1474,6 +1474,11 @@ class GuestScreen(QWidget):
         return True
 
     # -- result ---------------------------------------------------------------------
+    #: In place of the QR code, until there is one.
+    UPLOAD_WORDS = {"laeuft": "Bild wird\nhochgeladen …",
+                    "wartet": "Kommt in die Galerie,\nsobald wieder Netz da ist",
+                    "voll": "Kommt später\nin die Galerie"}
+
     def _render_result(self, view: dict[str, Any]) -> None:
         result: Path | None = view.get("result_path")
         if result is None:
@@ -1498,7 +1503,7 @@ class GuestScreen(QWidget):
         # The box beside the picture stays the same size whether it shows the
         # code or the sentence before it, so the picture does not jump sideways
         # the moment the upload lands.
-        zeigt_feld = bool(link) or hochladen["state"] in ("laeuft", "wartet")
+        zeigt_feld = bool(link) or hochladen["state"] in self.UPLOAD_WORDS
         qr_w = 218 if zeigt_feld else 0
         gap = 31 if zeigt_feld else 0
         max_w = theme.STAGE_W - 2 * 58 - qr_w - gap
@@ -1524,9 +1529,7 @@ class GuestScreen(QWidget):
                 self.qr_text.set_text("Scannen und\naufs Handy holen")
             else:
                 self.qr.hide()
-                self.qr_wait.set_text("Bild wird\nhochgeladen …"
-                                      if hochladen["state"] == "laeuft"
-                                      else "Kommt in die Galerie,\nsobald wieder Netz da ist")
+                self.qr_wait.set_text(self.UPLOAD_WORDS[hochladen["state"]])
                 self.qr_wait.show()
                 self.qr_text.set_text("")
             self.qr_panel.show()

@@ -509,6 +509,10 @@ wählst auf derselben Seite aus, wohin die Bilder gehen. Der Schlüssel landet i
 `config.json`, die in `.gitignore` steht und die `tools/deploy.sh` nicht
 anfasst.
 
+Beim Event steht, wie viel Speicher noch frei ist, unter 500 MB als Warnung. Ist
+er voll, geht kein Bild verloren: Sie warten auf der Box und gehen von selbst
+hoch, sobald im Event wieder Platz ist.
+
 ## Gut zu wissen
 
 - **PWM-Licht und kurze Belichtung schlagen gegeneinander.** Ein gedimmter

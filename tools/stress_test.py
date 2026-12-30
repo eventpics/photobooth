@@ -3,8 +3,8 @@
 A driver presses the buttons the way guests do: a group now and then while
 everybody eats, one after the other when it gets crowded, with retries, with
 pictures thrown away, and with every released template. For three quarters of
-an hour there is no network, and afterwards everything that waited has to
-arrive, the oldest first.
+an hour there is no network, later the storage of the event is full for a
+while, and after both everything that waited has to arrive, the oldest first.
 
 The test keeps to itself. It runs on a copy of the configuration, with its own
 pictures, journal and messages in captures/long-test/<start>, and with its own
@@ -52,15 +52,21 @@ TESTS = ROOT / "captures" / "long-test"
 #: For files that must not touch the card. Only Linux has it.
 IN_MEMORY = "/dev/shm" if Path("/dev/shm").is_dir() else None
 
-#: The evening: minutes, what goes on, seconds between two groups, network.
+#: The way into the gallery: open, no network, or no room left in the event.
+OPEN, AWAY, FULL = "open", "network", "storage"
+
+#: The evening: minutes, what goes on, seconds between two groups, the way
+#: into the gallery.
 EVENING = [
-    (30, "Ankommen", (30, 120), True),
-    (75, "Essen", (240, 600), True),
-    (90, "Party", (10, 90), True),
-    (45, "Party ohne Netz", (10, 90), False),
-    (60, "Party", (10, 90), True),
-    (20, "Andrang", (0.3, 1.5), True),
-    (160, "Ausklang", (120, 480), True),
+    (30, "Ankommen", (30, 120), OPEN),
+    (75, "Essen", (240, 600), OPEN),
+    (90, "Party", (10, 90), OPEN),
+    (45, "Party ohne Netz", (10, 90), AWAY),
+    (20, "Party", (10, 90), OPEN),
+    (25, "Party, Event voll", (10, 90), FULL),
+    (15, "Party", (10, 90), OPEN),
+    (20, "Andrang", (0.3, 1.5), OPEN),
+    (160, "Ausklang", (120, 480), OPEN),
 ]
 WHOLE = sum(phase[0] for phase in EVENING)
 
@@ -196,7 +202,7 @@ class Driver:
         self.begun = time.monotonic() - already * 60
         self.phase = -1
         self.phase_ends = 0.0
-        self.online = True
+        self.way = OPEN
         self.series = 0
         self.series_start = 0.0
         self.running = False
@@ -241,13 +247,24 @@ class Driver:
         backend.light.set = lambda duty: shine(min(1.0, duty + self.daylight))
         send = backend.eventpics.upload
 
+        ask = backend.eventpics._anfrage
+
         def upload(*args, **more):
             from booth.eventpics import EventPicsError  # noqa: PLC0415
-            if not self.online:
+            if self.way == AWAY:
                 raise EventPicsError("Keine Verbindung (gehört zum Test)")
             return send(*args, **more)
 
-        backend.eventpics.upload = upload
+        def answer(url, **more):
+            from booth.eventpics import EventPicsError, StorageFull  # noqa: PLC0415
+            if self.way == FULL and url.endswith("/getuploadurl"):
+                error = EventPicsError("HTTP 403 (gehört zum Test)")
+                error.status = 403
+                error.answer = {"code": StorageFull.CODE, "freeBytes": 1_200_000}
+                raise error
+            return ask(url, **more)
+
+        backend.eventpics.upload, backend.eventpics._anfrage = upload, answer
 
         # How long the interface goes without a turn. picamera2 needs that
         # tick to release its frames: if it stalls, so does the shot.
@@ -353,22 +370,24 @@ class Driver:
     def _next_phase(self, now: float) -> None:
         from booth.later import later  # noqa: PLC0415
 
-        online = self.online
+        way = self.way
         while now >= self.phase_ends and self.phase < len(EVENING):
             self.phase += 1
             if self.phase < len(EVENING):
                 minutes = sum(each[0] for each in EVENING[:self.phase + 1])
                 self.phase_ends = self.begun + minutes * 60 * self.squeeze
-                online = EVENING[self.phase][3]
+                way = EVENING[self.phase][3]
         if self.phase >= len(EVENING):
             return
         self.record.write("phase", name=EVENING[self.phase][1],
                           minutes=round((self.phase_ends - now) / 60, 1))
-        if online != self.online:
-            self.online = online
-            self.record.write("network", lambda: {"waiting": self._waiting()}, online=online)
-            if online:
+        if way != self.way:
+            before, self.way = self.way, way
+            self.record.write(before if way == OPEN else way,
+                              lambda: {"waiting": self._waiting()}, open=way == OPEN)
+            if before == AWAY:
                 # What the booth does itself as soon as it sees the network.
+                # Room in the event it only finds by trying again.
                 later(lambda: self.b.journal.wake("eventpics"))
 
     @property
@@ -991,12 +1010,13 @@ def report(folder: Path) -> int:
             if sink == "eventpics":
                 if sent != sorted(sent):
                     wrong.append("Die Galerie bekam die Bilder nicht der Reihe nach")
-                network = kinds.get("network", [])
-                for off, on in zip(network[::2], network[1::2]):
+                shut = [(name, *pair) for name, kind in (("Ohne Netz", AWAY), ("Event voll", FULL))
+                        for pair in zip(kinds.get(kind, [])[::2], kinds.get(kind, [])[1::2])]
+                for name, off, on in shut:
                     late = [row[2] for row in rows if row[1] == "done" and row[2] > on["at"]]
                     through = late[on["waiting"] - 1] - on["at"] if len(late) >= on["waiting"] > 0 \
                         else None
-                    print(f"Ohne Netz von {clock(off['at'])} bis {clock(on['at'])} Uhr: "
+                    print(f"{name} von {clock(off['at'])} bis {clock(on['at'])} Uhr: "
                           f"{on['waiting']} Bilder haben gewartet"
                           + ("" if through is None else
                              f", {through:.0f} Sekunden danach waren alle oben"))

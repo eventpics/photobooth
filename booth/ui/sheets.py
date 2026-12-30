@@ -295,6 +295,9 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
         cards.append(("EventPics", "warn", "kein Schlüssel", "nicht eingerichtet"))
     elif not ep.get("enabled"):
         cards.append(("EventPics", "warn", "aus", "Hochladen abgeschaltet"))
+    elif offen and ep.get("full"):
+        cards.append(("EventPics", "warn", "Speicher voll",
+                      "1 Bild wartet" if offen == 1 else f"{offen} Bilder warten"))
     elif offen:
         cards.append(("EventPics", "warn", f"{offen} warten",
                       ep.get("event_title") or "noch nicht hochgeladen"))

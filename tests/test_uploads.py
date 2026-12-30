@@ -24,7 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 logging.disable(logging.CRITICAL)
 
 from booth import journal as journal_module  # noqa: E402
-from booth.eventpics import EventPicsError, EventPicsTarget, PictureRefused  # noqa: E402
+from booth.eventpics import (EventPicsError, EventPicsTarget, PictureRefused,  # noqa: E402
+                             StorageFull)
 from booth.journal import Journal  # noqa: E402
 from booth.workers import Refused, SinkWorker  # noqa: E402
 
@@ -322,21 +323,28 @@ check(gallery.got == names, "eingeschaltet geht alles hoch, was wartet")
 
 # -- the whole way, over a real connection ---------------------------------------------
 arrived: list[str] = []
+#: How many more pictures there is room for.
+room = 1000
 
 
 class Server(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if room <= 0:
+            return self.answer(b'{"error": "Storage of this event is full.", '
+                               b'"code": "storage-full", "freeBytes": 1200000}', 403)
         self.answer(json.dumps({"uploadUrl": f"http://127.0.0.1:{port}/{body['fileName']}",
-                                "mediaUrl": ""}).encode())
+                                "mediaUrl": "", "freeBytes": room * 2_000_000}).encode())
 
     def do_PUT(self) -> None:  # noqa: N802
+        global room
         self.rfile.read(int(self.headers["Content-Length"]))
         arrived.append(self.path[1:])
+        room -= 1
         self.answer(b"")
 
-    def answer(self, body: bytes) -> None:
-        self.send_response(200)
+    def answer(self, body: bytes, status: int = 200) -> None:
+        self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -365,7 +373,37 @@ end = time.monotonic() + 10
 while len(arrived) < 8 and time.monotonic() < end:
     time.sleep(0.02)
 worker.stop()
-server.shutdown()
 check(arrived == names, "ist sie wieder da, kommen alle an, die ältesten zuerst")
+
+# The storage of the event is full in the middle of the evening.
+arrived.clear()
+room = 3
+Config.data["eventpics"]["link_id"] = "party"
+book, _, _, names, said = evening(8, "full")
+real = EventPicsTarget(Config())
+worker = SinkWorker(book, "eventpics", lambda path, item: real.upload(path, item["target"]),
+                    interval=0.02, strict_order=True, ready=real.enabled, events=said,
+                    label="EventPics")
+worker.start()
+end = time.monotonic() + 10
+while not real.status()["full"] and time.monotonic() < end:
+    time.sleep(0.02)
+time.sleep(0.2)
+stats = book.stats("eventpics")
+check(arrived == names[:3] and stats["pending"] == 5 and stats["failed"] == 0,
+      "ist das Event voll, warten die übrigen, und keins wird verworfen")
+check(stats["waiting_for"] == StorageFull.TEXT and real.status()["free_bytes"] == 1200000,
+      "die Box weiß warum, und wie wenig noch frei ist")
+check([each for each in said if "warten" in each or "voll" in each]
+      == [f"EventPics: {StorageFull.TEXT}"], "in den Meldungen steht es einmal und ohne HTTP 403")
+room = 1000
+book.wake("eventpics")
+end = time.monotonic() + 10
+while len(arrived) < 8 and time.monotonic() < end:
+    time.sleep(0.02)
+worker.stop()
+server.shutdown()
+check(arrived == names and not real.status()["full"],
+      "ist wieder Platz, gehen sie von selbst hoch, der Reihe nach")
 
 print(f"\n{checks} Prüfungen, alle bestanden.")
