@@ -335,6 +335,7 @@ class WelcomeScreen(QWidget):
         self.done = {key for key, known in (
             ("pin", self.backend.auth.pin != DEFAULT_PIN),
             ("eventpics", self._gallery()["configured"]),
+            ("lamp", self.backend.config.get("light", "kind", "none") != "none"),
             ("calibrate", self.backend.measured() is not None)) if known}
         self.raise_()
         self.show()

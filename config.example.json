@@ -4,7 +4,7 @@
       1296,
       864
     ],
-    "preview_fps": 30,
+    "preview_fps": 15,
     "capture_size": [
       3888,
       2592
@@ -75,6 +75,13 @@
     "enabled_layouts": [
       "grid4"
     ],
+    "guest_choices": [
+      {"design": "weiss", "layout": "grid4"},
+      {"scene": "fairy-lights"},
+      {"scene": "frames-ribbon"},
+      {"scene": "balloon-garland"},
+      {"design": "botanical-soft", "layout": "grid3_text"}
+    ],
     "countdown_s": 5,
     "review_s": 60.0,
     "done_s": 60.0,
@@ -101,7 +108,7 @@
     "device": "auto"
   },
   "light": {
-    "kind": "pwm",
+    "kind": "none",
     "address": "",
     "mesh_state": "",
     "dmx_port": "/dev/ttyUSB0",

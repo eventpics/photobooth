@@ -32,6 +32,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 app = QApplication.instance() or QApplication([])
 
 import booth.backend as backend_module
+from booth.choices import from_config
 from booth.hardware import godox_pairing, wifi
 from booth.hardware.light import NoLight
 from booth.later import wait_for_writes
@@ -92,6 +93,9 @@ def heard(event: str, args: tuple) -> None:
 # -- a new booth: the example configuration, and nothing else -------------------------
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
 check(cfg["app"].get("first_start") is True, "eine neue Box beginnt mit dem Willkommen")
+check(cfg["light"]["kind"] == "none", "und tut nicht so, als hätte sie schon eine Leuchte")
+check(len(from_config(cfg["booth"]["guest_choices"])) == len(cfg["booth"]["guest_choices"]) > 1,
+      "ein paar Vorlagen sind schon freigegeben")
 cfg["app"].update(mock=True, capture_dir=str(work / "captures"))
 cfg["usb"]["enabled"] = False
 (work / "captures").mkdir()
@@ -228,6 +232,7 @@ check(not w.pad.wrong and "pin" not in w.done, "nach der ersten fragt sie noch e
 type_pin("2580")
 check(until(lambda: w.page == "eventpics"), "zweimal dieselbe, und es geht von selbst weiter")
 check(on_disk()["booth"]["pin"] == "2580", "sie steht in den Einstellungen")
+check(oct(stored.stat().st_mode & 0o777) == "0o600", "und nur die Box selbst darf sie lesen")
 check(on_disk()["app"]["first_start"] is True, "fertig ist die Box damit noch nicht")
 
 # -- the gallery -----------------------------------------------------------------------
@@ -370,10 +375,22 @@ win.welcome = None
 w.hide()
 win.open_welcome()
 w = win.welcome
-check(w.done == {"pin", "eventpics", "calibrate"}, "was schon erledigt war, weiß sie dann noch")
+check(w.done == {"pin", "eventpics", "lamp", "calibrate"},
+      "was schon erledigt war, weiß sie dann noch")
 tap(w.next)
 tap(w.next)
 check(w.page == "pin" and w.next.isVisible(), "auch die PIN muss niemand noch einmal eintippen")
+
+# -- the PIN is forgotten: a folder on the card has set it back, see autostart/card.sh ----
+backend.config.section("booth")["pin"] = "1234"
+w.open()
+check(w.done == {"eventpics", "lamp", "calibrate"}, "ist die PIN vergessen, fehlt nur sie")
+w.go("pin")
+check(not w.next.isVisible(), "und eine neue muss sein")
+type_pin("9731")
+type_pin("9731")
+check(until(lambda: w.page == "eventpics") and on_disk()["booth"]["pin"] == "9731",
+      "danach gilt die neue")
 
 # -- and the party can begin --------------------------------------------------------------
 w.go("ready")

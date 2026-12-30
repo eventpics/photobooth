@@ -48,6 +48,7 @@ CREAM, TELEVISION = ("creme", "grid4"), ("scene", "tv-retro")
 work = Path(tempfile.mkdtemp(prefix="touch-"))
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
 cfg["app"].update(mock=True, first_start=False, capture_dir=str(work / "captures"))
+cfg["light"]["kind"] = "pwm"            # a new booth has none, and no buttons for it
 (work / "stick").mkdir()
 cfg["usb"].update(enabled=True, search_paths=[str(work / "stick")])
 cfg["booth"].update(

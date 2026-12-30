@@ -71,9 +71,12 @@ class Config:
             raise self._trouble
 
     def _write(self, text: str) -> None:
-        # Never half a file: written beside it and put in its place.
+        # Never half a file: written beside it and put in its place. The PIN
+        # and the API key are in it, so nobody else on this box may read it.
         tmp = self.path.with_suffix(".json.tmp")
         try:
+            tmp.touch()
+            tmp.chmod(0o600)
             tmp.write_text(text, encoding="utf-8")
             tmp.replace(self.path)
         except OSError as exc:

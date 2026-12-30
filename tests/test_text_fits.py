@@ -302,6 +302,7 @@ for module in (controls, figures, guest, keyboard, log, pin, scan, settings, she
 work = Path(tempfile.mkdtemp(prefix="text-fits-"))
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
 cfg["app"].update(mock=True, first_start=False, capture_dir=str(work / "captures"))
+cfg["light"]["kind"] = "pwm"            # a new booth has none, and no buttons for it
 cfg["usb"]["enabled"] = False
 if SCHEME:
     cfg.setdefault("theme", {})["scheme"] = SCHEME
