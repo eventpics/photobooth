@@ -1174,6 +1174,9 @@ class Sensor:
     def start(self) -> None:
         self.done.append("start")
 
+    def close(self) -> None:
+        self.done.append("close")
+
 
 camera = PiCamera(backend.config, backend.capture_dir)
 camera.picam2, camera._video_config, camera.running = Sensor(), {"controls": {"FrameRate": 12}}, True
@@ -1209,6 +1212,44 @@ said = [each["text"] for each in backend.events.recent(2)]
 check(any("neu gestartet" in each for each in said) and any("läuft wieder" in each for each in said),
       "beides steht in den Meldungen")
 
+# Somebody waits for a frame, and the frame waits for the interface. The
+# interface may not wait for either of them.
+got: list = []
+
+
+def wants_a_frame() -> None:
+    try:
+        got.append(camera.preview_array())
+    except Exception as exc:  # noqa: BLE001 - what it says is part of the test
+        got.append(str(exc))
+
+
+def at_once(step) -> bool:
+    """Whether this is done in no time while somebody waits for a frame."""
+    got.clear()
+    threading.Thread(target=wants_a_frame, daemon=True).start()
+    assert until(lambda: sensor.jobs), "nobody asked for a frame"
+    began = time.monotonic()
+    step()
+    return time.monotonic() - began < 1
+
+
+session.cancel()
+s.open()
+s.go("wlan")
+turn()
+backend.scan_begin()
+check(at_once(backend.scan_end), "„Abbrechen“ beim QR-Code wartet nicht auf das Bild, das gerade kommt")
+sensor.frame()
+check(until(lambda: got == ["Bild"]), "und das Bild kommt trotzdem an")
+check(at_once(backend.scan_begin), "den Scanner zu öffnen auch nicht")
+sensor.frame()
+sensor.done.clear()
+check(at_once(lambda: s._save({"values": {"camera.analogue_gain": 3.3}}))
+      and "AnalogueGain" in sensor.done[-1], "und keine Einstellung an der Kamera")
+sensor.frame()
+s.close_screen()
+
 ended: list = []
 os.environ["INVOCATION_ID"] = "test"
 window.QApplication = type("Ended", (), {"exit": staticmethod(ended.append)})
@@ -1221,6 +1262,8 @@ win._check_health()
 check(ended == [window.RESTART_CODE], "und startet sich selbst neu")
 window.QApplication = QApplication
 del os.environ["INVOCATION_ID"]
+check(at_once(camera.stop) and sensor.done[-1] == "close" and until(lambda: got == ["Die Kamera ist aus"]),
+      "beim Ausschalten wird niemand abgewartet, der noch auf ein Bild hofft")
 
 print(f"\n{checks} Prüfungen, alle bestanden.")
 finish(0)

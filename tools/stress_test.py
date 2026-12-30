@@ -553,7 +553,7 @@ class Driver:
                 self.fidget.go_in("notice")
             elif self.template and not self.rush and random.random() < self.HOSTS:
                 self.template = ""              # one visit, then a group again
-                self.fidget.go_in("wander")
+                self.fidget.go_in(random.choice(("wander", "wander", "wander", "code")))
             else:
                 self._pick_template()
                 self.asked = now + 0.3

@@ -53,6 +53,9 @@ class CameraBase:
         self.capture_dir = capture_dir
         self.capture_dir.mkdir(parents=True, exist_ok=True)
         self.buffer = FrameBuffer()
+        #: One after the other for a frame. Not for the interface thread:
+        #: whoever holds this waits for a frame, and frames only come in while
+        #: that thread is free to take them.
         self.lock = threading.RLock()
         self.running = False
         self.last_error: str | None = None
@@ -497,8 +500,13 @@ class PiCamera(CameraBase):
         return crop
 
     def stop(self) -> None:
-        with self.lock:
-            self.running = False
+        self.running = False
+        while not self.lock.acquire(timeout=0.1):
+            # Somebody waits for a frame in there. None comes any more, so
+            # send him away instead of waiting for him.
+            if self.picam2 is not None:
+                self.picam2.cancel_all_and_flush()
+        try:
             if self.picam2 is not None:
                 try:
                     self.picam2.stop()
@@ -506,6 +514,8 @@ class PiCamera(CameraBase):
                     log.exception("Stopping the camera failed")
                 self.picam2.close()
                 self.picam2 = None
+        finally:
+            self.lock.release()
 
     @property
     def frames(self) -> int | None:
@@ -534,9 +544,9 @@ class PiCamera(CameraBase):
         `capture_metadata()` and the capture calls wait for the next frame and
         never give up. When the sensor stalls - "Camera frontend has timed
         out" in the journal, seen at the first party - that wait never ends.
-        It happens under `self.lock`, so every other camera call queues up
-        behind it, the interface among them: the picture stands still, the
-        touchscreen still reacts, and only the power switch helps.
+        It happens under `self.lock`, so everybody else who wants a frame
+        queues up behind it: the picture stands still, the touchscreen still
+        reacts, and only the power switch helps.
 
         picamera2 can hand back a job instead of a result, and a job can be
         waited on with a timeout. So the box now notices a dead sensor in
@@ -547,6 +557,8 @@ class PiCamera(CameraBase):
             try:
                 return self.picam2.wait(job, timeout=timeout)
             except CancelledError:
+                if not self.running:
+                    raise CameraStalled("Die Kamera ist aus") from None
                 # The sensor has been started again, see revive(). The frames
                 # come from now on, so ask for one again.
                 log.info("Asking the camera again (%s)", was)
@@ -576,16 +588,22 @@ class PiCamera(CameraBase):
             return False
 
     def apply_controls(self, settings: dict[str, Any]) -> None:
-        controls = build_libcamera_controls(settings, include_af=self.has_autofocus)
-        with self.lock:
-            if self.picam2 is None:
-                return
-            try:
-                self.picam2.set_controls(controls)
-                self.last_error = None
-            except Exception as exc:  # noqa: BLE001 - surface to the UI
-                self.last_error = f"set_controls: {exc}"
-                log.exception("Applying camera controls failed")
+        """Hand the sensor other values. From any thread, and at once.
+
+        Without `self.lock`. "Abbrechen" on the QR scanner used to ask for it
+        while the scanner was waiting for a frame inside of it, and that frame
+        was waiting for the interface: both stood still for ten seconds.
+        picamera2 looks after its controls itself.
+        """
+        picam2 = self.picam2
+        if picam2 is None:
+            return
+        try:
+            picam2.set_controls(build_libcamera_controls(settings, include_af=self.has_autofocus))
+            self.last_error = None
+        except Exception as exc:  # noqa: BLE001 - surface to the UI
+            self.last_error = f"set_controls: {exc}"
+            log.exception("Applying camera controls failed")
 
     #: What to tell the host when the sharp position was not found: what
     #: happened, and what helps. The old value stays in every case.
@@ -874,19 +892,19 @@ class PiCamera(CameraBase):
         return figures(pixels, seen)
 
     def begin_close_up(self) -> None:
-        with self.lock:
-            if self.picam2 is None:
-                return
-            controls: dict[str, Any] = {"AeEnable": True, "AwbEnable": True}
-            if self.has_autofocus:
-                # Continuous over the whole range, and quickly: whoever holds
-                # a code up moves it, and the sensor focuses from three
-                # centimetres to infinity.
-                controls.update({"AfMode": 2, "AfRange": 2, "AfSpeed": 1})
-            try:
-                self.picam2.set_controls(controls)
-            except Exception as exc:  # noqa: BLE001 - reading a code is not worth a crash
-                log.warning("Close-up mode failed: %s", exc)
+        picam2 = self.picam2                # without the lock, see apply_controls()
+        if picam2 is None:
+            return
+        controls: dict[str, Any] = {"AeEnable": True, "AwbEnable": True}
+        if self.has_autofocus:
+            # Continuous over the whole range, and quickly: whoever holds a
+            # code up moves it, and the sensor focuses from three centimetres
+            # to infinity.
+            controls.update({"AfMode": 2, "AfRange": 2, "AfSpeed": 1})
+        try:
+            picam2.set_controls(controls)
+        except Exception as exc:  # noqa: BLE001 - reading a code is not worth a crash
+            log.warning("Close-up mode failed: %s", exc)
 
     def end_close_up(self) -> None:
         self.apply_controls(self.config.section("camera").get("controls", {}))

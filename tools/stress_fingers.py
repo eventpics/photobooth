@@ -364,10 +364,11 @@ class Fidget:
 
     # -- a host ----------------------------------------------------------------------------
     def go_in(self, what: str) -> None:
-        """Start a visit to the settings: "measure", "notice" or "wander".
+        """Start a visit to the settings: "measure", "notice", "wander" or "code".
 
         The first two calibrate the booth. "notice" gets there by way of what
-        the start screen says about the light.
+        the start screen says about the light, and "code" begins to scan one
+        for the Wi-Fi and gives up, over and over.
         """
         self.home.setdefault("camera", {})["measured"] = \
             self.b.config.section("camera").get("measured")     # it learns as it goes
@@ -375,7 +376,7 @@ class Fidget:
         self._wear_the_colours()
         self.visits += 1
         self.doing, self.what = "gear", what
-        self.presses = random.randint(25, 70)
+        self.presses = 8 if what == "code" else random.randint(25, 70)
         self.wrong_first = what == "wander" and random.random() < 0.25
         self.since = time.monotonic()
         self.pages.clear()
@@ -420,7 +421,7 @@ class Fidget:
 
     def _host_pin(self, _now: float) -> None:
         if self.s.isVisible():
-            self._to("wander" if self.what == "wander" else "measure", 0.8)
+            self._to(self.what if self.what in ("wander", "code") else "measure", 0.8)
             return
         if not self.pin.isVisible():
             self._to("gear")            # it was put away again
@@ -497,6 +498,23 @@ class Fidget:
             self.something()
         self.pause = time.monotonic() + random.choice((0.1, 0.2, 0.4, 0.9))
 
+    def _host_code(self, _now: float) -> None:
+        """The scanner looks at the live picture all the time it is open.
+
+        Giving up at just that moment once stopped the booth for ten seconds.
+        """
+        if self.s.scan.isVisible():
+            self.presses -= 1
+            self.press(self.s.scan.close_btn)
+        elif self.presses <= 0:
+            self._to("leave")
+            return
+        else:
+            wanted = self.button("Mit QR-Code" if self.s.page == "wlan" else "WLAN")
+            if wanted is not None:
+                self.press(wanted)
+        self.pause = time.monotonic() + random.uniform(0.5, 2.5)
+
     def _type(self, keyboard) -> None:
         """Letters, and now and then the end of it."""
         ends = [key for key in keyboard.keys if key.action in ("ok", "cancel")]
@@ -543,7 +561,7 @@ class Fidget:
             wrong.append("the live picture did not come back")
         elif g.state == "idle" and not g.camera_lost() and not g.preview.isVisible():
             wrong.append("the live picture is hidden")
-        if self.what != "wander":
+        if self.what in ("measure", "notice"):
             self.home = copy.deepcopy(self.b.config.data)
             camera = self.home.get("camera", {})
             kept = json.dumps({key: camera.get(key) for key in ("controls", "measured")})
