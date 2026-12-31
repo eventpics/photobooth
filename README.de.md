@@ -54,18 +54,18 @@ Empfohlen ist **Raspberry Pi OS Lite (64-bit)**, geschrieben mit dem Raspberry
 Pi Imager.
 
 ```bash
-sudo apt update && sudo apt install -y unzip
-curl -LO https://event.pics/downloads/EventPics-Photobooth-v0.7.0.zip
-unzip EventPics-Photobooth-v0.7.0.zip
-cd eventpics-photobooth
+sudo apt update && sudo apt install -y git
+git clone https://github.com/eventpics/photobooth.git
+cd photobooth
 bash install-pi.sh          # Pakete, SPI
-bash autostart/setup.sh     # Start beim Einschalten, Touch, USB-Stick, PIN
+bash autostart/setup.sh     # Start beim Einschalten, Touch, USB-Stick
 sudo reboot
 ```
 
-Nach dem Neustart steht die Fotobox auf dem Bildschirm. Die Einstellungen
-erreichst du über das Zahnrad mit der PIN, nach der `setup.sh` gefragt hat.
-PIN vergessen? `bash set-pin.sh` setzt eine neue, ohne die alte zu kennen.
+Nach dem Neustart steht die Fotobox auf dem Bildschirm und fragt beim ersten Mal
+selbst nach dem Rest: WLAN, PIN, EventPics, Leuchte, Einmessen. Später
+erreichst du die Einstellungen über das Zahnrad und diese PIN. PIN vergessen?
+`bash set-pin.sh` setzt eine neue, ohne die alte zu kennen.
 
 Alles kommt aus den Paketquellen von Raspberry Pi OS, nichts über pip, und es
 gibt keine eigene Python-Umgebung: picamera2 und die Qt-Anbindung (PySide6) sind
@@ -463,7 +463,7 @@ verbunden sein.
 
 ### Adressierbare LED-Kette (WS2812B)
 
-Optional, für Status- und Countdown-Licht. **Nicht als Hauptlicht** &ndash; RGB-Pixel
+Optional, für Status- und Countdown-Licht. **Nicht als Hauptlicht**: RGB-Pixel
 mischen Weiß aus drei schmalen Spektrallinien, darunter sehen Hauttöne schlecht
 aus, und ihr internes PWM schlägt gegen kurze Belichtungszeiten.
 
@@ -482,7 +482,7 @@ auf der Datenleitung, der Pi liefert 3,3 V. Kurze Ketten laufen oft trotzdem,
 längere flackern. Sauber wird es mit einem 74AHCT125 als Pegelwandler.
 
 **Falsche Farben?** Wenn Rot als Grün erscheint, hat dein Streifen eine andere
-Byte-Reihenfolge als GRB &ndash; dann ist es kein WS2812B, sondern ein verwandter
+Byte-Reihenfolge als GRB. Dann ist es kein WS2812B, sondern ein verwandter
 Typ.
 
 ### Drucker einrichten

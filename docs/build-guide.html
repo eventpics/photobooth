@@ -98,7 +98,7 @@ footer{border-top:1px solid var(--line);padding-block:32px 60px;color:var(--mute
   <div class="eyebrow">EventPics Fotobox</div>
   <h1>Fotobox selber bauen</h1>
   <p class="lede">Diese Anleitung beschreibt genau die Box auf den Bildern: eine Holzkiste mit Touchscreen, Kamera, Leuchte und Drucker, auf einem Lautsprecherständer. Sie nimmt auf, zeigt das Ergebnis, druckt es und lädt es auf Wunsch in eine EventPics-Galerie. Bedient wird sie nur an ihrem eigenen Bildschirm.</p>
-  <div class="facts"><span class="fact">410 × 290 × 180 mm</span><span class="fact">Eiche 15 mm</span><span class="fact">Raspberry Pi 4B</span><span class="fact">15,6″ Touch</span><span class="fact">Selphy CP1500</span><span class="fact">rund 700 Euro</span></div>
+  <div class="facts"><span class="fact">410 × 290 × 180 mm</span><span class="fact">Eiche 15 mm</span><span class="fact">Raspberry Pi 4B</span><span class="fact">15,6″ Touch</span><span class="fact">Selphy CP1500</span><span class="fact">rund 760 Euro</span></div>
 </div></header>
 <main><div class="wrap">
 <figure><img src="images/booth-on-stand.jpg" alt="Die fertige Box auf dem Ständer"></figure>
@@ -190,24 +190,21 @@ footer{border-top:1px solid var(--line);padding-block:32px 60px;color:var(--mute
 <p>Der Desktop wird nicht gebraucht. Die Oberfläche der Box ist ein eigenes Qt-Programm und startet ohne Desktop.</p>
 <h3>Software holen und einrichten</h3>
 <p>Am Pi, über SSH oder mit Tastatur:</p>
-<pre><code>sudo apt update &amp;&amp; sudo apt install -y unzip
-curl -LO https://event.pics/downloads/EventPics-Photobooth-v0.7.0.zip
-unzip EventPics-Photobooth-v0.7.0.zip
-cd eventpics-photobooth
+<pre><code>sudo apt update &amp;&amp; sudo apt install -y git
+git clone https://github.com/eventpics/photobooth.git
+cd photobooth
 bash install-pi.sh
 bash autostart/setup.sh
 sudo reboot</code></pre>
-<p><code>install-pi.sh</code> holt die Pakete aus den Quellen von Raspberry Pi OS, nichts über pip: picamera2 und PySide6 sind dort passend für den Pi gebaut. <code>autostart/setup.sh</code> richtet den Start beim Einschalten ein, den Touch, das Einhängen des USB-Sticks und fragt nach der <strong>PIN für die Einstellungen</strong>. Die vier Ziffern merken, sie sind später der einzige Weg in die Einstellungen.</p>
-<p>Nach dem Neustart steht die Fotobox auf dem Bildschirm.</p>
-<p>Wer die Software aus dem Repository nimmt statt aus dem ZIP:</p>
-<pre><code>git clone https://github.com/eventpics/photobooth.git eventpics-photobooth</code></pre>
+<p><code>install-pi.sh</code> holt die Pakete aus den Quellen von Raspberry Pi OS, nichts über pip: picamera2 und PySide6 sind dort passend für den Pi gebaut. <code>autostart/setup.sh</code> richtet den Start beim Einschalten ein, den Touch und das Einhängen des USB-Sticks.</p>
+<p>Nach dem Neustart steht die Fotobox auf dem Bildschirm und führt beim ersten Mal durch fünf Schritte: WLAN, PIN, EventPics, Leuchte und Einmessen. Die vier Ziffern der <strong>PIN</strong> merken, sie öffnen später die Einstellungen. Wer sie vergisst, setzt am Pi mit <code>bash set-pin.sh</code> eine neue.</p>
 <h3>Nützlich im Betrieb</h3>
 <pre><code>systemctl status photobooth
 journalctl -t photobooth -f
 sudo systemctl restart photobooth</code></pre>
 <h2>Die Box einrichten</h2>
-<p>Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.</p>
-<ol><li><strong>WLAN.</strong> Netz auswählen, Passwort auf der Tastatur eingeben. Die Box merkt sich das Netz.</li><li><strong>Drucker.</strong> Den Selphy anstecken und einschalten. Die Einstellungen der Box zeigen die Drucker, die das System kennt, legen aber keinen an: das ist einmalig eine Sache für die Kommandozeile. Der Selphy meldet sich als USB-Drucker, nicht im Netz.</li></ol>
+<p>Alles Weitere passiert am Bildschirm der Box. Beim ersten Einschalten fragt sie das meiste selbst ab, später steht es hinter dem Zahnrad und der PIN.</p>
+<ol><li><strong>WLAN.</strong> Netz auswählen, Passwort auf der Tastatur eingeben. Die Box merkt sich das Netz.</li><li><strong>Drucker.</strong> Den Selphy mit dem USB-Kabel anstecken und einschalten, mehr braucht es nicht: Die Box findet ihn, legt ihn an und stellt das Papier ein, das darin liegt. Taucht er in den Einstellungen nicht auf, geht es auch von Hand:</li></ol>
 <p>``<code>bash sudo lpinfo -v | grep -i canon sudo lpadmin -p Selphy -E \ -v "usb://Canon/SELPHY%20CP1500?serial=XXXX" \ -m "gutenprint.5.3://canon-cp1300/expert" sudo lpadmin -p Selphy -o PageSize=Postcard -o StpBorderless=True -o StpImageType=Photo sudo lpadmin -d Selphy </code>``</p>
 <p>Die Adresse hinter <code>-v</code> kommt aus der ersten Zeile, mitsamt Seriennummer. Für den CP1500 gibt es in Gutenprint 5.3 noch keinen eigenen Treiber, der des CP1300 passt und druckt richtig. Danach steht der Drucker in den Einstellungen zur Auswahl.</p>
 <ol><li><strong>Einmessen.</strong> Stell jemanden dorthin, wo später die Gäste stehen, mit einem bedruckten Blatt vor sich. Mach das Licht wie am Abend und tippe unter „Kamera und Licht" auf „Automatisch einmessen". Die Box sucht sich das Licht für das Foto und misst darunter Belichtung, Weißabgleich und Schärfe. Das dauert etwa eine halbe Minute. Sind dir die Fotos danach zu hell oder zu dunkel, stellst du das gleich darunter bei „Nach Geschmack" ein, es wirkt sofort. Ändert sich das Licht später stark, etwa weil das Tageslicht weg ist, meldet sich die Box auf der Startseite und bittet dich, neu einzumessen.</li><li><strong>EventPics.</strong> Den API-Schlüssel des Events als QR-Code vor die Kamera halten. Danach Event und Album auswählen.</li><li><strong>USB-Stick.</strong> Einen Stick anstecken, auch ohne Netz kommt jedes Bild darauf. Nur dort sind sie gespeichert, auf der Speicherkarte bleibt keines. Ohne Stick macht die Box deshalb keine Aufnahmen.</li></ol>
@@ -219,8 +216,8 @@ sudo systemctl restart photobooth</code></pre>
 <p>Passwort. Die Box kennt dieses Netz und verbindet sich beim Einschalten von selbst, egal wo sie steht.</p>
 <ul><li>Der Router holt sich das Internet, wie er es gerade bekommt: über ein LTE-Modem</li></ul>
 <p>mit eigener SIM, über ein Netzwerkkabel am Veranstaltungsort oder über das Gäste-WLAN, bei dem er die Anmeldeseite für alle einmal erledigt.</p>
-<ul><li>Fällt das Internet aus, läuft die Box trotzdem weiter. Aufnehmen, Drucken und</li></ul>
-<p>Sichern brauchen kein Netz, die Uploads stehen in der Warteschlange und gehen los, sobald wieder eine Verbindung da ist.</p>
+<ul><li>Fällt das Internet aus, läuft die Box trotzdem weiter. Aufnehmen, Speichern und</li></ul>
+<p>Drucken brauchen kein Netz, die Uploads stehen in der Warteschlange und gehen los, sobald wieder eine Verbindung da ist.</p>
 <p>Meine Box hat den Router noch nicht. Wer ihn gleich mitplant, legt ihn zum Drucker auf die Ablage und hängt ihn an die Schuko-Steckdose im Boden. Ein Gerät mit eigenem Akku ist dabei angenehmer als eins mehr am Strom.</p>
 <p>Ohne Router geht es auch: der Hotspot eines Telefons tut dasselbe, nur muss ihn jemand einschalten, und der Name des Netzes ändert sich schnell einmal.</p>
 <h2>Aufbauen und abbauen</h2>
@@ -232,7 +229,7 @@ sudo systemctl restart photobooth</code></pre>
 <p>Wenn du die Box nachbaust und etwas anders löst, freue ich mich über einen Hinweis. Besonders über Maße, die bei dir besser passen als meine.</p>
 </div></main>
 <footer><div class="wrap">
-  Software, Zeichnungen und Druckteil liegen unter der MIT-Lizenz im Repository
+  Software, Zeichnungen und Druckteil liegen unter der GPL-3.0-or-later im Repository
   <a href="https://github.com/eventpics/photobooth" target="_blank" rel="noopener">github.com/eventpics/photobooth</a>.
 </div></footer>
 </body>

@@ -243,7 +243,7 @@ def convert(md: str) -> tuple[str, str, str]:
 md = SRC.read_text(encoding="utf-8")
 title, lede, hero, body = convert(md)
 facts = ["410 × 290 × 180 mm", "Eiche 15 mm", "Raspberry Pi 4B",
-         "15,6″ Touch", "Selphy CP1500", "rund 700 Euro"]
+         "15,6″ Touch", "Selphy CP1500", "rund 760 Euro"]
 page = f"""<!doctype html>
 <html lang="de">
 <head>
@@ -267,7 +267,7 @@ page = f"""<!doctype html>
 {body}
 </div></main>
 <footer><div class="wrap">
-  Software, Zeichnungen und Druckteil liegen unter der MIT-Lizenz im Repository
+  Software, Zeichnungen und Druckteil liegen unter der GPL-3.0-or-later im Repository
   <a href="https://github.com/eventpics/photobooth" target="_blank" rel="noopener">github.com/eventpics/photobooth</a>.
 </div></footer>
 </body>

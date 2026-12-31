@@ -308,10 +308,9 @@ Qt-Programm und startet ohne Desktop.
 Am Pi, über SSH oder mit Tastatur:
 
 ```bash
-sudo apt update && sudo apt install -y unzip
-curl -LO https://event.pics/downloads/EventPics-Photobooth-v0.7.0.zip
-unzip EventPics-Photobooth-v0.7.0.zip
-cd eventpics-photobooth
+sudo apt update && sudo apt install -y git
+git clone https://github.com/eventpics/photobooth.git
+cd photobooth
 bash install-pi.sh
 bash autostart/setup.sh
 sudo reboot
@@ -319,17 +318,13 @@ sudo reboot
 
 `install-pi.sh` holt die Pakete aus den Quellen von Raspberry Pi OS, nichts über
 pip: picamera2 und PySide6 sind dort passend für den Pi gebaut. `autostart/setup.sh`
-richtet den Start beim Einschalten ein, den Touch, das Einhängen des USB-Sticks
-und fragt nach der **PIN für die Einstellungen**. Die vier Ziffern merken, sie
-sind später der einzige Weg in die Einstellungen.
+richtet den Start beim Einschalten ein, den Touch und das Einhängen des
+USB-Sticks.
 
-Nach dem Neustart steht die Fotobox auf dem Bildschirm.
-
-Wer die Software aus dem Repository nimmt statt aus dem ZIP:
-
-```bash
-git clone https://github.com/eventpics/photobooth.git eventpics-photobooth
-```
+Nach dem Neustart steht die Fotobox auf dem Bildschirm und führt beim ersten Mal
+durch fünf Schritte: WLAN, PIN, EventPics, Leuchte und Einmessen. Die vier
+Ziffern der **PIN** merken, sie öffnen später die Einstellungen. Wer sie vergisst,
+setzt am Pi mit `bash set-pin.sh` eine neue.
 
 ### Nützlich im Betrieb
 
@@ -341,14 +336,15 @@ sudo systemctl restart photobooth
 
 ## Die Box einrichten
 
-Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.
+Alles Weitere passiert am Bildschirm der Box. Beim ersten Einschalten fragt sie
+das meiste selbst ab, später steht es hinter dem Zahnrad und der PIN.
 
 1. **WLAN.** Netz auswählen, Passwort auf der Tastatur eingeben. Die Box merkt
    sich das Netz.
-2. **Drucker.** Den Selphy anstecken und einschalten. Die Einstellungen der Box
-   zeigen die Drucker, die das System kennt, legen aber keinen an: das ist
-   einmalig eine Sache für die Kommandozeile. Der Selphy meldet sich als
-   USB-Drucker, nicht im Netz.
+2. **Drucker.** Den Selphy mit dem USB-Kabel anstecken und einschalten, mehr
+   braucht es nicht: Die Box findet ihn, legt ihn an und stellt das Papier ein,
+   das darin liegt. Taucht er in den Einstellungen nicht auf, geht es auch von
+   Hand:
 
    ```bash
    sudo lpinfo -v | grep -i canon
@@ -393,8 +389,8 @@ So sieht der Weg aus:
 - Der Router holt sich das Internet, wie er es gerade bekommt: über ein LTE-Modem
   mit eigener SIM, über ein Netzwerkkabel am Veranstaltungsort oder über das
   Gäste-WLAN, bei dem er die Anmeldeseite für alle einmal erledigt.
-- Fällt das Internet aus, läuft die Box trotzdem weiter. Aufnehmen, Drucken und
-  Sichern brauchen kein Netz, die Uploads stehen in der Warteschlange und gehen
+- Fällt das Internet aus, läuft die Box trotzdem weiter. Aufnehmen, Speichern und
+  Drucken brauchen kein Netz, die Uploads stehen in der Warteschlange und gehen
   los, sobald wieder eine Verbindung da ist.
 
 Meine Box hat den Router noch nicht. Wer ihn gleich mitplant, legt ihn zum

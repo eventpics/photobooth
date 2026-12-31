@@ -58,13 +58,14 @@ sudo apt update && sudo apt install -y git
 git clone https://github.com/eventpics/photobooth.git
 cd photobooth
 bash install-pi.sh          # packages, SPI
-bash autostart/setup.sh     # start at power-on, touch, USB stick, PIN
+bash autostart/setup.sh     # start at power-on, touch, USB stick
 sudo reboot
 ```
 
-After the reboot the booth is on the screen. You reach the settings through the
-gear icon with the PIN that `setup.sh` asked for. Forgotten the PIN?
-`bash set-pin.sh` sets a new one without knowing the old one.
+After the reboot the booth is on the screen, and the first time it asks for the
+rest itself: Wi-Fi, PIN, EventPics, lamp, measuring. Later the gear icon and this
+PIN lead to the settings. Forgotten the PIN? `bash set-pin.sh` sets a new one
+without knowing the old one.
 
 Everything comes from the Raspberry Pi OS package sources, nothing through pip,
 and there is no virtualenv: picamera2 and the Qt bindings (PySide6) are built
