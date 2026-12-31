@@ -76,8 +76,8 @@ class StorageFull(EventPicsError):
     """No room left in the event. The host makes some, and the pictures follow."""
 
     CODE = "storage-full"
-    TEXT = ("Der Speicher des Events ist voll. Die Bilder bleiben auf der Box und gehen von "
-            "selbst hoch, sobald wieder Platz ist.")
+    TEXT = ("Der Speicher des Events ist voll. Die Bilder sind auf dem USB-Stick und gehen "
+            "von selbst hoch, sobald wieder Platz ist.")
 
 
 class PictureRefused(EventPicsError, Refused):
@@ -175,6 +175,10 @@ class EventPicsTarget:
         #: a start the server says it again.
         self.free: dict[str, int] = {}
         self.full: set[str] = set()
+        #: The address of each picture uploaded since the start, by its name.
+        #: Not kept either: with these, anybody could open the pictures of the
+        #: last party.
+        self._links: dict[str, str] = {}
 
     # -- settings ----------------------------------------------------------
     @property
@@ -343,24 +347,7 @@ class EventPicsTarget:
         return found
 
     # -- One direct link per picture --------------------------------------
-    #: A file beside the captures holding file name -> media id.
-    LINK_DATEI = "eventpics-links.json"
-
-    def _links_pfad(self) -> Path:
-        return Path(self.cfg.get("link_store") or "eventpics-links.json")
-
-    #: What the file holds. The screen asks for a link ten times a second.
-    _links: dict[str, Any] | None = None
-
-    def links_lesen(self) -> dict[str, Any]:
-        if self._links is None:
-            try:
-                self._links = json.loads(self._links_pfad().read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                self._links = {}
-        return self._links
-
-    def link_merken(self, name: str, adresse: str, herunterladen: str = "") -> str:
+    def link_merken(self, name: str, adresse: str) -> None:
         """Record the URL of this one picture.
 
         The URL arrives ready-made from the API. Assembling it here from a
@@ -370,29 +357,13 @@ class EventPicsTarget:
         The QR code is made from it, the one a guest uses to pull their own
         picture onto their phone without opening everyone else's gallery.
         """
-        daten = {**self.links_lesen(),
-                 name: {"url": adresse, "download_url": herunterladen or "",
-                        "at": time.time()}}
-        # Keep only the most recent entries - the file must not grow forever.
-        if len(daten) > 400:
-            aeltest = sorted(daten.items(), key=lambda kv: kv[1].get("at", 0))
-            for schluessel, _ in aeltest[:len(daten) - 400]:
-                daten.pop(schluessel, None)
-        self._links = daten
-        try:
-            ziel = self._links_pfad()
-            ziel.parent.mkdir(parents=True, exist_ok=True)
-            ziel.write_text(json.dumps(daten, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            log.warning("Linkliste liess sich nicht schreiben")
-        return adresse
+        self._links[name] = adresse
 
     def link_fuer(self, name: str) -> str | None:
-        eintrag = self.links_lesen().get(name)
-        return eintrag.get("url") if eintrag else None
+        return self._links.get(name)
 
-    def _upload_url(self, pfad: Path, groesse: int,
-                    ziel: str) -> tuple[str, dict[str, Any]]:
+    def _upload_url(self, pfad: Path, groesse: int, ziel: str,
+                    taken_at: float) -> tuple[str, dict[str, Any]]:
         """Ask for a URL to upload to. `groesse` is the length of the bytes
         that will actually be sent, not what the file measures right now:
         between a stat and the PUT a file can still change, and the gallery
@@ -404,7 +375,7 @@ class EventPicsTarget:
             "fileName": pfad.name,
             # In milliseconds, as in the demo. The capture time decides where
             # the picture is sorted into the gallery.
-            "takenAt": int(pfad.stat().st_mtime * 1000),
+            "takenAt": int(taken_at * 1000),
             "fileSize": int(groesse),
         }
         if album:
@@ -453,8 +424,11 @@ class EventPicsTarget:
         geraten, _ = mimetypes.guess_type(pfad.name)
         return geraten or "application/octet-stream"
 
-    def upload(self, pfad: Path, ziel: str = "") -> None:
+    def upload(self, pfad: Path, ziel: str = "", taken_at: float | None = None) -> None:
         """Upload one file to the gallery it was taken for, or to the current one.
+
+        `taken_at` is the time of the shutter. The date of the file will not
+        do: most sticks only keep every other second of it.
 
         Raises on any failure - the queue retries later and lets nothing past
         until then, unless it is this one picture that is not taken.
@@ -484,7 +458,8 @@ class EventPicsTarget:
                 f"{pfad.name} ist {len(inhalt) / 1048576:.1f} MB groß, "
                 f"erlaubt sind {MAX_UPLOAD // 1048576} MB")
         ziel = ziel or self.destination()
-        url, antwort = self._upload_url(pfad, len(inhalt), ziel)
+        url, antwort = self._upload_url(pfad, len(inhalt), ziel,
+                                        taken_at or pfad.stat().st_mtime)
         typ = self._inhaltstyp(url, pfad)
         status, _ = self._anfrage(url, method="PUT", daten=inhalt,
                                   kopf={"Content-Type": typ,
@@ -501,8 +476,7 @@ class EventPicsTarget:
         # a field should not be named after what it only sometimes is.
         adresse = str(antwort.get("mediaUrl") or "").strip()
         if adresse:
-            self.link_merken(pfad.name, adresse,
-                             str(antwort.get("downloadUrl") or "").strip())
+            self.link_merken(pfad.name, adresse)
         else:
             adresse = None
         log.info("EventPics: %s hochgeladen (%.1f kB, %.1f s)%s",

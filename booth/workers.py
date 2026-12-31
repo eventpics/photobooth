@@ -16,6 +16,11 @@ class Refused(RuntimeError):
     """The destination will not take this one file, whatever the others do."""
 
 
+def _as_written(item: dict[str, Any]) -> Path | None:
+    path = Path(item["path"])
+    return path if path.exists() else None
+
+
 class SinkWorker(threading.Thread):
     """Delivers what the journal still owes, one after the other, for ever.
 
@@ -30,7 +35,8 @@ class SinkWorker(threading.Thread):
     def __init__(self, journal: Journal, sink: str,
                  handler: Callable[[Path, dict[str, Any]], None], interval: float = 2.0,
                  events=None, label: str = "", strict_order: bool = False,
-                 ready: Callable[[], bool] = lambda: True) -> None:
+                 ready: Callable[[], bool] = lambda: True,
+                 find: Callable[[dict[str, Any]], Path | None] | None = None) -> None:
         super().__init__(name=f"sink-{sink}", daemon=True)
         self.strict_order = strict_order
         self.journal = journal
@@ -39,25 +45,34 @@ class SinkWorker(threading.Thread):
         self.sink = sink
         self.handler = handler
         self.interval = interval
-        #: Whether the destination is switched on at all.
+        #: Whether the destination is there and switched on at all.
         self.ready = ready
+        #: Where a picture is now, see UsbTarget.find().
+        self.find = find or _as_written
         #: Why the queue is stuck, as the log has it already.
         self.stuck = ""
-        self._stop = threading.Event()
+        self._over = threading.Event()
+        self._called = threading.Event()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._over.set()
+        self._called.set()
+
+    def call(self) -> None:
+        """There is something to do, no need to wait for the next look."""
+        self._called.set()
 
     def run(self) -> None:
         log.info("Worker for %s started", self.sink)
-        while not self._stop.is_set():
+        while not self._over.is_set():
             try:
                 busy = self.ready() and self.step()
             except Exception:  # noqa: BLE001 - the queue must never die
                 log.exception("Worker for %s stumbled", self.sink)
                 busy = False
             if not busy:
-                self._stop.wait(self.interval)
+                self._called.wait(self.interval)
+                self._called.clear()
 
     def step(self) -> bool:
         """Deliver the next one. False if nothing is due, or it did not work."""
@@ -76,8 +91,14 @@ class SinkWorker(threading.Thread):
 
     def _deliver(self, item: dict[str, Any]) -> str:
         """Hand over one file: "sent", "gone", "refused" or "failed"."""
-        path = Path(item["path"])
-        if not path.exists():
+        try:
+            path = self.find(item)
+        except FileNotFoundError as exc:
+            # Its stick has been pulled out this very moment, and the screen
+            # says so already.
+            self.journal.failed(item["id"], self.sink, str(exc))
+            return "failed"
+        if path is None:
             # Discarded or cleaned up after being queued: nothing owed.
             self.journal.done(item["id"], self.sink, sent=False)
             return "gone"
@@ -104,7 +125,7 @@ class SinkWorker(threading.Thread):
             self.stuck = ""
             self._say(f"{self.label}: Es geht weiter, die ältesten Bilder zuerst", "good")
         if item["kind"] == "result":
-            self._say(f"{path.name} auf {self.label} gesichert", "good")
+            self._say(f"{path.name} auf {self.label} gespeichert", "good")
         return "sent"
 
     def _say(self, text: str, level: str) -> None:

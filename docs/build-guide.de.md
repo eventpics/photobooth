@@ -266,7 +266,7 @@ nach oben.
 Die Daten laufen getrennt davon: HDMI vom Pi zum Display, ein USB-Kabel zurück
 für den Touch, das Flachband zur Kamera, und ein kurzes USB-Kabel vom Pi zur
 Einbaubuchse im Boden. Dort steckt im Betrieb der Drucker, und daneben der
-USB-Stick für die Sicherung.
+USB-Stick, auf den alle Bilder kommen.
 
 ## Die Leuchte
 
@@ -373,8 +373,9 @@ Alles Weitere passiert am Bildschirm der Box, hinter dem Zahnrad und der PIN.
    die Box auf der Startseite und bittet dich, neu einzumessen.
 4. **EventPics.** Den API-Schlüssel des Events als QR-Code vor die Kamera
    halten. Danach Event und Album auswählen.
-5. **USB-Stick.** Einen Stick anstecken, die Box legt dort jede Aufnahme ab.
-   Das ist die Sicherung, die auch ohne Netz funktioniert.
+5. **USB-Stick.** Einen Stick anstecken, auch ohne Netz kommt jedes Bild darauf.
+   Nur dort sind sie gespeichert, auf der Speicherkarte bleibt keines. Ohne
+   Stick macht die Box deshalb keine Aufnahmen.
 
 Die Einzelheiten zu jedem Punkt stehen in der [README](../README.de.md).
 

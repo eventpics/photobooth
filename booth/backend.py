@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from booth.layouts import build_layouts
 from booth.admin import AdminAuth
 from booth.choices import Choice
 from booth.drift import Drift
-from booth.session import BoothSession
+from booth.session import PARTY_S, BoothSession, print_background
 from booth.journal import Journal
 from booth.later import wait_for_writes
 from booth.usb import UsbTarget
@@ -304,6 +305,9 @@ class Backend:
     eventpics: Any
     session: Any
     auth: Any
+    #: The photographs, until they are on the stick. In memory, see _work_dir().
+    work_dir: Path
+    #: What the booth draws for itself: backgrounds, previews, sample pictures.
     capture_dir: Path
     base_dir: Path
     mock: bool
@@ -317,6 +321,10 @@ class Backend:
     #: The warm-up after the start fills it, so opening the settings waits for
     #: nothing.
     previews: dict = field(default_factory=dict)
+    #: How many pictures are not on the stick yet. They go when the power does.
+    unsaved: int = 0
+    #: Photographs nobody needs any more, and since when.
+    _spare: dict = field(default_factory=dict)
     #: Set while guests may operate the box - not while the settings are open.
     guests_allowed: threading.Event = field(default_factory=threading.Event)
 
@@ -339,15 +347,58 @@ class Backend:
         return float(self.config.section("gpio").get("light_idle_duty", 0.2))
 
     def picture(self, name: str) -> Path | None:
-        """A picture of this box's, from the two folders it writes to itself."""
-        name = Path(str(name or "")).name
-        if not name.lower().endswith(".jpg"):
-            return None
-        for folder in (self.session.result_dir, self.session.capture_dir):
-            candidate = folder / name
-            if candidate.exists() and candidate.parent == folder:
-                return candidate
-        return None
+        """A picture of this evening: on the stick, or still on its way there."""
+        known = self.journal.known(name)
+        if known and known["stick"]:
+            try:
+                return self.usb.find(known)
+            except FileNotFoundError:
+                log.debug("%s is on a stick that is not there", name)
+        path = self.work_dir / Path(name).name
+        return path if path.is_file() else None
+
+    #: So many seconds after the last use a photograph goes out of the memory.
+    #: The printer may only just have been told about it.
+    SPARE_S = 30.0
+
+    def tidy_up(self) -> None:
+        """Let go of the photographs that are on the stick, or that nobody wanted.
+
+        Those of a series that failed halfway are among them, and what a crash
+        has left behind. The box needs the memory for the next guests.
+        """
+        # In this order. Whatever is written after this line is not looked at.
+        files = [path for path in self.work_dir.iterdir() if path.is_file()]
+        needed = self.session.needed()
+        if needed is None:
+            return
+        owed = self.journal.owed("usb") if files else set()
+        now = time.monotonic()
+        self._spare = {path: self._spare.get(path, now) for path in files
+                       if path not in needed and str(path) not in owed}
+        for path, since in self._spare.items():
+            if now - since >= self.SPARE_S:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+
+    def wait_for_stick(self, timeout: float) -> bool:
+        """Until every picture that was kept is on the stick. False if that does not work.
+
+        Whatever is only in memory by the time the box is switched off is gone.
+        """
+        end = time.monotonic() + timeout
+        while not self.session.settled() or self.journal.owed("usb"):
+            if self.usb.missing or time.monotonic() > end:
+                return False
+            time.sleep(0.1)
+        return True
+
+    def stranded(self) -> int:
+        """How many pictures are lost if the box is switched off now.
+
+        With a stick that takes them it is none: shutdown() waits for that.
+        """
+        return self.unsaved if self.session.stick_trouble() else 0
 
     def _calibrate_step(self, text: str) -> None:
         """What the measurement is doing right now, for the screen to show.
@@ -836,10 +887,7 @@ class Backend:
             return None
 
     def test_shot(self, countdown_s: float = 3.0) -> dict[str, Any]:
-        result = self.session.test_shot(countdown_s)
-        if result.get("ok"):
-            result["path"] = self.capture_dir / "test" / result["file"]
-        return result
+        return self.session.test_shot(countdown_s)
 
     def _verbindungen_merken(self, data: dict[str, Any]) -> None:
         """Write every change into the log.
@@ -1000,10 +1048,18 @@ class Backend:
             # notice appeared seconds after the tap, or not at all.
             try:
                 self.light.stop()
-            except Exception:  # noqa: BLE001 - das Herunterfahren hat Vorrang
+            except Exception:  # noqa: BLE001 - switching off comes first
                 log.debug("Could not switch the light off before shutdown", exc_info=True)
+            if not self.mock:
+                # Or it would come out of the printer at the next party.
+                try:
+                    printer_mod.cancel_all()
+                except Exception:  # noqa: BLE001 - no printer, no CUPS: nothing to cancel
+                    log.debug("Could not empty the print queue", exc_info=True)
             # From here on the program is ended from outside, without a chance
             # to finish anything.
+            if not self.wait_for_stick(20.0):
+                log.error("Switched off with pictures that are not on the stick")
             wait_for_writes()
             # Without the message to everybody who is logged in: it would stand
             # on the black screen between this one and the next. A booth set up
@@ -1161,6 +1217,27 @@ class Backend:
 
         return urlparse(self.eventpics.basis).hostname or "api.event.pics"
 
+    def _look_at_stick(self) -> dict[str, Any]:
+        """What there is to know about the stick, and what follows from it."""
+        came = self.usb.poll_presence()
+        self.journal.stick = self.usb.id
+        for worker in self.workers:
+            # Pictures may have waited for this one, or are on it and not
+            # uploaded yet. And one that does not take any is tried every time:
+            # until it does, nobody can take a picture.
+            if came or (worker.sink == "usb" and self.usb.stuck):
+                self.journal.wake(worker.sink)
+                worker.call()
+        waiting = len(self.journal.owed("usb"))
+        if waiting and self.usb.away_s > PARTY_S:
+            self.journal.give_up("usb")
+            self.events.add(f"Seit Stunden kein USB-Stick: {waiting} nicht gespeicherte "
+                            f"{'Bild' if waiting == 1 else 'Bilder'} gelöscht", "warn")
+            waiting = 0
+        self.unsaved = waiting
+        self.tidy_up()
+        return {**self.usb.status(), "pending": waiting}
+
     def status(self) -> dict[str, Any]:
         """Everything the status panel shows.
 
@@ -1168,18 +1245,18 @@ class Backend:
         therefore does not fetch this on the paint tick but on a thread of its
         own.
         """
+        usb = self._look_at_stick()
         drucker = self.printer_state()
         data: dict[str, Any] = {
+            "usb": usb,
             "camera_ok": getattr(self.camera, "backend", "") != "mock",
             "printer_ok": bool(drucker["ready"]),
             "printer": drucker,
             "lamp": light_connection(self.light),
             "touch": touch_status(),
             "network": network_status(self._netz_host()),
-            "eventpics": self.eventpics.status(),
+            "eventpics": {**self.eventpics.status(), "queue": self.journal.stats("eventpics")},
         }
-        if self.journal is not None:
-            data["eventpics"]["queue"] = self.journal.stats("eventpics")
         self._verbindungen_merken(data)
         # Calibrated once means: correct only as long as the light stays, see
         # drift.py. The room is only looked at while nobody poses in it and
@@ -1191,15 +1268,6 @@ class Backend:
                 self.drift.room(lux_now)
         data["light"] = {"lux": lux_now, "drift": self.drift.state()}
         self._note_drift(data["light"]["drift"])
-        if self.usb is not None:
-            self.usb.poll_presence()
-            usb_status = self.usb.status()
-            stats = self.journal.stats("usb") if self.journal else {}
-            data["usb"] = {"present": usb_status["present"],
-                           "attached": usb_status["attached"],
-                           "free_gb": usb_status.get("free_gb"),
-                           "total_gb": usb_status.get("total_gb"),
-                           "pending": stats.get("pending", 0) + stats.get("failed", 0)}
         sysmon = self.sysmon
         memory = sysmon.memory()
         disk = sysmon.disk()
@@ -1235,8 +1303,12 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
     base_dir = Path(__file__).resolve().parent.parent
     data_dir = data_dir or base_dir
     capture_dir = base_dir / config.get("app", "capture_dir", "captures")
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    # The addresses of uploaded pictures, from before December 2026.
+    (capture_dir / "eventpics-links.json").unlink(missing_ok=True)
+    work_dir = _work_dir(config, capture_dir)
 
-    camera, camera_note = _start_camera(config, capture_dir, use_mock)
+    camera, camera_note = _start_camera(config, work_dir, use_mock)
     gpio, gpio_note = _start_gpio(config, use_mock)
     leds, leds_note = _start_leds(config, use_mock)
     # What the lamp hangs off is in the configuration: a home-made 12 V panel
@@ -1266,8 +1338,6 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
     notes = [note for note in (camera_note, gpio_note, leds_note, light.note,
                                drucker_notiz) if note]
 
-    # One journal, several destinations. USB is the first; the gallery upload
-    # plugs into exactly the same machinery.
     events = EventLog(data_dir / "events.log")
     events.add("Fotobox gestartet")
 
@@ -1317,27 +1387,35 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
     journal.start_over()
     usb = UsbTarget(config, events=events)
     eventpics = EventPicsTarget(config, events=events)
-    # The link list belongs next to the captures, not in the working directory.
-    config.section("eventpics").setdefault(
-        "link_store", str(capture_dir / EventPicsTarget.LINK_DATEI))
-    eventpics.links_lesen()             # now, and not when the screen asks for the first one
 
-    workers: list[SinkWorker] = []
-    if config.section("usb").get("enabled", True):
-        worker = SinkWorker(journal, "usb",
-                            lambda path, item: usb.copy(path, item["kind"], item["session"]),
-                            events=events, label="USB-Stick")
+    def _in_memory(item: dict[str, Any]) -> Path | None:
+        """A picture on its way to the stick. None when there is nothing left to do."""
+        path = Path(item["path"])
+        if path.parent != work_dir:
+            return None                 # on the card, from an earlier version and party
+        if path.exists():
+            return path
+        if not item["stick"]:
+            events.add(f"{path.name} ist verloren, die Box war aus, bevor es auf dem "
+                       "USB-Stick war", "error")
+        return None
+
+    # One journal, two destinations. The stick first, and nothing without it.
+    # The gallery strictly in order: on the big screen it shows the pictures as
+    # they arrive. Its worker is always there, because the gallery is often set
+    # up at the party, with the box already running.
+    workers = [
+        SinkWorker(journal, "usb",
+                   lambda path, item: journal.placed(item["id"], *usb.put(path, item["kind"])),
+                   events=events, label="USB-Stick", find=_in_memory,
+                   ready=lambda: not usb.missing),
+        SinkWorker(journal, "eventpics",
+                   lambda path, item: eventpics.upload(path, item["target"] or "",
+                                                       item["taken_at"]),
+                   events=events, label="EventPics", strict_order=True, find=usb.find,
+                   ready=eventpics.enabled)]
+    for worker in workers:
         worker.start()
-        workers.append(worker)
-    # Strictly in order: on the big screen a gallery shows the pictures as they
-    # arrive. Always there, because the gallery is often set up at the party,
-    # with the box already running.
-    worker = SinkWorker(journal, "eventpics",
-                        lambda path, item: eventpics.upload(path, item["target"] or ""),
-                        events=events, label="EventPics", strict_order=True,
-                        ready=eventpics.enabled)
-    worker.start()
-    workers.append(worker)
 
     #: The previews drawn so far, by template, and what each was drawn for.
     #: The warm-up below fills it and the Backend gets the same object, so the
@@ -1385,7 +1463,7 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
                 if voll is not None and not voll.full_bleed and choice.design:
                     session.wait_for_series()
                     build_background(voll.canvas, choice.design,
-                                     capture_dir / "sessions" / f"bg-{choice.design}.png")
+                                     print_background(capture_dir, choice.design))
             # Only now, with the sheets that get used already drawn: the rest
             # is for taps that may never come.
             # Every format, not only the released ones: the host designs
@@ -1412,22 +1490,10 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
         unnoticed on a USB stick but not in a gallery, where the result would
         appear before its parts.
 
-        Each destination also decides for itself whether it wants the
-        individual shots. That used to hang off one USB setting that applied
-        to everybody.
+        The stick gets all of them, because nothing is kept anywhere else.
         """
-        vorhanden = {w.sink for w in workers if w.ready()}
-        if not vorhanden:
-            return
-        will_shots = {
-            "usb": bool(config.section("usb").get("copy_shots", True)),
-            "eventpics": bool(config.section("eventpics").get("upload_shots", True)),
-        }
-
-        def ziele(kind: str) -> list[str]:
-            if kind == "result":
-                return sorted(vorhanden)
-            return sorted(z for z in vorhanden if will_shots.get(z, True))
+        gallery = ["eventpics"] if eventpics.enabled() else []
+        parts = gallery if config.section("eventpics").get("upload_shots", True) else []
 
         # For a borderless single picture the sheet IS the photograph: no
         # frame, no text, no background. Sending both would mean putting the
@@ -1440,13 +1506,25 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
         nur_blatt = bool(vorlage and vorlage.full_bleed and vorlage.shots == 1
                          and vorlage.text_area is None)
 
-        pictures = [(each, "shot") for each in ([] if nur_blatt else shots) if each.exists()]
-        pictures.append((result, "result"))
-        journal.add_all([(path, kind, ziele(kind), path.stat().st_mtime)
-                         for path, kind in pictures if ziele(kind)],
-                        session=result.stem, target=eventpics.destination())
+        pictures = [(each, "shot", parts) for each in ([] if nur_blatt else shots)
+                    if each.exists()]
+        pictures.append((result, "result", gallery))
+        try:
+            journal.add_all([(path, kind, ["usb", *more], path.stat().st_mtime)
+                             for path, kind, more in pictures],
+                            session=result.stem, target=eventpics.destination())
+        except sqlite3.Error:
+            # The list is on the memory card, and that one has had enough. The
+            # pictures do not go there, so they are not lost along with it.
+            log.exception("Could not write down %s", result.name)
+            for path, kind, _ in pictures:
+                usb.put(path, kind)
+            events.add("Die Speicherkarte nimmt nichts mehr an und sollte getauscht werden. Die "
+                       "Bilder sind auf dem USB-Stick, gehen aber nicht in die Galerie.", "error")
+        for worker in workers:
+            worker.call()
 
-    session = BoothSession(config, camera, gpio, capture_dir, on_keep=_on_keep,
+    session = BoothSession(config, camera, gpio, work_dir, capture_dir, on_keep=_on_keep,
                            events=events, light=light, usb=usb)
     threading.Thread(target=_warm_layout_preview, name="preview-warmup",
                      daemon=True).start()
@@ -1477,12 +1555,26 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
     return Backend(config=config, camera=camera, gpio=gpio, leds=leds, light=light,
                    sysmon=sysmon,
                    events=events, journal=journal, usb=usb, eventpics=eventpics,
-                   session=session, auth=auth, capture_dir=capture_dir,
+                   session=session, auth=auth, work_dir=work_dir, capture_dir=capture_dir,
                    base_dir=base_dir, mock=use_mock,
                    printer_ok=lambda: bool(printer_state()["ready"]),
                    printer_state=printer_state, drift=drift,
                    workers=workers, notes=notes, guests_allowed=guests_allowed,
                    previews=previews)
+
+
+def _work_dir(config, capture_dir: Path) -> Path:
+    """Where the photographs are until they are on the stick: in memory.
+
+    Never on the card. They belong to the guests, and whatever is written to
+    the card has the whole box waiting for it. What is in memory is gone as
+    soon as the box is switched off, and that is how it should be.
+    """
+    memory = Path("/dev/shm")
+    folder = Path(config.get("app", "work_dir", "")
+                  or (memory / "photobooth" if memory.is_dir() else capture_dir / "work"))
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
 
 
 def _start_camera(config, capture_dir: Path, use_mock: bool):

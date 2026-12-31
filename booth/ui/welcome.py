@@ -319,7 +319,8 @@ class WelcomeScreen(QWidget):
         self.back = foot("Zurück", self._back)
         put(self.back, LEFT_W + PAD, FOOT_Y, 220, FOOT_H)
         self.next = foot("Weiter", self._next)
-        off = foot("Ausschalten", lambda: power.ask(self.confirm, self._power_off))
+        off = foot("Ausschalten",
+                   lambda: power.ask(self.confirm, self._power_off, backend.stranded()))
         off.fg = theme.DIM
         put(off, 56, FOOT_Y, 250, FOOT_H)
 
@@ -514,8 +515,8 @@ class WelcomeScreen(QWidget):
             self.key_state.say("Der Schlüssel ist da, deine Events werden geladen …", theme.FAINT)
             self._load_events()
         else:
-            self.key_state.say("Noch nicht verbunden. Ohne EventPics bleiben die Fotos auf der "
-                               "Fotobox und dem Stick.", theme.FAINT)
+            self.key_state.say("Noch nicht verbunden. Ohne EventPics sind die Fotos nur auf dem "
+                               "USB-Stick.", theme.FAINT)
         self.other_event.setVisible(len(self.events) > 1)
 
     def _type_key(self) -> None:
@@ -723,7 +724,7 @@ class WelcomeScreen(QWidget):
     def _network_in_words(self, state: dict) -> tuple:
         network = state.get("network") or {}
         if not network.get("up"):
-            return "Kein Netz. Die Fotos bleiben bis dahin auf der Fotobox.", theme.WARN
+            return "Kein Netz. Die Fotos kommen trotzdem auf den USB-Stick.", theme.WARN
         if network.get("kind") == "LAN":
             return "Netzwerkkabel angesteckt", theme.SAGE
         return f"Verbunden mit dem WLAN {network.get('ssid') or ''}".strip(), theme.SAGE
@@ -744,9 +745,13 @@ class WelcomeScreen(QWidget):
 
     @staticmethod
     def _usb_in_words(state: dict) -> tuple:
-        if (state.get("usb") or {}).get("present"):
+        usb = state.get("usb") or {}
+        if usb.get("stuck") or usb.get("full"):
+            return ("Der USB-Stick " + ("nimmt keine Bilder an" if usb.get("stuck") else "ist voll")
+                    + ". Steck einen anderen an.", theme.ERR)
+        if usb.get("present"):
             return "USB-Stick bereit", theme.SAGE
-        return "Kein USB-Stick. Mit einem hast du alle Fotos gleich doppelt.", theme.WARN
+        return "Kein USB-Stick. Steck einen an, ohne ihn macht die Fotobox keine Fotos.", theme.ERR
 
     # -- in the background, never on the thread that paints ---------------------------
     def _work(self, job: Callable[[], dict[str, Any]], answer: str) -> None:

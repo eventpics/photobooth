@@ -53,6 +53,8 @@ entfernen() {
     alte_weg
     sudo rm -f /etc/udev/rules.d/99-photobooth-usb.rules
     sudo rm -f /etc/systemd/journald.conf.d/50-photobooth-journal.conf
+    sudo rm -f "$UNITS/cups.service.d/photobooth.conf"
+    sudo sed -i '/^PreserveJobFiles No$/d' /etc/cups/cupsd.conf 2>/dev/null || true
     sudo udevadm control --reload-rules 2>/dev/null || true
     sudo systemctl daemon-reload
     sudo systemctl set-default graphical.target
@@ -142,6 +144,17 @@ if sudo visudo -c -f /etc/sudoers.d/photobooth-printer >/dev/null 2>&1; then
 else
     sudo rm -f /etc/sudoers.d/photobooth-printer
     echo "   Druckerregel war fehlerhaft und wurde wieder entfernt"
+fi
+
+# The pictures of a party belong to its guests. CUPS keeps a copy of each that
+# was printed, on the card and for a day, unless it is told not to.
+if sudo test -f /etc/cups/cupsd.conf; then
+    sudo sed -i -e '1i PreserveJobFiles No' -e '/^PreserveJobFiles /d' /etc/cups/cupsd.conf
+    sudo install -D -m 644 "$ORDNER/autostart/50-photobooth-cups.conf" \
+         "$UNITS/cups.service.d/photobooth.conf"
+    sudo systemctl daemon-reload
+    sudo systemctl try-restart cups 2>/dev/null || true
+    echo "   gedruckte Bilder bleiben nicht auf der Speicherkarte"
 fi
 
 echo

@@ -15,14 +15,22 @@ from . import theme
 from .controls import ConfirmOverlay, label
 
 
-def ask(confirm: ConfirmOverlay, switch_off: Callable[[], None]) -> None:
+def ask(confirm: ConfirmOverlay, switch_off: Callable[[], None], unsaved: int = 0) -> None:
+    """`unsaved` is how many pictures are not on the stick, and no stick to put them on."""
+    title, warning, yes = "Box ausschalten", "", "Herunterfahren"
+    if unsaved:
+        title = ("Ein Bild ist" if unsaved == 1 else f"{unsaved} Bilder sind") \
+            + " noch nicht auf dem USB-Stick"
+        warning = ("Schaltest du jetzt aus, " + ("ist es" if unsaved == 1 else "sind sie")
+                   + " verloren. Steck zuerst einen Stick an.\n\n")
+        yes = "Trotzdem ausschalten"
     confirm.ask(
-        "Box ausschalten",
-        "Fährt das System sauber herunter. Das dauert etwa 30 Sekunden. Erst wenn der "
+        title,
+        f"{warning}Fährt das System sauber herunter. Das dauert etwa 30 Sekunden. Erst wenn der "
         "Bildschirm dunkel ist, darfst du den Strom trennen, vorher nicht. Zum "
         "Einschalten steckst du die Box einfach wieder an, einen Einschaltknopf hat "
         "sie nicht.",
-        "Herunterfahren", switch_off)
+        yes, switch_off)
 
 
 def goodbye(parent: QWidget) -> None:

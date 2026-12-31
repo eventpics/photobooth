@@ -107,7 +107,8 @@ steht, vor die Kamera der Fotobox und wähl deine Feier aus.</li>
 Fotobox fertig ist.</li></ol>
 Bis auf die PIN kannst du alles überspringen und später in den Einstellungen nachholen.</section>
 <section class="side wide"><div><h2>Geschafft</h2><ol>
-<li>Steck den Drucker und den USB-Stick an und schalte den Drucker ein. Die Fotobox erkennt beide selbst.</li>
+<li>Steck den Drucker und den USB-Stick an und schalte den Drucker ein. Die Fotobox erkennt beide selbst. Alle Fotos
+kommen <b>nur auf den Stick</b>, ohne ihn macht sie keine.</li>
 <li>Die Liste zeigt dir, ob noch etwas fehlt.</li>
 <li>Tippe auf <b>Fotobox starten</b>, dann auf <b>START</b>, und mach ein Probefoto.</li></ol></div>
 <figure><img src="%(last)s"></figure></section>

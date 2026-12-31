@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QAbstractButton, QWidget
 from booth.session import MAX_COPIES, BoothSession, BoothSettings
 
 from . import theme
-from .notice import Notice, what_is_wrong
+from .notice import Notice, about_the_stick, what_is_wrong
 from .pictures import aspect, fetcher, for_screen, know, load, picture
 from .preview import create_preview
 from .sheets import LightCard, NoteOverlay, Overlay, PictureCard, StatusCard, overall
@@ -594,11 +594,7 @@ class GuestScreen(QWidget):
         # No stick, no pictures. This has to sit above everything, the live
         # image and the buttons included - otherwise somebody taps START and
         # wonders why nothing happens.
-        self.usb_banner = Banner(
-            self, "USB-Stick fehlt",
-            "Die Bilder gehören euch und ihr nehmt sie auf dem Stick mit. "
-            "Ohne ihn macht die Box keine Aufnahmen. Steckt den Stick an, "
-            "dann geht es sofort weiter.")
+        self.usb_banner = Banner(self, "", "")
         place(self.usb_banner, theme.STAGE_W / 2 - 540, theme.STAGE_H / 2 - 190, 1080, 380)
         self.usb_banner.hide()
         #: The pictures no longer fit the calibration. Beside START and clear
@@ -1143,32 +1139,19 @@ class GuestScreen(QWidget):
     def _zeige_stick_hinweis(self) -> None:
         """Show and hide the notice as the stick comes and goes.
 
-        Two different sentences, because there are two different situations.
-        A stick that is plugged in but not mounted yet is normal right after
-        switching on: the udev rule that mounts it needs its time, measured at
-        98 seconds on the Pi while the interface was up after 49. Telling the
-        guests the stick is missing would send somebody hunting for a stick
-        that is sitting right there.
+        One that is full or takes nothing can wait until the guests have
+        looked at their picture. One that is gone cannot.
         """
         usb = self.status.get("usb") or {}
-        fehlt = usb.get("present") is False
-        wartet = fehlt and bool(usb.get("attached"))
-        if fehlt:
-            if wartet:
-                self.usb_banner.set_text(
-                    "USB-Stick wird eingebunden",
-                    "Der Stick steckt, die Box richtet ihn gerade ein. Das dauert "
-                    "nach dem Einschalten einen Moment. Gleich geht es los.")
-            else:
-                self.usb_banner.set_text(
-                    "USB-Stick fehlt",
-                    "Die Bilder gehören euch und ihr nehmt sie auf dem Stick mit. "
-                    "Ohne ihn macht die Box keine Aufnahmen. Steckt den Stick an, "
-                    "dann geht es sofort weiter.")
-        if fehlt == self.usb_banner.isVisible():
+        words = about_the_stick(usb)
+        if usb.get("present") and self.state != "idle":
+            words = None
+        if words:
+            self.usb_banner.set_text(*words)
+        if bool(words) == self.usb_banner.isVisible():
             return
-        self.usb_banner.setVisible(fehlt)
-        if fehlt:
+        self.usb_banner.setVisible(bool(words))
+        if words:
             self.usb_banner.raise_()
         else:
             # Under the notice lies the live image, straight off the GPU. It
@@ -1331,9 +1314,9 @@ class GuestScreen(QWidget):
 
     # -- gallery --------------------------------------------------------------------
     def _render_gallery(self) -> None:
-        # The list lives on the SD card. Re-reading it ten times a second
-        # only costs - new pictures appear every few seconds at best, and
-        # going back to the start screen reads it immediately anyway.
+        # The pictures are on the stick. Looking for them ten times a second
+        # only costs - new ones appear every few seconds at best, and going
+        # back to the start screen looks immediately anyway.
         now = time.monotonic()
         if now - self.gallery_read < 2.0:
             return
@@ -1345,16 +1328,9 @@ class GuestScreen(QWidget):
         fetcher().fetch("gallery", lambda: self._read_gallery(per_side * 2), self._show_gallery)
 
     def _read_gallery(self, count: int) -> list[Path]:
-        """The last pictures, newest first. Runs on a worker."""
-        pictures: list[Path] = []
-        for entry in self.session.recent(count):
-            pictures.append(self.session.result_dir / Path(entry["result_url"]).name)
-            # A single-shot session yields exactly one picture. Newest first:
-            # the sheet is made after the shots, the last one after the first.
-            shots = [self.session.capture_dir / Path(u).name for u in entry.get("shot_urls", [])]
-            if len(shots) > 1:
-                pictures.extend(reversed(shots))
-        return pictures[:count]
+        """The last pictures of this party, newest first. Runs on a worker."""
+        found = (self.backend.picture(name) for name in self.session.recent(count))
+        return [path for path in found if path]
 
     def _show_gallery(self, pictures: list[Path] | None) -> None:
         if pictures is None or self.state != "idle" or tuple(pictures) == self.gallery_key:
@@ -1887,7 +1863,7 @@ class GuestScreen(QWidget):
         And only while nothing worse is up: without a stick or a camera there
         are no pictures at all.
         """
-        no_pictures = self.camera_lost() or (self.status.get("usb") or {}).get("present") is False
+        no_pictures = self.camera_lost() or about_the_stick(self.status.get("usb") or {})
         what = "" if self.state != "idle" or no_pictures else what_is_wrong(self.status)
         if what:
             self.notice.say(what)

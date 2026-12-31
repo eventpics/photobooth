@@ -190,12 +190,16 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
                       "Livebild läuft" if ok else "kein Bild"))
     present, pending = bool(usb.get("present")), usb.get("pending") or 0
     angesteckt = bool(usb.get("attached"))
-    # Three states, not two. Red, not amber, when nothing is there: with no
-    # stick the box takes no pictures at all, which is what separates it from
-    # printer, lamp and network. But a stick that is plugged in and not yet
+    # Red, not amber, when nothing is there or nothing goes onto it: the box
+    # takes no pictures at all then, which is what separates the stick from
+    # printer, lamp and network. But one that is plugged in and not yet
     # mounted is a fourth of a minute of patience, not a fault - at power-on
     # the udev rule needs its time, and saying "missing" there is a lie.
-    if present:
+    if usb.get("stuck"):
+        stufe, wert, klein = "bad", "nimmt nichts an", "anderen Stick anstecken"
+    elif usb.get("full"):
+        stufe, wert, klein = "bad", "voll", "leeren Stick anstecken"
+    elif present:
         stufe = "warn" if pending else "ok"
         wert = f"{pending} warten" if pending else "bereit"
         klein = (f"{usb.get('free_gb')} GB frei" if usb.get("free_gb") is not None
@@ -287,7 +291,7 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
                       netz.get("ssid") or netz.get("device") or ""))
 
     # The way into the gallery. With no key nothing uploads, but the pictures
-    # are safe regardless - they are on the stick.
+    # are on the stick regardless.
     ep = status.get("eventpics") or {}
     warteschlange = (ep.get("queue") or {})
     offen = (warteschlange.get("pending") or 0) + (warteschlange.get("failed") or 0)
@@ -332,7 +336,7 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
                  (f"{usb.get('free_gb')} von {usb.get('total_gb')} GB frei"
                   if usb.get("free_gb") is not None else "angesteckt") if present
                  else "nicht angesteckt",
-                 "ok" if present else "warn"))
+                 "bad" if usb.get("full") else "ok" if present else "warn"))
 
     levels = [c[1] for c in cards] + [r[3] for r in rings] + [b[3] for b in bars]
     worst = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"

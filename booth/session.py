@@ -4,16 +4,20 @@ The server owns the state and the timing, the screen only renders what it is
 told. That way a tap on the display and a press on the physical button take
 exactly the same path, and the countdown can never drift away from the light
 and the shutter.
+
+Its photographs are in the memory of the box, never on the card. From there
+they go onto the stick, see backend.tidy_up().
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable
@@ -38,17 +42,20 @@ REVIEW = "review"
 DONE = "done"
 FAILED = "failed"
 
-#: Test shots live here, apart from the pictures of the party.
-TEST_DIR_NAME = "test"
-#: How many to keep - enough to compare against the previous try.
-TEST_SHOTS_KEPT = 5
-
+#: After so long the party is over. Its pictures are not shown any more, and
+#: what still waits for a stick by then does not get onto the next one.
+PARTY_S = 6 * 3600.0
 
 #: How many copies of one picture anybody can ask for, whatever the settings
 #: say. Four fit on one screen, and four is also about where a queue starts to
 #: grow faster than the Selphy prints: it needs the better part of a minute
 #: per picture.
 MAX_COPIES = 4
+
+
+def print_background(drawn_dir: Path, design: str) -> Path:
+    """Where the background of a sheet lies in the size it is printed in."""
+    return drawn_dir / "layouts" / f"bg-{design}.png"
 
 
 @dataclass
@@ -94,10 +101,21 @@ class BoothSettings:
         return cls(**known)
 
 
+@dataclass(frozen=True)
+class Kept:
+    """The names of what one series left behind, for the gallery on the screen."""
+
+    #: Not the time of day: a box without a network does not know that one.
+    at: float
+    party: tuple
+    result: str
+    shots: tuple[str, ...]
+
+
 class BoothSession:
     """Runs one photo session in the background and reports its state."""
 
-    def __init__(self, config, camera, gpio, capture_dir: Path,
+    def __init__(self, config, camera, gpio, work_dir: Path, drawn_dir: Path,
                  on_keep: Callable[[Path, list[Path], str | None], None] | None = None,
                  events=None, light=None, usb=None) -> None:
         self.config = config
@@ -107,9 +125,10 @@ class BoothSession:
         self.usb = usb
         self.gpio = gpio
         self.light = light
-        self.capture_dir = capture_dir
-        self.result_dir = capture_dir / "sessions"
-        self.result_dir.mkdir(parents=True, exist_ok=True)
+        #: Shots and sheets, until they are on the stick.
+        self.work_dir = work_dir
+        #: What the booth draws for itself, the backgrounds of the sheets.
+        self.drawn_dir = drawn_dir
         self.on_keep = on_keep
         self.events = events
 
@@ -142,6 +161,10 @@ class BoothSession:
         self.countdown = 0
         self.shot_paths: list[Path] = []
         self.result_path: Path | None = None
+        #: The last test picture, for as long as somebody looks at it.
+        self.test_path: Path | None = None
+        #: The last series, for the gallery on the start screen.
+        self.kept: deque[Kept] = deque(maxlen=20)
         self.error: str | None = None
         self.deadline: float | None = None
         #: Absolute moment of the shutter, while the countdown is running.
@@ -237,45 +260,8 @@ class BoothSession:
         return None
 
     # -- public API --------------------------------------------------------
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            settings = self.settings
-            layouts = self.available_layouts()
-            remaining = None
-            if self.deadline:
-                remaining = max(0.0, round(self.deadline - time.monotonic(), 1))
-            return {
-                "state": self.state,
-                "layout": self.layout_id,
-                "shot": self.shot,
-                "shots": self.shots,
-                "countdown": self.countdown,
-                # Seconds until the shutter. The display counts on its own
-                # clock from this and does not depend on every poll.
-                "countdown_in": (max(0.0, round(self.shutter_at - time.monotonic(), 2))
-                                 if self.shutter_at else None),
-                "result_url": (f"/booth/result/{self.result_path.name}"
-                               if self.result_path else None),
-                # The individual shots behind the result. On the result screen
-                # it should be possible to print just one of them.
-                "shot_urls": [f"/captures/{p.name}" for p in self.shot_paths],
-                "error": self.error,
-                "remaining_s": remaining,
-                "event": {"title": settings.event_title, "subtitle": settings.event_subtitle},
-                "layouts": layouts,
-                "single_layout": layouts[0]["id"] if len(layouts) == 1 else None,
-                "light": round(self._light_value(), 2),
-                "printing_enabled": bool(settings.printing_enabled),
-                "gallery": {"enabled": bool(settings.gallery_enabled),
-                            "count": int(settings.gallery_count)},
-            }
-
     def view(self) -> dict[str, Any]:
-        """The raw state, for an interface inside the same process.
-
-        Like snapshot(), but without layouts and URLs: the native interface
-        asks ten times a second and needs file paths, not URLs.
-        """
+        """The state as it is. The interface asks for it ten times a second."""
         with self._lock:
             return {
                 "state": self.state,
@@ -298,8 +284,9 @@ class BoothSession:
     STARTABLE = (IDLE, CHOOSE, DONE, FAILED)
 
     def start(self, layout_id: str | None = None) -> dict[str, Any]:
-        if not self.stick_da():
-            return {"ok": False, "error": "Ohne USB-Stick keine Aufnahme"}
+        trouble = self.stick_trouble()
+        if trouble:
+            return {"ok": False, "error": trouble}
         with self._lock:
             if self.state not in self.STARTABLE:
                 return {"ok": False, "error": f"Läuft bereits ({self.state})",
@@ -394,10 +381,12 @@ class BoothSession:
             result, shots, layout_id = self.result_path, list(self.shot_paths), self.layout_id
         self._note(f"Bild behalten: {result.name if result else '?'}", "good")
         if result:
-            # Not here: this is the interface, and the memory card is still
-            # busy with the pictures. It took up to four seconds, with a
-            # screen that did not answer. No daemon, so that a shutdown in
-            # this very moment waits for it.
+            self.kept.append(Kept(time.monotonic(), self._party(), result.name,
+                                  tuple(path.name for path in shots)))
+            # Not here: this is the interface, and the journal is on the memory
+            # card. It took up to four seconds, with a screen that did not
+            # answer. No daemon, so that a shutdown in this very moment waits
+            # for it.
             self._keeping = threading.Thread(target=self._put_away, name=result.name,
                                              args=(result, shots, layout_id))
             self._keeping.start()
@@ -405,7 +394,6 @@ class BoothSession:
 
     def _put_away(self, result: Path, shots: list[Path], layout_id: str | None) -> None:
         """Write down what was kept, and where all of it still has to go."""
-        self._merke_sitzung(result, shots)
         if self.on_keep:
             try:
                 self.on_keep(result, shots, layout_id)
@@ -416,6 +404,42 @@ class BoothSession:
         """Whether this sheet is being written down at this moment."""
         return self._keeping is not None and self._keeping.is_alive() \
             and self._keeping.name == name
+
+    def settled(self) -> bool:
+        """Whether everything that was kept is written down by now."""
+        return self._keeping is None or not self._keeping.is_alive()
+
+    def needed(self) -> set[Path] | None:
+        """The photographs that somebody is looking at. None while more are coming."""
+        with self._lock:
+            if self.state in self.WORKING or not self.settled():
+                return None
+            return {path for path in (*self.shot_paths, self.result_path, self.test_path) if path}
+
+    def _party(self) -> tuple:
+        """What tells one party from the next, if the box is not even switched off."""
+        settings = self.settings
+        return (settings.event_title, settings.event_subtitle,
+                self.config.section("eventpics").get("link_id"))
+
+    def recent(self, count: int) -> list[str]:
+        """The last pictures that were kept, the newest first. Only from this party.
+
+        They are remembered here and nowhere else, so whoever switches the
+        booth on for the next one starts with an empty gallery. And whatever
+        is on a stick that somebody has taken home cannot be shown anyway.
+        """
+        names: list[str] = []
+        party, over = self._party(), time.monotonic() - PARTY_S
+        for each in reversed(self.kept):
+            if each.party != party or each.at < over:
+                break
+            names.append(each.result)
+            # A single shot looks just like its sheet. Of a series the last
+            # one comes first, as it is the newest.
+            if len(each.shots) > 1:
+                names.extend(reversed(each.shots))
+        return names[:count]
 
     def discard(self) -> dict[str, Any]:
         with self._lock:
@@ -452,8 +476,7 @@ class BoothSession:
         running then, and the same button ends the series.
 
         Ending deletes the shots taken so far. They belong to a sheet that
-        will never exist, and would otherwise sit on the stick without anyone
-        having wanted them.
+        will never exist.
 
         The cleaning up does not happen here but on the session thread. That
         thread may have the camera open at this very moment; deleting and
@@ -568,10 +591,9 @@ class BoothSession:
                 self.countdown = 0
             info = self.camera.capture_still()
             self.camera.wait_for_writes()
-            path = self._park_test_shot(self.capture_dir / info["file"])
+            self.test_path = self.work_dir / info["file"]
             self._note("Testfoto erstellt")
-            return {"ok": True, "file": path.name,
-                    "url": f"/captures/{TEST_DIR_NAME}/{path.name}"}
+            return {"ok": True, "path": self.test_path}
 
         except Exception as exc:  # noqa: BLE001 - a test must never wedge the booth
             log.exception("Test shot failed")
@@ -581,73 +603,6 @@ class BoothSession:
             self._set_light(self._idle_duty())
             with self._lock:
                 self._reset()
-
-    def _merke_sitzung(self, result: Path, shots: list[Path]) -> None:
-        """Put a small sidecar note next to every finished sheet.
-
-        It records which individual shots belong to it. Without that there
-        would be no way to tell later which of the many capture files belong
-        to which sheet - and the gallery could only ever show the sheet.
-        """
-        try:
-            beischrift = result.with_suffix(".json")
-            beischrift.write_text(json.dumps({
-                "at": time.time(),
-                "result": result.name,
-                "shots": [p.name for p in shots if p and Path(p).exists()],
-            }, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            log.warning("Could not write the session note for %s", result.name)
-
-    def recent(self, limit: int = 6) -> list[dict[str, Any]]:
-        """Die zuletzt behaltenen Blaetter, neueste zuerst."""
-        eintraege: list[dict[str, Any]] = []
-        try:
-            noten = sorted(self.result_dir.glob("*.json"),
-                           key=lambda p: p.stat().st_mtime, reverse=True)
-        except OSError:
-            return eintraege
-        for note in noten[:limit]:
-            try:
-                daten = json.loads(note.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            blatt = self.result_dir / str(daten.get("result", ""))
-            if not blatt.exists():
-                continue
-            eintraege.append({
-                "at": daten.get("at"),
-                "result_url": f"/booth/result/{blatt.name}",
-                "shot_urls": [f"/captures/{n}" for n in daten.get("shots", [])
-                              if (self.capture_dir / n).exists()],
-            })
-        return eintraege
-
-    def _park_test_shot(self, path: Path) -> Path:
-        """Put a test picture aside and keep only the last few.
-
-        A test shot is not a photograph of the party: it must not turn up in the
-        list of captures, must not be printed or copied, and must not quietly
-        fill the card. It is kept only long enough to look at and to compare
-        with the one before.
-        """
-        target_dir = self.capture_dir / TEST_DIR_NAME
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / path.name
-        try:
-            path.replace(target)
-        except OSError:
-            log.warning("Could not move the test shot to %s", target_dir)
-            return path
-
-        kept = sorted(target_dir.glob("capture-*.jpg"),
-                      key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in kept[TEST_SHOTS_KEPT:]:
-            try:
-                old.unlink()
-            except OSError:
-                log.debug("Could not delete the old test shot %s", old)
-        return target
 
     def tick(self) -> None:
         """Called by the poll: sends the session home when a screen times out."""
@@ -664,15 +619,21 @@ class BoothSession:
         # AWAIT runs its own clock inside the session thread.
 
     # -- internals ---------------------------------------------------------
-    def stick_da(self) -> bool:
-        """Is a stick plugged in? No stick, no photographs.
+    def stick_trouble(self) -> str:
+        """Why there is nowhere to put a picture. Empty when there is.
 
-        The pictures belong to the guest, and the guest takes them away on the
-        stick. Without it, shots would be made that nobody collects and that
-        stay behind on the card - exactly what this box must not do. The
-        banner across the screen says the same, from the same look.
+        The pictures belong to the guests, who take them home on the stick,
+        and the box keeps none. So it takes none either, while there is no
+        stick or while it does not take them. The banner across the screen says
+        the same in more words, from the same look.
         """
-        return self.usb is None or not self.usb.missing
+        if self.usb is None:
+            return ""
+        if self.usb.missing:
+            return "Ohne USB-Stick keine Aufnahme"
+        if self.usb.full:
+            return "Der USB-Stick ist voll"
+        return "Der USB-Stick nimmt keine Bilder an" if self.usb.stuck else ""
 
     def _aufloesung_setzen(self) -> None:
         """Take the capture size from the camera configuration.
@@ -888,7 +849,7 @@ class BoothSession:
                     self.shutter_at = None
                 info = self.camera.capture_still()
                 self._set_light(self._idle_duty())
-                pfad = self.capture_dir / info["file"]
+                pfad = self.work_dir / info["file"]
                 if self._cancel.is_set():
                     # The abort arrived while the camera had already fired.
                     # This picture still belongs to it and goes with it.
@@ -957,7 +918,7 @@ class BoothSession:
         background = None
         if not choice.scene and not layout.full_bleed and choice.design:
             background = build_background(
-                layout.canvas, choice.design, self.result_dir / f"bg-{choice.design}.png")
+                layout.canvas, choice.design, print_background(self.drawn_dir, choice.design))
         return choice, layout, background
 
     def _prepare_sheet(self) -> Future:
@@ -981,10 +942,12 @@ class BoothSession:
             except Exception:  # noqa: BLE001 - then compose() does it, only later
                 log.warning("Preparing the sheet failed", exc_info=True)
         choice, layout, background = self._template()
-        stamp = time.strftime("%Y%m%d-%H%M%S")
+        # To the millisecond, like the shots: without a network the clock of the
+        # box may start at the same time again on another evening.
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
         try:
             return compose(layout, self.shot_paths, background_path=background,
                            words=choice.words(self.settings), prepared=prepared,
-                           output_path=self.result_dir / f"{stamp}-{layout.id}.jpg")
+                           output_path=self.work_dir / f"{stamp}-{layout.id}.jpg")
         finally:
             memory.give_back()

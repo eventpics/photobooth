@@ -45,6 +45,40 @@ WORDS = {
 }
 
 
+def about_the_stick(usb: dict[str, Any]) -> tuple[str, str] | None:
+    """Why there are no pictures without another stick, None while there is one.
+
+    Two different sentences while there is none, because there are two
+    different situations. A stick that is plugged in but not mounted yet is
+    normal right after switching on: the udev rule that mounts it needs its
+    time, measured at 98 seconds on the Pi while the interface was up after
+    49. Telling the guests the stick is missing would send somebody hunting
+    for a stick that is sitting right there.
+    """
+    missing = usb.get("present") is False
+    if usb.get("stuck"):
+        return ("USB-Stick nimmt keine Bilder an",
+                "Die Box kann auf diesem Stick nichts speichern. Steckt bitte einen anderen "
+                "an, dann geht es sofort weiter.")
+    if missing and usb.get("attached"):
+        return ("USB-Stick wird eingebunden",
+                "Der Stick steckt, die Box richtet ihn gerade ein. Das dauert nach dem "
+                "Einschalten einen Moment. Gleich geht es los.")
+    if missing and usb.get("pending"):
+        return ("Den USB-Stick bitte noch einmal anstecken",
+                "Die letzten Bilder sind noch nicht darauf und wären sonst verloren. Lasst "
+                "ihn eine Minute stecken und schaltet die Box vorher nicht aus.")
+    if missing:
+        return ("USB-Stick fehlt",
+                "Die Bilder gehören euch und ihr nehmt sie auf dem Stick mit. Ohne ihn macht "
+                "die Box keine Aufnahmen. Steckt den Stick an, dann geht es sofort weiter.")
+    if usb.get("full"):
+        return ("USB-Stick ist voll",
+                "Alle Bilder bis jetzt sind darauf, für weitere ist kein Platz mehr. Steckt "
+                "einen leeren Stick an, dann geht es sofort weiter.")
+    return None
+
+
 def explained(what: str, stops: float | None, when: str) -> str:
     """The reason in whole sentences, for whoever has to decide."""
     if what == "lamp":

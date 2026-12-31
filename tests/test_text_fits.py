@@ -303,7 +303,6 @@ work = Path(tempfile.mkdtemp(prefix="text-fits-"))
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
 cfg["app"].update(mock=True, first_start=False, capture_dir=str(work / "captures"))
 cfg["light"]["kind"] = "pwm"            # a new booth has none, and no buttons for it
-cfg["usb"]["enabled"] = False
 if SCHEME:
     cfg.setdefault("theme", {})["scheme"] = SCHEME
 cfg["booth"].update(print_max_copies=6, guest_choices=(
@@ -507,10 +506,14 @@ g.camera_banner.show()
 g.camera_banner.raise_()
 look("gaeste keine kamera")
 g.camera_banner.hide()
-for attached in (False, True):
-    g.status = {"usb": {"present": False, "attached": attached}}
+gone = {"present": False}
+for what, usb in {"fehlt": gone, "kommt": {**gone, "attached": True},
+                  "fehlt zu frueh": {**gone, "pending": 5},
+                  "voll": {"present": True, "full": True},
+                  "nimmt nichts": {"present": True, "stuck": True}}.items():
+    g.status = {"usb": usb}
     g._zeige_stick_hinweis()
-    look(f"gaeste stick {'kommt' if attached else 'fehlt'}")
+    look(f"gaeste stick {what}")
 g.status = {}
 g._zeige_stick_hinweis()
 
@@ -538,7 +541,8 @@ bad = {**good, "light": {"drift": {"what": "dark"}},
        "network": {"up": True, "online": False, "kind": "WLAN"},
        "eventpics": {"configured": False}}
 others = [*({**good, "light": {"drift": {"what": what}}} for what in ("bright", "yellow", "blue", "blurred")),
-          {**good, "usb": {"present": True, "attached": True, "pending": 128}},
+          *({**good, "usb": {**good["usb"], **usb}}
+            for usb in ({"pending": 128}, {"full": True, "free_gb": 0.05}, {"stuck": True})),
           {**good, "eventpics": {"configured": True, "enabled": True, "full": True,
                                  "queue": {"pending": 1234}}},
           {**good, "usb": {}, "network": {}, "printer": {}, "eventpics": {"configured": True}},
@@ -548,7 +552,7 @@ others = [*({**good, "light": {"drift": {"what": what}}} for what in ("bright", 
 for i, status in enumerate([good, bad, *others]):
     g.status = status
     g._on_lamp()
-    look(f"zustand {i + 1}", picture=i < 2)
+    look(f"zustand {i + 1}", picture=i < 2 or 6 <= i <= 8)
 g.status_overlay.close_overlay()
 g._show_tile_note("Drucker", "Fehler", long_print)
 look("zustand hinweis")
@@ -675,9 +679,13 @@ for i, network in enumerate(({"up": True, "kind": "WLAN", "ssid": "Gasthof Hirsc
     w._state_known({"network": network, "usb": {"present": True},
                     "printer": {"ready": True, "queue": "Canon_SELPHY_CP1500"}})
     look(f"willkommen fertig {i + 1}", picture=not i)
-power.ask(w.confirm, lambda: None)
-look("willkommen ausschalten")
-w.confirm._close(None)
+for i, usb in enumerate(({}, {"present": True, "full": True}, {"present": True, "stuck": True})):
+    w._state_known({"usb": usb})
+    look(f"willkommen stick {i + 1}", picture=not i)
+for unsaved in (0, 1, 12):
+    power.ask(w.confirm, lambda: None, unsaved)
+    look(f"willkommen ausschalten {unsaved}", picture=unsaved != 1)
+    w.confirm._close(None)
 w._next()
 
 # -- PIN and settings ----------------------------------------------------------
@@ -814,6 +822,7 @@ for i, more in enumerate(({"pending": 0}, {}, {"online": False}, {"configured": 
                           {"done": 0, "pending": 1}, {"done": 1, "pending": 0},
                           {"waiting_for": "event.pics antwortet nicht, bitte später noch "
                                           "einmal versuchen (HTTP 503)"},
+                          {"pending": 0, "elsewhere": 1}, {"pending": 0, "elsewhere": 1234},
                           {"pending": 0, "failed": 1}, {"pending": 0, "failed": 123, "last_error":
                            "event.pics hat das Bild abgelehnt: Die Datei ist größer als "
                            "erlaubt, höchstens 25 MB"})):

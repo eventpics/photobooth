@@ -1276,8 +1276,9 @@ class ConfirmOverlay(QWidget):
 
         breite = 760
         self.panel.setFixedWidth(breite)
-        self.panel.adjustSize()
-        hoehe = max(240, self.panel.sizeHint().height())
+        # For this width. What sizeHint() says is for a width of its own, and
+        # cuts a longer text off.
+        hoehe = max(240, self.box.totalHeightForWidth(breite))
         self.panel.setGeometry((theme.STAGE_W - breite) // 2,
                                (theme.STAGE_H - hoehe) // 2, breite, hoehe)
         self.raise_()

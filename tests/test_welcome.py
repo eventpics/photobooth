@@ -97,7 +97,6 @@ check(cfg["light"]["kind"] == "none", "und tut nicht so, als hätte sie schon ei
 check(len(from_config(cfg["booth"]["guest_choices"])) == len(cfg["booth"]["guest_choices"]) > 1,
       "ein paar Vorlagen sind schon freigegeben")
 cfg["app"].update(mock=True, capture_dir=str(work / "captures"))
-cfg["usb"]["enabled"] = False
 (work / "captures").mkdir()
 if (ROOT / "captures" / "layouts").is_dir():
     shutil.copytree(ROOT / "captures" / "layouts", work / "captures" / "layouts")

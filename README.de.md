@@ -2,7 +2,7 @@
 
 Software für eine selbst gebaute Fotobox auf dem Raspberry Pi: Livebild und
 Countdown im Vollbild, Einzelbild oder Collage mit Rahmen und Namen, Druck auf
-dem Canon Selphy, Sicherung auf einem USB-Stick und auf Wunsch Upload zu
+dem Canon Selphy, alle Bilder auf einem USB-Stick und auf Wunsch Upload zu
 EventPics mit einem QR-Code für jedes Bild. Bedient wird sie am Touchscreen, die
 Einstellungen liegen hinter einer PIN.
 
@@ -98,11 +98,11 @@ Bühne passend für einen Laptop. Beenden mit Esc.
 `tools/stress_test.py` bedient die echte App acht Stunden lang wie Gäste auf
 einer Hochzeit: alle freigegebenen Vorlagen, ruhige Phasen und Andrang, dazwischen
 Wiederholen und Verwerfen und eine Dreiviertelstunde ohne Netz. Er läuft auf einer
-Kopie der Konfiguration, seine Bilder, seine Liste und seine Meldungen liegen in
-einem eigenen Ordner unter `captures/long-test`. Gedruckt wird nichts, die Bilder
-gehen aber wirklich in das eingestellte Event. Wie er auf dem Pi gestartet wird,
-steht oben in der Datei, und `python3 tools/stress_test.py --report` zeigt, was
-dabei herauskam.
+Kopie der Konfiguration, seine Liste und seine Meldungen liegen in einem eigenen
+Ordner unter `captures/long-test`, die Bilder im Ordner „Langer Test" auf dem
+USB-Stick. Gedruckt wird nichts, hochgeladen wird aber wirklich, in das
+eingestellte Event. Wie er auf dem Pi gestartet wird, steht oben in der Datei, und
+`python3 tools/stress_test.py --report` zeigt, was dabei herauskam.
 
 Auf dem Pi 4 mit 1 GB (September 2026): 40 hektische Serien ohne Fehler, vom
 Auslösen bis zum nächsten Schritt im Median 0,27 s und höchstens 0,36 s,
@@ -553,8 +553,33 @@ wählst auf derselben Seite aus, wohin die Bilder gehen. Der Schlüssel landet i
 anfasst.
 
 Beim Event steht, wie viel Speicher noch frei ist, unter 500 MB als Warnung. Ist
-er voll, geht kein Bild verloren: Sie warten auf der Box und gehen von selbst
+er voll, geht kein Bild verloren: Sie sind auf dem USB-Stick und gehen von selbst
 hoch, sobald im Event wieder Platz ist.
+
+## Wo die Bilder sind
+
+Auf dem USB-Stick, und nur dort. Sie gehören den Leuten auf dem Fest. Auf der
+Speicherkarte bleibt keines zurück, und beim nächsten Fest taucht keines auf.
+
+- **Vom Auslösen bis zum Stick** liegt ein Bild im Arbeitsspeicher. Die Box
+  schreibt es auf den Stick, liest es dort zur Kontrolle noch einmal und löscht
+  es danach aus dem Speicher.
+- **Ohne Stick keine Aufnahme.** Dasselbe gilt, wenn er voll ist oder nichts
+  annimmt. Der Bildschirm sagt, was los ist, und mit einem anderen Stick geht es
+  sofort weiter.
+- **Zu früh abgesteckt?** Fehlen noch Bilder, bittet die Box darum, den Stick noch
+  einmal anzustecken. Verloren sind sie erst, wenn sie vorher ausgeschaltet wird,
+  und davor warnt sie. Nach sechs Stunden ohne Stick löscht sie sie.
+- **In die Galerie** gehen die Bilder vom Stick. War auf dem Fest kein Internet,
+  steckst du ihn später noch einmal an, sobald die Box welches hat. Jedes Bild
+  kommt in das Event, bei dem es aufgenommen wurde, auch wenn inzwischen ein
+  anderes eingestellt ist.
+- **Die Bildleiste am Startbildschirm** zeigt nur das laufende Fest. Nach dem
+  Ausschalten ist sie leer, und Druckaufträge, die noch warten, sind verworfen.
+
+Bis Dezember 2026 lagen die Bilder auch auf der Speicherkarte, unter `captures/`.
+Was dort noch liegt, rührt die Box nicht an: Es kommt auf keinen Stick und bleibt,
+bis du es selbst löschst.
 
 ## Gut zu wissen
 
@@ -585,6 +610,7 @@ braucht. Rückgängig mit `bash autostart/setup.sh --remove`. Dienste einer
 | `photobooth-touch.service`, `touch-bridge.py` | Touchscreens, die sich als Maus melden |
 | `99-photobooth-usb.rules`, `usb-mount.sh` | USB-Stick ohne Desktop einhängen |
 | `50-photobooth-journal.conf` | Systemprotokoll überlebt einen Neustart |
+| `50-photobooth-cups.conf` | alte Druckaufträge kommen nach dem Einschalten nicht mehr aus dem Drucker |
 | `photobooth-splash.service`, `photobooth-shutdown.service`, `boot-splash.sh` | Start- und Abschaltbildschirm |
 | `photobooth-card.service`, `card.sh` | vergessene PIN und SSH-Schlüssel vom Laufwerk der Karte, füllt beim Image die ganze Karte aus |
 | `printer-reset.sh` | weckt einen Selphy, der mitten im Druck stehen bleibt |
@@ -598,11 +624,11 @@ config.example.json         alle veränderbaren Werte, Vorlage für config.json
 install-pi.sh               Pakete, SPI
 set-pin.sh                  PIN für die Einstellungen neu setzen
 booth/
-  backend.py                setzt Kamera, Ablauf, Upload und Sicherung zusammen
+  backend.py                setzt Kamera, Ablauf, USB-Stick und Upload zusammen
   session.py                Ablauf einer Aufnahme
   layouts.py, overlays.py   Collagen, Rahmen, Schriften
   eventpics.py              Upload und QR-Code je Bild
-  usb.py, journal.py        Sicherung auf dem Stick, Warteschlange
+  usb.py, journal.py        die Bilder auf dem Stick, Warteschlange
   admin.py                  PIN und die Felder der Einstellungen
   palette.py                Farben und die fertigen Farbschemen
   hardware/                 Kamera (picamera2), GPIO (gpiozero/lgpio), LED-Kette,
@@ -619,7 +645,7 @@ docs/build-guide.de.md     die Bauanleitung mit Bildern
 docs/drawing-*.svg         Konstruktionszeichnungen
 docs/pi-mount.stl          Halter für den Pi, zum Drucken
 docs/                      Entscheidungen und ihre Gründe
-captures/                   aufgenommene Bilder
+captures/                   was die Box selbst zeichnet: Hintergründe, Vorschauen
 ```
 
 RPi.GPIO wird bewusst nicht verwendet, es funktioniert auf dem Pi 5 nicht.

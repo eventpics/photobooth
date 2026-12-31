@@ -372,10 +372,14 @@ def _job_id(output: str) -> str:
 def cancel_all(printer: str = "") -> int:
     """Throw the whole queue away. Returns how many jobs there were."""
     jobs = queue()
-    args = ["cancel", "-a"]
-    if printer:
-        args.append(printer)
-    _run(args)
+    which = ["-a", printer] if printer else ["-a"]
+    _run(["cancel", *which])
+    try:
+        # And what has been printed. CUPS keeps a copy of that on the card, for
+        # a day unless setup.sh has told it not to.
+        _run(["cancel", "-x", *which])
+    except PrinterError as exc:
+        log.warning("Printed pictures stay in the spool of CUPS: %s", exc)
     return len(jobs)
 
 

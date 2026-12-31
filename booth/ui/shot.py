@@ -191,6 +191,7 @@ class ShotScreen(QWidget):
             return
         self.tick.stop()
         self.hide()
+        self.backend.session.test_path = None        # nobody looks at it any more
         self.on_close()
 
     def _start(self) -> None:

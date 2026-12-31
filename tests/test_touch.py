@@ -50,7 +50,7 @@ cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
 cfg["app"].update(mock=True, first_start=False, capture_dir=str(work / "captures"))
 cfg["light"]["kind"] = "pwm"            # a new booth has none, and no buttons for it
 (work / "stick").mkdir()
-cfg["usb"].update(enabled=True, search_paths=[str(work / "stick")])
+cfg["usb"]["search_paths"] = [str(work / "stick")]
 cfg["booth"].update(
     event_title="Emma & Liam", event_subtitle="", printing_enabled=False,
     guest_choices=[{"design": d, "layout": lay} for d, lay in (FIR, SAND, DISCO, CREAM)]
@@ -1155,7 +1155,7 @@ session.light, backend.camera.capture_still = backend.light, take
 let_through = threading.Event()
 
 
-def upload(path: Path, _event: str) -> None:
+def upload(path: Path, _event: str, _taken: float) -> None:
     let_through.wait(30)
     backend.eventpics.link_merken(path.name, "https://example.invalid/bild")
 
@@ -1312,7 +1312,8 @@ win._check_health()
 check(ended == [window.RESTART_CODE], "und startet sich selbst neu")
 window.QApplication = QApplication
 del os.environ["INVOCATION_ID"]
-check(at_once(camera.stop) and sensor.done[-1] == "close" and until(lambda: got == ["Die Kamera ist aus"]),
+check(at_once(camera.stop) and sensor.done[-1] == "close"
+      and until(lambda: "Die Kamera ist aus" in got),
       "beim Ausschalten wird niemand abgewartet, der noch auf ein Bild hofft")
 
 print(f"\n{checks} Prüfungen, alle bestanden.")

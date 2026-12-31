@@ -86,7 +86,6 @@
     "review_s": 60.0,
     "done_s": 60.0,
     "frame_aspect": 1.5,
-    "delete_shots_after_sinks": false,
     "await_s": 120.0,
     "background_style": "botanical-full",
     "pin": "1234",
@@ -96,9 +95,7 @@
     "print_max_copies": 4
   },
   "usb": {
-    "enabled": true,
     "folder": "Fotobox",
-    "copy_shots": true,
     "require_marker": false,
     "search_paths": []
   },

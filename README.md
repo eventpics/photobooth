@@ -2,7 +2,7 @@
 
 Software for a self-built photo booth on the Raspberry Pi: live view and
 countdown in full screen, a single picture or a collage with frames and
-lettering, printing on a Canon Selphy, a backup copy on a USB stick and, if you
+lettering, printing on a Canon Selphy, all pictures on a USB stick and, if you
 want it, upload to EventPics with a QR code for every picture. It is operated on
 a touchscreen; the settings sit behind a PIN.
 
@@ -98,10 +98,11 @@ fit a laptop. Esc quits.
 `tools/stress_test.py` operates the real app the way guests at a wedding would,
 for eight hours: every released template, quiet spells and a crowd, retries and
 discards, and three quarters of an hour without a network. It runs on a copy of
-the configuration and keeps its pictures, journal and messages in a folder of its
-own under `captures/long-test`. Nothing is printed, but the pictures really are
-uploaded to the event that is set. How to start it on the Pi is documented at the
-top of the file, and `python3 tools/stress_test.py --report` says how it went.
+the configuration and keeps its journal and messages in a folder of its own under
+`captures/long-test`, and its pictures in the folder "Langer Test" on the USB
+stick. Nothing is printed, but the pictures really are uploaded to the event that
+is set. How to start it on the Pi is documented at the top of the file, and
+`python3 tools/stress_test.py --report` says how it went.
 
 On a Pi 4 with 1 GB (September 2026): 40 hectic series without a failure, median
 0.27 s and at most 0.36 s from the shutter to the next step, 290 to 360 MB of
@@ -533,8 +534,33 @@ page where the pictures go. The key lands in `config.json`, which is in
 `.gitignore` and which `tools/deploy.sh` leaves alone.
 
 Next to the event stands how much storage it has left, as a warning below 500 MB.
-When it is full no picture is lost: they wait on the booth and go up by
+When it is full no picture is lost: they are on the USB stick and go up by
 themselves as soon as there is room in the event again.
+
+## Where the pictures are
+
+On the USB stick, and nowhere else. They belong to the people at the party. None
+of them stays on the memory card, and none turns up at the next party.
+
+- **From the shutter to the stick** a picture is held in memory. The booth writes
+  it onto the stick, reads it back to be sure, and then deletes it from memory.
+- **No stick, no picture.** The same goes for a stick that is full or takes
+  nothing. The screen says what is wrong, and with another stick it goes on at
+  once.
+- **Unplugged too early?** If pictures are missing on it, the booth asks for the
+  stick to be plugged in once more. They are only lost if it is switched off
+  before that, and it warns about it. After six hours without a stick it deletes
+  them.
+- **The gallery** gets the pictures from the stick. If there was no internet at
+  the party, plug it in again later, once the booth has some. Every picture goes
+  into the event it was taken at, even if another one has been set up since.
+- **The strip of pictures on the start screen** only shows the party that is going
+  on. After switching off it is empty, and print jobs still waiting are thrown
+  away.
+
+Until December 2026 the pictures were on the memory card as well, under
+`captures/`. The booth leaves alone what is still there: it goes onto no stick
+and stays until you delete it yourself.
 
 ## Worth knowing
 
@@ -565,6 +591,7 @@ services of an older version that used a browser kiosk.
 | `photobooth-touch.service`, `touch-bridge.py` | touchscreens that register as a mouse |
 | `99-photobooth-usb.rules`, `usb-mount.sh` | mount a USB stick without a desktop |
 | `50-photobooth-journal.conf` | the system journal survives a reboot |
+| `50-photobooth-cups.conf` | old print jobs do not come out of the printer after switching on |
 | `photobooth-splash.service`, `photobooth-shutdown.service`, `boot-splash.sh` | start and shutdown screen |
 | `photobooth-card.service`, `card.sh` | forgotten PIN and SSH key from the drive of the card; grows the image to the size of the card |
 | `printer-reset.sh` | wakes a Selphy that stops in the middle of a print |
@@ -578,11 +605,11 @@ config.example.json         all adjustable values; copy to config.json
 install-pi.sh               packages, SPI
 set-pin.sh                  set a new PIN for the settings
 booth/
-  backend.py                wires camera, sequence, upload and backup together
+  backend.py                wires camera, sequence, USB stick and upload together
   session.py                the sequence of one capture
   layouts.py, overlays.py   collages, frames, lettering
   eventpics.py              upload and a QR code per picture
-  usb.py, journal.py        backup on the stick, the queue
+  usb.py, journal.py        the pictures on the stick, the queue
   admin.py                  the PIN and the settings fields
   palette.py                colour roles and the ready-made schemes
   hardware/                 camera (picamera2), GPIO (gpiozero/lgpio), LED strip,
@@ -598,6 +625,7 @@ docs/build-guide.de.md     the build guide, with photographs
 docs/drawing-*.svg         workshop drawings
 docs/pi-mount.stl          holder for the Pi, ready to print
 docs/                      decisions and the reasons for them
+captures/                   what the booth draws itself: backgrounds, previews
 ```
 
 RPi.GPIO is deliberately not used — it does not work on the Pi 5. gpiozero

@@ -7,9 +7,9 @@ an hour there is no network, later the storage of the event is full for a
 while, and after both everything that waited has to arrive, the oldest first.
 
 The test keeps to itself. It runs on a copy of the configuration, with its own
-pictures, journal and messages in captures/long-test/<start>, and with its own
-folder on the stick. Nothing is printed. Only the gallery is the real one: the
-pictures go to the event that is set.
+journal and messages in captures/long-test/<start>, and with its own folder on
+the stick, where the pictures are. Nothing is printed. Only the gallery is the
+real one: the pictures go to the event that is set.
 
 On the booth it is booked for one start, eight hours or as long as it says:
 
@@ -757,7 +757,6 @@ def own_config(source: Path, folder: Path) -> Path:
     data.setdefault("app", {})["capture_dir"] = str(folder / "pictures")
     data.setdefault("booth", {})["printing_enabled"] = False
     data.setdefault("usb", {})["folder"] = "Langer Test"
-    data.setdefault("eventpics", {})["link_store"] = str(folder / "links.json")
     if (folder / "measured.json").exists():
         # The second half of a test that was interrupted.
         data.setdefault("camera", {}).update(json.loads(
@@ -768,12 +767,11 @@ def own_config(source: Path, folder: Path) -> Path:
     # The sheets a booth in use has long since drawn come along. Drawing them
     # all again takes a minute and most of the memory, and no booth does that
     # while guests are standing in front of it.
-    for name in ("layouts", "sessions"):
-        for each in (drawn / name).glob("*" if name == "layouts" else "bg-*"):
-            there = folder / "pictures" / name / each.name
-            there.parent.mkdir(parents=True, exist_ok=True)
-            if each.is_file() and not there.exists():
-                os.link(each, there)
+    there = folder / "pictures" / "layouts"
+    there.mkdir(parents=True, exist_ok=True)
+    for each in (drawn / "layouts").glob("*"):
+        if each.is_file() and not (there / each.name).exists():
+            os.link(each, there / each.name)
     return path
 
 
@@ -947,8 +945,9 @@ TROUBLE = (("exception", "Fehler im Programm", "text"), ("error", "Fehlermeldung
 
 def report(folder: Path) -> int:
     """How it went, as far as it has come. Returns 1 when something was wrong."""
-    from booth.session import TEST_DIR_NAME  # noqa: PLC0415
+    from booth.hardware.config import Config  # noqa: PLC0415
     from booth.ui.notice import WORDS  # noqa: PLC0415
+    from booth.usb import UsbTarget  # noqa: PLC0415
 
     found = entries(folder)
     kinds: dict[str, list[dict]] = {}
@@ -1071,10 +1070,21 @@ def report(folder: Path) -> int:
                              f", {through:.0f} Sekunden danach waren alle oben"))
 
     # A shot the lamp missed is much darker than those around it. Compared with
-    # its neighbours, because daylight comes and goes in such a long time. Not
-    # the test photographs: before those, a host has turned every slider.
-    pictures = sorted(path for path in (folder / "pictures").rglob("capture-*.jpg")
-                      if path.parent.name != TEST_DIR_NAME)
+    # its neighbours, because daylight comes and goes in such a long time. All
+    # of them are on the stick, and the journal knows where.
+    stick, pictures = UsbTarget(Config(ROOT / "config.json")), []
+    with sqlite3.connect(folder / "booth.db") as db:
+        db.row_factory = sqlite3.Row
+        for row in db.execute("SELECT * FROM items WHERE kind = 'shot' ORDER BY id"):
+            try:
+                pictures.append(stick.find(row))
+            except FileNotFoundError as exc:
+                print(f"Die Helligkeit lässt sich nicht prüfen: {exc}")
+                break
+    lost = pictures.count(None)
+    if lost:
+        wrong.append(f"{lost} Aufnahmen sind nicht auf dem USB-Stick")
+    pictures = [path for path in pictures if path]
     means = [(path, *seen) for path in pictures if (seen := brightness(path)) is not None]
     dark = [means[i][0].name for i in dark_ones([mean for _, mean, _ in means])]
     print(f"Helligkeit: {len(means)} Aufnahmen angesehen, {len(dark)} auffällig dunkel")

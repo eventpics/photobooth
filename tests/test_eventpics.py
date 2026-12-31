@@ -153,8 +153,8 @@ def main() -> None:
         except PictureRefused:
             pruefe(False, "ein volles Event lässt die Bilder von heute warten")
         except StorageFull as fehler:
-            pruefe(str(fehler) == "Der Speicher des Events ist voll. Die Bilder bleiben auf der "
-                   "Box und gehen von selbst hoch, sobald wieder Platz ist.",
+            pruefe(str(fehler) == "Der Speicher des Events ist voll. Die Bilder sind auf dem "
+                   "USB-Stick und gehen von selbst hoch, sobald wieder Platz ist.",
                    "ein volles Event wird erkannt und in klaren Worten gemeldet")
         pruefe(ziel.status()["full"] and ziel.status()["free_bytes"] == 1200000,
                "die Box merkt sich, dass es voll ist, und den Rest")

@@ -119,9 +119,9 @@ echo
 lpstat -p "$NAME" 2>&1 | sed 's/^/  /'
 
 if [ "$TEST" = "1" ]; then
-    PROBE="$(ls -t "$HIER"/captures/sessions/*.jpg 2>/dev/null | head -1 || true)"
-    [ -z "$PROBE" ] && PROBE="$(ls -t "$HIER"/captures/beispiele/beispiel-1.jpg 2>/dev/null | head -1 || true)"
-    if [ -z "$PROBE" ]; then
+    # The drawn sample the booth has. It does not keep any photograph.
+    PROBE="$HIER/captures/beispiele/beispiel-1.jpg"
+    if [ ! -f "$PROBE" ]; then
         echo "Kein Bild für den Probedruck gefunden."
     else
         echo

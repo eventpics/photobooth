@@ -16,7 +16,7 @@
 <text x="805.0" y="150.0" font-size="10" text-anchor="middle" fill="#4B5563" font-weight="normal">Buchse im Boden</text>
 <rect x="940.0" y="50.0" width="150.0" height="54.0" rx="6" fill="#FFFFFF" stroke="#1F2937" stroke-width="1.6"/>
 <text x="1015.0" y="73.0" font-size="12" text-anchor="middle" fill="#1F2937" font-weight="600">usb stick</text>
-<text x="1015.0" y="90.0" font-size="10" text-anchor="middle" fill="#4B5563" font-weight="normal">Sicherung</text>
+<text x="1015.0" y="90.0" font-size="10" text-anchor="middle" fill="#4B5563" font-weight="normal">alle Bilder</text>
 <rect x="940.0" y="170.0" width="150.0" height="54.0" rx="6" fill="#FFFFFF" stroke="#1F2937" stroke-width="1.6"/>
 <text x="1015.0" y="193.0" font-size="12" text-anchor="middle" fill="#1F2937" font-weight="600">printer</text>
 <text x="1015.0" y="210.0" font-size="10" text-anchor="middle" fill="#4B5563" font-weight="normal">Selphy CP1500</text>

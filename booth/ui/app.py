@@ -195,7 +195,8 @@ def leave(code: int) -> NoReturn:
 
 def _shutdown(backend) -> None:
     """Light off, camera closed. A failure here must not hold up the exit."""
-    for step in (lambda: backend.session.cancel(),
+    for step in (lambda: backend.wait_for_stick(4.0),
+                 lambda: backend.session.cancel(),
                  lambda: backend.light.stop(),
                  lambda: backend.camera.stop(),
                  lambda: backend.camera.wait_for_writes(),

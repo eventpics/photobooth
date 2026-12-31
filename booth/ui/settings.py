@@ -1978,6 +1978,8 @@ class SettingsScreen(QWidget):
         def work() -> None:
             try:
                 stats = self.backend.journal.stats("eventpics")
+                stats["elsewhere"] = self.backend.journal.elsewhere(
+                    "eventpics", self.backend.eventpics.link_id)
                 stats["online"] = self.backend.eventpics_reachable()
                 gallery = self.backend.eventpics.status()
                 stats.update({key: gallery.get(key) for key in ("configured", "full")})
@@ -2009,7 +2011,7 @@ class SettingsScreen(QWidget):
             little = free < LITTLE_ROOM
             self.room.say(amount(free), theme.WARN if little else theme.SAGE)
             if little:
-                said = "Wird knapp. Ist er voll, warten die Bilder auf der Box."
+                said = "Wird knapp. Ist er voll, warten die Bilder auf dem USB-Stick."
         self.room_help.setText(said)
         self.room_help.setVisible(bool(said))
 
@@ -2020,9 +2022,9 @@ class SettingsScreen(QWidget):
                 return ("Die Bilder warten, bis Schlüssel und Event eingetragen sind.",
                         theme.WARN)
             if not stats.get("online", True):
-                return ("Keine Verbindung zu event.pics. Die Bilder bleiben auf der Box und "
-                        "gehen von selbst hoch, sobald das Netz wieder da ist, die ältesten "
-                        "zuerst.", theme.WARN)
+                return ("Keine Verbindung zu event.pics. Sobald das Netz wieder da ist, gehen "
+                        "die Bilder vom USB-Stick von selbst hoch, die ältesten zuerst. Lass "
+                        "ihn so lange stecken.", theme.WARN)
             if stats.get("full"):
                 return StorageFull.TEXT, theme.WARN
             if stats.get("waiting_for"):
@@ -2033,6 +2035,10 @@ class SettingsScreen(QWidget):
             wer = ("1 Bild wird" if stats["failed"] == 1 else f"{stats['failed']} Bilder werden")
             return (f"{wer} nicht angenommen, die Box versucht es weiter. "
                     f"{stats.get('last_error') or ''}".strip(), theme.ERR)
+        if stats.get("elsewhere"):
+            wer = ("1 Bild ist" if stats["elsewhere"] == 1 else f"{stats['elsewhere']} Bilder sind")
+            return (f"{wer} noch nicht oben, sondern auf einem anderen USB-Stick. Steck ihn an, "
+                    "dann geht es weiter.", theme.WARN)
         if stats.get("done"):
             return (f"Alles oben. Das letzte Bild ging {clock(stats['last_done_at'])} hoch.",
                     theme.SAGE)
@@ -2371,7 +2377,7 @@ class SettingsScreen(QWidget):
         return card
 
     def _power_ask(self) -> None:
-        power.ask(self.confirm, self._power_now)
+        power.ask(self.confirm, self._power_now, self.backend.stranded())
 
     def _power_now(self) -> None:
         power.goodbye(self)
