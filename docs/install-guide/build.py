@@ -92,8 +92,8 @@ lesen kann oder formatieren will: <b>abbrechen</b>. Das ist normal, die Karte is
 <li>Schieb die Karte ganz in den Schlitz an seiner Unterseite, mit der Schrift zu dir.</li>
 <li>Bildschirm und Kamera sind angeschlossen? Dann schalte den Strom ein. <b>Die Fotobox startet von selbst</b>, beim
 ersten Mal dauert es länger.</li></ol></div>%(board)s</section>
-<section class="side"><div><h2>So begrüßt sie dich</h2>Steht das auf dem Bildschirm, hat alles geklappt. Weiter geht es mit
-<b>Schritt 3</b> auf der Rückseite.</div><figure><img src="%(first)s"></figure></section></div>"""
+<section class="side"><div><h2>So begrüßt sie dich</h2>Steht das auf dem Bildschirm, hat alles geklappt. Oben kannst du die
+Sprache umstellen. Weiter geht es mit <b>Schritt&nbsp;3</b> auf der Rückseite.</div><figure><img src="%(first)s"></figure></section></div>"""
 
 BOOTH = """<div class="p"><header><h1>Schritt 3: Am Bildschirm einrichten</h1><span>EventPics Fotobox</span></header>
 <section class="v"><div class="qr">QR-Code<br>zum Video</div><h2>Tippe auf „Los geht’s“, dann kommen fünf Schritte</h2><ol>
