@@ -17,6 +17,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from booth.language import decimal, mark, tr
+
 from . import theme
 from .widgets import Picture
 
@@ -100,10 +102,10 @@ class ShotScreen(QWidget):
 
         self.buttons = QHBoxLayout()
         self.buttons.setSpacing(14)
-        self.go = self._button("Start", "go", self._start)
-        self.again = self._button("Noch eins", "go", self._start)
-        self.close_btn = self._button("Schließen", "quiet", self.close_screen)
-        self.revert = self._button("Altes Licht behalten", "quiet", self._licht_zurueck)
+        self.go = self._button(tr("Start"), "go", self._start)
+        self.again = self._button(tr("Noch eins"), "go", self._start)
+        self.close_btn = self._button(tr("Schließen"), "quiet", self.close_screen)
+        self.revert = self._button(tr("Altes Licht behalten"), "quiet", self._licht_zurueck)
         self.buttons.addStretch(1)
         for b in (self.go, self.again, self.revert, self.close_btn):
             self.buttons.addWidget(b)
@@ -172,16 +174,16 @@ class ShotScreen(QWidget):
     # -- sequence --------------------------------------------------------------------
     def open(self, mode: str) -> None:
         self.mode = mode
-        self.title.setText("Testfoto" if mode == "photo" else "Automatisch einmessen")
-        self.again.setText("Noch eins" if mode == "photo" else "Noch einmal")
+        self.title.setText(tr("Testfoto") if mode == "photo" else tr("Automatisch einmessen"))
+        self.again.setText(tr("Noch eins") if mode == "photo" else tr("Noch einmal"))
         self._say(
             self.hint,
-            "Stell dich dorthin, wo später die Gäste stehen. Nach dem Start zählt die Box "
-            "drei Sekunden herunter und löst dann mit dem vollen Aufnahmelicht aus."
+            tr("Stell dich dorthin, wo später die Gäste stehen. Nach dem Start zählt die Box drei "
+               "Sekunden herunter und löst dann mit dem vollen Aufnahmelicht aus.")
             if mode == "photo" else
-            "Stell dich dorthin, wo später die Gäste stehen, und halt ein Blatt mit Text vor "
-            "dich: Daran sieht die Box, was scharf ist. Nach dem Start zählt sie fünf Sekunden "
-            "herunter und misst dann etwa eine halbe Minute. Bitte so lange still stehen.")
+            tr("Stell dich dorthin, wo später die Gäste stehen, und halt ein Blatt mit Text vor "
+               "dich: Daran sieht die Box, was scharf ist. Nach dem Start zählt sie fünf Sekunden "
+               "herunter und misst dann etwa eine halbe Minute. Bitte so lange still stehen."))
         self._show_only(self.title, self.hint, self.go, self.close_btn)
         self.raise_()
         self.show()
@@ -216,9 +218,9 @@ class ShotScreen(QWidget):
             return
         if self.busy.isHidden():
             if self.mode == "photo":
-                self._say(self.busy, "Moment …")
+                self._say(self.busy, tr("Moment …"))
             else:
-                self._say(self.busy, "Wird eingemessen, bitte still stehen bleiben …")
+                self._say(self.busy, tr("Wird eingemessen, bitte still stehen bleiben …"))
                 self.step_seen = ""
                 # After a revert, once without the light search, or the booth
                 # would set exactly what was just discarded.
@@ -235,14 +237,15 @@ class ShotScreen(QWidget):
             schritt = fortschritt.get("step") or ""
             if schritt and schritt != self.step_seen:
                 self.step_seen = schritt
-                self._say(self.busy, f"{schritt} …")
+                self._say(self.busy, tr("{step} …", step=schritt))
         if self.mode == "calibrate" and waited > CALIBRATE_LIMIT_S:
             self.tick.stop()
             self.running = False
             steckt = self.backend.calibrate_progress().get("step") or ""
-            woran = f" Letzter Schritt: {steckt}." if steckt else ""
-            self._failed(f"Einmessen nach {round(waited)} Sekunden abgebrochen.{woran} "
-                         "Die Box bitte neu starten und erneut einmessen.")
+            self._failed(" ".join(filter(None, (
+                tr("Einmessen nach {n} Sekunden abgebrochen.", n=round(waited)),
+                tr("Letzter Schritt: {step}.", step=steckt) if steckt else "",
+                tr("Die Box bitte neu starten und erneut einmessen.")))))
 
     def _run(self, work: Callable[[], dict[str, Any]]) -> None:
         # Never on the UI thread: the camera events run there too.
@@ -265,7 +268,7 @@ class ShotScreen(QWidget):
         self.tick.stop()
         self.running = False
         if not result or result.get("ok") is False:
-            self._failed((result or {}).get("error") or "Fehlgeschlagen")
+            self._failed((result or {}).get("error") or tr("Fehlgeschlagen"))
             return
         if self.mode == "photo":
             path = result.get("path")
@@ -319,10 +322,10 @@ class ShotScreen(QWidget):
         w = result.get("white_balance") or {}
         f = result.get("focus") or {}
         problems = []
-        for name, part in (("Leuchte", result.get("lamp") or {}), ("Belichtung", e),
-                           ("Weißabgleich", w), ("Schärfe", f)):
+        for name, part in ((mark("Leuchte"), result.get("lamp") or {}), (mark("Belichtung"), e),
+                           (mark("Weißabgleich"), w), (mark("Schärfe"), f)):
             if part.get("error"):
-                problems.append(f"{name}: {part['error']}")
+                problems.append(tr("{label}: {message}", label=tr(name), message=part["error"]))
             elif part.get("note"):
                 problems.append(str(part["note"]))
         us = e.get("exposure_time_us")
@@ -331,35 +334,37 @@ class ShotScreen(QWidget):
         # pictures; which lamp hangs above it is the operator's decision, and
         # a rented box that comments on the equipment looks like a fault.
         if problems:
-            verdict, level, detail = "Einmessen unvollständig", "bad", " ".join(problems)
+            verdict, level, detail = tr("Einmessen unvollständig"), "bad", " ".join(problems)
         elif us is None:
-            verdict, level, detail = "Eingemessen", "", ""
+            verdict, level, detail = tr("Eingemessen"), "", ""
         elif us > 25000:
-            verdict, level = "Eingemessen", ""
-            detail = (f"Verschlusszeit {fraction(us)}. Posen werden sauber, "
-                      "schnelle Bewegung kann verwischen.")
+            verdict, level = tr("Eingemessen"), ""
+            detail = tr("Verschlusszeit {time}. Posen werden sauber, schnelle Bewegung kann "
+                        "verwischen.", time=fraction(us))
         elif us > 12000:
-            verdict, level = "Eingemessen", ""
-            detail = (f"Verschlusszeit {fraction(us)}. Für Porträts und ruhige "
-                      "Posen ausreichend.")
+            verdict, level = tr("Eingemessen"), ""
+            detail = tr("Verschlusszeit {time}. Für Porträts und ruhige Posen ausreichend.",
+                        time=fraction(us))
         else:
-            verdict, level = "Eingemessen", "good"
-            detail = f"Verschlusszeit {fraction(us)}. Bewegung wird eingefroren."
+            verdict, level = tr("Eingemessen"), "good"
+            detail = tr("Verschlusszeit {time}. Bewegung wird eingefroren.", time=fraction(us))
         values = []
         if e.get("lux") is not None:
-            values.append(f"Helligkeit {e['lux']} lx")
+            values.append(tr("Helligkeit {lux} lx", lux=decimal(e["lux"])))
         if us is not None:
-            values.append(f"Verschlusszeit {fraction(us)}")
+            values.append(tr("Verschlusszeit {time}", time=fraction(us)))
         if e.get("analogue_gain") is not None:
-            values.append(f"Verstärkung {e['analogue_gain']}")
+            values.append(tr("Verstärkung {gain}", gain=decimal(e["analogue_gain"])))
         if w.get("colour_gain_red") is not None:
-            values.append(f"Weißabgleich R {w['colour_gain_red']} / B {w.get('colour_gain_blue')}")
+            values.append(tr("Weißabgleich R {red} / B {blue}", red=decimal(w["colour_gain_red"]),
+                             blue=decimal(w.get("colour_gain_blue"))))
         if f.get("ok"):
-            values.append("Schärfe gefunden")
+            values.append(tr("Schärfe gefunden"))
         licht = result.get("light") or {}
         if licht and abs(licht.get("after", 0) - licht.get("before", 0)) > 0.005:
-            values.append("Aufnahmelicht {} → {} %".format(
-                round(licht["before"] * 100), round(licht["after"] * 100)))
+            values.append(tr("Aufnahmelicht {before} → {after} %",
+                             before=round(licht["before"] * 100),
+                             after=round(licht["after"] * 100)))
         lines = [" · ".join(values[i:i + 3]) for i in range(0, len(values), 3)]
         return verdict, detail, "\n".join(lines), level
 

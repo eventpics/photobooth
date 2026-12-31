@@ -15,18 +15,22 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QFont, QFontMetricsF, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QWidget
 
+from booth.language import mark, tr
+
 from . import theme
 from .controls import Card, Segments, button, touch_scrolling
 
 #: How bad a message is, worst first. Key, the word on its badge, and the
 #: word on the button that shows only these.
-LEVELS = (("error", "Fehler", "Fehler"), ("warn", "Warnung", "Warnungen"),
-          ("good", "Erfolg", "Erfolge"), ("info", "Info", "Infos"))
+LEVELS = (("error", mark("Fehler"), mark("Fehler")), ("warn", mark("Warnung"), mark("Warnungen")),
+          ("good", mark("Erfolg"), mark("Erfolge")), ("info", mark("Info"), mark("Infos")))
 BADGES = {key: badge for key, badge, _ in LEVELS}
 
-DAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
-MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
-          "September", "Oktober", "November", "Dezember")
+DAYS = (mark("Montag"), mark("Dienstag"), mark("Mittwoch"), mark("Donnerstag"),
+        mark("Freitag"), mark("Samstag"), mark("Sonntag"))
+MONTHS = (mark("Januar"), mark("Februar"), mark("März"), mark("April"), mark("Mai"),
+          mark("Juni"), mark("Juli"), mark("August"),
+          mark("September"), mark("Oktober"), mark("November"), mark("Dezember"))
 
 
 def level_of(item: dict[str, Any]) -> str:
@@ -38,10 +42,11 @@ def day_name(day: tuple[int, int, int]) -> str:
     """Heute, Gestern, or the date in words."""
     when = time.mktime((*day, 12, 0, 0, 0, 0, -1))
     if day == time.localtime()[:3]:
-        return "Heute"
+        return tr("Heute")
     if day == time.localtime(time.time() - 86400)[:3]:
-        return "Gestern"
-    return f"{DAYS[time.localtime(when).tm_wday]}, {day[2]}. {MONTHS[day[1] - 1]}"
+        return tr("Gestern")
+    return tr("{weekday}, {day}. {month}", weekday=tr(DAYS[time.localtime(when).tm_wday]),
+              day=day[2], month=tr(MONTHS[day[1] - 1]))
 
 
 class LogList(QWidget):
@@ -147,7 +152,7 @@ class LogList(QWidget):
         p.drawRoundedRect(badge, 13, 13)
         p.setPen(theme.on(full) if level == "error" else ink)
         p.setFont(theme.font(14, weight=QFont.Weight.DemiBold))
-        p.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), BADGES[level])
+        p.drawText(badge, int(Qt.AlignmentFlag.AlignCenter), tr(BADGES[level]))
 
         p.setPen(theme.BONE)
         p.setFont(theme.font(self.TEXT_PX))
@@ -175,12 +180,13 @@ class LogPage(Card):
 
         # No heading of its own: the bar above already says "Meldungen".
         head = QHBoxLayout()
-        self.filter = Segments([("", "Alle"), *((key, name) for key, _, name in LEVELS)], "",
+        self.filter = Segments([("", tr("Alle")),
+                                *((key, tr(name, about="more")) for key, _, name in LEVELS)], "",
                                width=118)
         self.filter.changed.connect(self._filter)
         head.addWidget(self.filter)
         head.addStretch(1)
-        head.addWidget(button("Alle löschen", "quiet", self._clear))
+        head.addWidget(button(tr("Alle löschen"), "quiet", self._clear))
         self.box.addLayout(head)
 
         self.scroll = QScrollArea()
@@ -229,9 +235,9 @@ class LogPage(Card):
         counts = {key: 0 for key in BADGES}
         for item in self.items:
             counts[level_of(item)] += 1
-        self.filter.set_name("", f"Alle {len(self.items)}")
+        self.filter.set_name("", f"{tr('Alle')} {len(self.items)}")
         for key, _, name in LEVELS:
-            self.filter.set_name(key, f"{name} {counts[key]}")
+            self.filter.set_name(key, f"{tr(name)} {counts[key]}")
 
     def _filter(self, level: str) -> None:
         self.level = level
@@ -245,5 +251,5 @@ class LogPage(Card):
     def _clear(self) -> None:
         count = self.events.clear()
         self.items = []
-        self.events.add(f"Meldungen gelöscht ({count})")
+        self.events.add(tr("Meldungen gelöscht ({n})", n=count))
         self._pull()

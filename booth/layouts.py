@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from . import captions
+from .language import tr
 
 log = logging.getLogger(__name__)
 
@@ -205,40 +206,40 @@ def build_layouts(caption_mm: float = 4.5,
 
     return {
         "single": Layout(
-            id="single", name="Einzelbild randlos", shots=1,
+            id="single", name=tr("Einzelbild randlos"), shots=1,
             frames=[Frame(0.0, 0.0, 1.0, 1.0)],
             text_area=None, full_bleed=True,
-            description="Ein Bild über das ganze Blatt, ohne Rahmen und ohne Text",
+            description=tr("Ein Bild über das ganze Blatt, ohne Rahmen und ohne Text"),
         ),
         "single_caption": Layout(
-            id="single_caption", name="Einzelbild mit Text", shots=1,
+            id="single_caption", name=tr("Einzelbild mit Text"), shots=1,
             frames=[_fit_aspect(Frame(margin, rand_y, 1 - 2 * margin,
                                       1 - rand_y - band), CANVAS, FRAME_ASPECT)],
             text_area=caption,
-            description="Ein Bild, darunter Namen und Datum, Hintergrund als Rahmen",
+            description=tr("Ein Bild, darunter Namen und Datum, Hintergrund als Rahmen"),
         ),
         "grid2": Layout(
-            id="grid2", name="Nebeneinander", shots=2, frames=pair,
+            id="grid2", name=tr("Nebeneinander"), shots=2, frames=pair,
             text_area=Frame(margin, below, 1 - 2 * margin, 1 - rand_y - below),
-            description="Zwei Bilder nebeneinander, darunter Namen und Datum",
+            description=tr("Zwei Bilder nebeneinander, darunter Namen und Datum"),
         ),
         "stack2": Layout(
-            id="stack2", name="Übereinander", shots=2,
+            id="stack2", name=tr("Übereinander"), shots=2,
             frames=[_fit_aspect(grid_full[i], CANVAS, FRAME_ASPECT) for i in (0, 2)],
             text_area=Frame(grid_full[1].x, rand_y, grid_full[1].w, 1 - 2 * rand_y),
-            description="Zwei Bilder übereinander, daneben Namen und Datum",
+            description=tr("Zwei Bilder übereinander, daneben Namen und Datum"),
         ),
         "grid4": Layout(
-            id="grid4", name="Vier Bilder", shots=4,
+            id="grid4", name=tr("Vier Bilder"), shots=4,
             frames=[_fit_aspect(c, CANVAS, FRAME_ASPECT) for c in grid],
             text_area=caption,
-            description="Zwei mal zwei, darunter Namen und Datum",
+            description=tr("Zwei mal zwei, darunter Namen und Datum"),
         ),
         "grid3_text": Layout(
-            id="grid3_text", name="Drei Bilder und Text", shots=3,
+            id="grid3_text", name=tr("Drei Bilder und Text"), shots=3,
             frames=[_fit_aspect(c, CANVAS, FRAME_ASPECT) for c in grid_full[:3]],
             text_area=grid_full[3],
-            description="Zwei Bilder oben, eines unten links, rechts unten der Text",
+            description=tr("Zwei Bilder oben, eines unten links, rechts unten der Text"),
         ),
     }
 
@@ -353,8 +354,8 @@ def compose(layout: Layout, shot_paths: list[Path],
     """
 
     if len(shot_paths) < layout.shots:
-        raise ValueError(f"{layout.id} braucht {layout.shots} Aufnahmen, "
-                         f"bekommen hat es {len(shot_paths)}")
+        raise ValueError(f"{layout.id} needs {layout.shots} pictures and got "
+                         f"{len(shot_paths)}")
     if layout.overlay:
         from .scene_paint import paint  # noqa: PLC0415
 

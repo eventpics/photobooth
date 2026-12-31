@@ -4,7 +4,8 @@ Software für eine selbst gebaute Fotobox auf dem Raspberry Pi: Livebild und
 Countdown im Vollbild, Einzelbild oder Collage mit Rahmen und Namen, Druck auf
 dem Canon Selphy, alle Bilder auf einem USB-Stick und auf Wunsch Upload zu
 EventPics mit einem QR-Code für jedes Bild. Bedient wird sie am Touchscreen, die
-Einstellungen liegen hinter einer PIN.
+Einstellungen liegen hinter einer PIN. Die Fotobox spricht Deutsch, Englisch,
+Spanisch, Französisch, Italienisch und Portugiesisch.
 
 Die Oberfläche ist ein eigenes Programm (Qt), kein Browser und kein Webserver.
 Das Livebild geht direkt von der Kamera auf die Grafikkarte. Bedienen lässt sich
@@ -23,8 +24,8 @@ Bildschirm als Ganzes skaliert.
 
 Der einfache Weg: Der Raspberry Pi Imager schreibt eine einzige Datei auf die
 Karte, die Karte kommt in den Pi, und beim ersten Einschalten fragt die Fotobox
-am Bildschirm nach dem Rest: WLAN, PIN, EventPics, Leuchte, Einmessen. Tastatur
-und Terminal braucht es nicht. Pi 4 und Pi 5 nehmen dieselbe Datei.
+am Bildschirm nach dem Rest: Sprache, WLAN, PIN, EventPics, Leuchte, Einmessen.
+Tastatur und Terminal braucht es nicht. Pi 4 und Pi 5 nehmen dieselbe Datei.
 
 Zum Herunterladen gibt es sie noch nicht, aber sie lässt sich bauen. Dafür
 reichen Docker und **Raspberry Pi OS Lite (64-bit)** als `.img.xz`:
@@ -63,7 +64,7 @@ sudo reboot
 ```
 
 Nach dem Neustart steht die Fotobox auf dem Bildschirm und fragt beim ersten Mal
-selbst nach dem Rest: WLAN, PIN, EventPics, Leuchte, Einmessen. Später
+selbst nach dem Rest: Sprache, WLAN, PIN, EventPics, Leuchte, Einmessen. Später
 erreichst du die Einstellungen über das Zahnrad und diese PIN. PIN vergessen?
 `bash set-pin.sh` setzt eine neue, ohne die alte zu kennen.
 
@@ -631,6 +632,7 @@ booth/
   usb.py, journal.py        die Bilder auf dem Stick, Warteschlange
   admin.py                  PIN und die Felder der Einstellungen
   palette.py                Farben und die fertigen Farbschemen
+  language.py, languages/   was die Fotobox sagt, eine Datei für jede Sprache
   hardware/                 Kamera (picamera2), GPIO (gpiozero/lgpio), LED-Kette,
                             Drucker (CUPS), WLAN (NetworkManager), Systemwerte -
                             jeweils mit Simulation
@@ -653,10 +655,27 @@ gpiozero greift dort auf lgpio zu.
 
 ## Sprache
 
-Quelltext, Kommentare und Dateinamen sind englisch. Deutsch ist, was Gäste und
-Nachbauer lesen: die Oberfläche, die Meldungen auf dem Schirm, die Beschriftungen
-der Einstellungen und die Bauanleitung. Gespeicherte Werte und Optionsnamen sind
-englisch, ihre Beschriftungen deutsch.
+Die Fotobox spricht Deutsch, Englisch, Spanisch, Französisch, Italienisch und
+Portugiesisch. Eine neue fragt auf der ersten Seite danach, später steht die
+Sprache in den Einstellungen. Ein Tippen stellt sie sofort um, auch für die
+Gäste, und die Tastatur am Bildschirm gleich mit. Buchstaben anderer Sprachen
+liegen hinter der Taste `áñç`. Was jemand selbst eingetippt hat, bleibt, wie es
+ist.
+
+Die Quelle ist Deutsch und steht im Code, eingefasst in `tr()`. Jede andere
+Sprache ist eine Datei in `booth/languages` mit dem deutschen Text als Schlüssel.
+Was dort fehlt, bleibt deutsch. Zwei Prüfungen helfen, wenn sich Texte ändern oder
+eine Sprache dazukommt:
+
+```bash
+python3 tests/test_languages.py                  # gibt es jeden Text in jeder Sprache
+python3 tests/test_languages.py --missing fr     # was noch zu übersetzen ist
+python3 tests/test_text_fits.py --language fr    # hat alles Platz auf den Bildschirmen
+```
+
+Quelltext, Kommentare und Dateinamen sind englisch, gespeicherte Werte und
+Optionsnamen auch. Nur auf Deutsch gibt es die Bauanleitung und das, was die
+Skripte zum Einrichten ausgeben.
 
 ## Lizenz
 

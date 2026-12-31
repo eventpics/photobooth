@@ -21,6 +21,7 @@ from typing import Any
 
 from booth import palette
 from booth.hardware.camera import LENS_DEFAULT
+from booth.language import mark, plural, tr
 from booth.session import MAX_COPIES
 
 
@@ -97,36 +98,36 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
         # that nobody but a photographer knows.
         # In stops, the unit every camera uses for this, a quarter at a time.
         # On screen it is counted in steps from the normal one.
-        _slider("camera", "exposure_bias_ev", "Helligkeit der Fotos",
-                "Wirkt sofort. Im Livebild siehst du, wie das Foto wird.",
+        _slider("camera", "exposure_bias_ev", mark("Helligkeit der Fotos"),
+                mark("Wirkt sofort. Im Livebild siehst du, wie das Foto wird."),
                 min=-2, max=1, step=0.25, default=-0.25, normal=(-0.25, -0.25),
                 nested="controls"),
-        _slider("camera", "exposure_time_us", "Belichtungszeit",
-                "Kurz friert Bewegung ein, lang macht das Foto heller.",
+        _slider("camera", "exposure_time_us", mark("Belichtungszeit"),
+                mark("Kurz friert Bewegung ein, lang macht das Foto heller."),
                 min=1000, max=120000, step=500, unit="µs", log=True,
                 normal=(4000, 17000), nested="controls"),
-        _slider("camera", "analogue_gain", "Verstärkung",
-                "Mehr macht das Foto heller, aber auch körniger.",
+        _slider("camera", "analogue_gain", mark("Verstärkung"),
+                mark("Mehr macht das Foto heller, aber auch körniger."),
                 min=1, max=16, step=0.1, normal=(1, 8), nested="controls"),
-        _slider("camera", "colour_gain_red", "Rot", "Mehr wirkt wärmer.",
+        _slider("camera", "colour_gain_red", mark("Rot"), mark("Mehr wirkt wärmer."),
                 min=0.5, max=4, step=0.05, nested="controls"),
-        _slider("camera", "colour_gain_blue", "Blau", "Mehr wirkt kühler.",
+        _slider("camera", "colour_gain_blue", mark("Blau"), mark("Mehr wirkt kühler."),
                 min=0.5, max=4, step=0.05, nested="controls"),
         # Not in metres. The motor's scale is wrong by a factor of two on some
         # modules, and a host who reads "0,9 m" while the guests stand at two
         # corrects a setting that was right. The page counts it in steps from
         # what was measured.
-        _slider("camera", "lens_position", "Schärfe",
-                "Näher heißt: näher an der Box. Das Einmessen findet die richtige Stelle.",
+        _slider("camera", "lens_position", mark("Schärfe"),
+                mark("Näher heißt: näher an der Box. Das Einmessen findet die richtige Stelle."),
                 min=0, max=2, step=0.05, nudge=0.1, default=LENS_DEFAULT,
                 normal=(LENS_DEFAULT, LENS_DEFAULT), nested="controls"),
-        _choice("camera", "noise_reduction", "Körnung glätten", [
-            ("fast", "Wenig (normal)"),
-            ("high", "Stark, Haut wird weich"),
-            ("minimal", "Fast gar nicht"),
-            ("off", "Aus"),
-        ], "Normal ist „Wenig“: Etwas Korn sieht man auf einem Abzug kaum, "
-           "weichgezeichnete Gesichter schon.", nested="controls",
+        _choice("camera", "noise_reduction", mark("Körnung glätten"), [
+            ("fast", mark("Wenig (normal)")),
+            ("high", mark("Stark, Haut wird weich")),
+            ("minimal", mark("Fast gar nicht")),
+            ("off", mark("Aus")),
+        ], mark("Normal ist „Wenig“: Etwas Korn sieht man auf einem Abzug kaum, weichgezeichnete "
+                "Gesichter schon."), nested="controls",
            # What the camera does when nothing is stored, see
            # hardware/camera.py. Without it the field stood there empty.
            default="fast"),
@@ -134,55 +135,55 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
     "Ablauf": [
         # In the order the guests go through them: the page shows them as a
         # row of steps, each with what is normal under it.
-        _num("booth", "countdown_s", "Countdown",
-             "So lange zählt die Box vor jedem Bild herunter.",
+        _num("booth", "countdown_s", mark("Countdown"),
+             mark("So lange zählt die Box vor jedem Bild herunter."),
              min=1, max=15, unit="s", normal=5),
-        _num("booth", "await_s", "Nächstes Bild",
-             "Nur bei einer Serie: So lange wartet die Box, bis jemand das "
-             "nächste Bild auslöst. Danach verwirft sie die Serie.",
+        _num("booth", "await_s", mark("Nächstes Bild"),
+             mark("Nur bei einer Serie: So lange wartet die Box, bis jemand das nächste Bild "
+                  "auslöst. Danach verwirft sie die Serie."),
              min=10, max=300, step=5, unit="s", normal=120),
-        _num("booth", "review_s", "Behalten oder löschen",
-             "So lange steht die Frage da. Ohne Antwort behält die Box das Bild.",
+        _num("booth", "review_s", mark("Behalten oder löschen"),
+             mark("So lange steht die Frage da. Ohne Antwort behält die Box das Bild."),
              min=5, max=180, step=5, unit="s", normal=60),
-        _num("booth", "done_s", "Fertiges Bild",
-             "So lange bleibt es stehen, zum Drucken und für das Handy. Danach "
-             "kommt die Startseite.",
+        _num("booth", "done_s", mark("Fertiges Bild"),
+             mark("So lange bleibt es stehen, zum Drucken und für das Handy. Danach kommt die "
+                  "Startseite."),
              min=5, max=180, step=5, unit="s", normal=60),
     ],
     "Bilder und Druck": [
-        _bool("booth", "printing_enabled", "Drucken erlauben",
-              "Nach jedem Bild fragt die Box „Ausdrucken?“, sobald ein Drucker "
-              "angesteckt ist."),
+        _bool("booth", "printing_enabled", mark("Drucken erlauben"),
+              mark("Nach jedem Bild fragt die Box „Ausdrucken?“, sobald ein Drucker angesteckt "
+                   "ist.")),
         # Buttons and not a slider: four values, all of them in view.
-        _num("booth", "print_max_copies", "Ausdrucke je Bild",
-             "So oft darf ein Gast dasselbe Bild höchstens drucken.",
+        _num("booth", "print_max_copies", mark("Ausdrucke je Bild"),
+             mark("So oft darf ein Gast dasselbe Bild höchstens drucken."),
              min=1, max=MAX_COPIES, default=MAX_COPIES, widget="segments"),
-        _bool("booth", "gallery_enabled", "Letzte Bilder auf der Startseite",
-              "Neben dem Livebild, zum Nachdrucken. Jeder an der Box sieht damit "
-              "auch die Bilder der anderen."),
+        _bool("booth", "gallery_enabled", mark("Letzte Bilder auf der Startseite"),
+              mark("Neben dem Livebild, zum Nachdrucken. Jeder an der Box sieht damit auch die "
+                   "Bilder der anderen.")),
         # Six at most: seven would be 968 pixels tall and would hit the bar
         # at the top. Six a side is twelve - divisible by three and by four,
         # so every series is shown complete.
-        _num("booth", "gallery_count", "Bilder je Seite",
-             "So viele stehen links und so viele rechts vom Livebild.",
+        _num("booth", "gallery_count", mark("Bilder je Seite"),
+             mark("So viele stehen links und so viele rechts vom Livebild."),
              min=1, max=6, default=6, widget="segments"),
     ],
     "EventPics-Galerie": [
-        _bool("eventpics", "enabled", "Bilder in die Galerie laden",
-              "Sobald die Gäste ein Bild behalten, geht es von selbst hoch."),
-        _secret("eventpics", "api_key", "API-Schlüssel",
-                "Aus deinem EventPics-Konto. Sichtbar bleiben nur die ersten vier Zeichen."),
-        _bool("eventpics", "upload_shots", "Auch die Einzelaufnahmen laden",
-              "Sonst kommt nur das fertige Blatt in die Galerie."),
+        _bool("eventpics", "enabled", mark("Bilder in die Galerie laden"),
+              mark("Sobald die Gäste ein Bild behalten, geht es von selbst hoch.")),
+        _secret("eventpics", "api_key", mark("API-Schlüssel"),
+                mark("Aus deinem EventPics-Konto. Sichtbar bleiben nur die ersten vier Zeichen.")),
+        _bool("eventpics", "upload_shots", mark("Auch die Einzelaufnahmen laden"),
+              mark("Sonst kommt nur das fertige Blatt in die Galerie.")),
     ],
     "Licht": [
-        _choice("light", "kind", "Art der Leuchte", [
-            ("godox", "Godox über Bluetooth"),
-            ("dmx", "Scheinwerfer am DMX-Bus"),
-            ("pwm", "Selbstgebaute 12-V-Fläche am MOSFET"),
-            ("none", "Keine Steuerung, die Leuchte brennt durch"),
-        ], "Woran die Box die Helligkeit regelt. Die Einzelheiten zu DMX und "
-           "Bluetooth stehen unter Erweitert."),
+        _choice("light", "kind", mark("Art der Leuchte"), [
+            ("godox", mark("Godox über Bluetooth")),
+            ("dmx", mark("Scheinwerfer am DMX-Bus")),
+            ("pwm", mark("Selbstgebaute 12-V-Fläche am MOSFET")),
+            ("none", mark("Keine Steuerung, die Leuchte brennt durch")),
+        ], mark("Woran die Box die Helligkeit regelt. Die Einzelheiten zu DMX und Bluetooth stehen "
+                "unter Erweitert.")),
         # Sliders, not number pads: brightness is judged by looking at the
         # live picture beside it, never by reading a figure. Both sit on the
         # same page as the camera preview for exactly that reason.
@@ -190,21 +191,21 @@ SCHEMA: dict[str, list[dict[str, Any]]] = {
         # 25 per cent there is a visible difference in the picture, and the
         # live view next to the slider is what the value is judged by. Minus
         # and plus take five at a time.
-        _pct("gpio", "light_idle_duty", "Licht vor dem Foto",
-             "Brennt dauerhaft. Die Gäste können es oben rechts selbst verstellen.",
+        _pct("gpio", "light_idle_duty", mark("Licht vor dem Foto"),
+             mark("Brennt dauerhaft. Die Gäste können es oben rechts selbst verstellen."),
              widget="slider", step=1, nudge=5, normal=(0, 30)),
-        _pct("gpio", "light_capture_duty", "Licht beim Foto",
-             "Geht nur für den Moment der Aufnahme an.",
+        _pct("gpio", "light_capture_duty", mark("Licht beim Foto"),
+             mark("Geht nur für den Moment der Aufnahme an."),
              widget="slider", step=1, nudge=5),
-        _bool("gpio", "light_auto_search", "Licht beim Foto selbst suchen",
-              "Beim Einmessen stellt die Box das Licht so, dass Bewegung nicht "
-              "verwischt. Geht aus, sobald du es selbst verstellst.", default=True),
+        _bool("gpio", "light_auto_search", mark("Licht beim Foto selbst suchen"),
+              mark("Beim Einmessen stellt die Box das Licht so, dass Bewegung nicht verwischt. "
+                   "Geht aus, sobald du es selbst verstellst."), default=True),
         # Buttons and a number pad rather than a slider: here one exact value
         # matters, 4000 and not somewhere between 3900 and 4100, and a finger
         # does not hit that on a slider.
-        _num("light", "cct", "Farbtemperatur",
-             "Normal für drinnen sind 3000 bis 4500 K. 5600 K ist Tageslicht "
-             "und wirkt am Abend kalt.",
+        _num("light", "cct", mark("Farbtemperatur"),
+             mark("Normal für drinnen sind 3000 bis 4500 K. 5600 K ist Tageslicht und wirkt am "
+                  "Abend kalt."),
              min=2800, max=6500, step=100, unit="K"),
     ],
 }
@@ -215,34 +216,37 @@ CAPTION_MM_MIN, CAPTION_MM_MAX = 2.0, 16.0
 
 #: Rarely touched, hidden until someone asks for it.
 ADVANCED: dict[str, list[dict[str, Any]]] = {
-    "Anschlüsse": [
-        _num("gpio", "light_pin", "Licht (PWM)", "GPIO-Nummer, Vorgabe 18", min=0, max=27),
-        _num("gpio", "shutter_pin", "Auslöseknopf", "GPIO-Nummer, Vorgabe 17", min=0, max=27),
-        _num("gpio", "light_pwm_frequency", "PWM-Frequenz",
-             "Zu niedrig gibt Streifen im Bild, zu hoch kommt das MOSFET-Modul "
-             "nicht mehr mit und das Dimmen wird unbrauchbar. 2000 ist gemessen gut.",
+    mark("Anschlüsse"): [
+        _num("gpio", "light_pin", mark("Licht (PWM)"), mark("GPIO-Nummer, Vorgabe 18"),
+             min=0, max=27),
+        _num("gpio", "shutter_pin", mark("Auslöseknopf"), mark("GPIO-Nummer, Vorgabe 17"),
+             min=0, max=27),
+        _num("gpio", "light_pwm_frequency", mark("PWM-Frequenz"),
+             mark("Zu niedrig gibt Streifen im Bild, zu hoch kommt das MOSFET-Modul nicht mehr mit "
+                  "und das Dimmen wird unbrauchbar. 2000 ist gemessen gut."),
              min=1, max=20000, step=10, unit="Hz"),
-        _num("gpio", "light_ramp_ms", "Vorlaufzeit des Lichts",
-             "So lange vor dem Auslösen geht das Aufnahmelicht an. Kurz ist "
-             "angenehmer für die Gäste und spart Wärme. Eine Godox bekommt immer "
-             "mindestens 700 ms, so lange braucht sie bis zur vollen Helligkeit.",
+        _num("gpio", "light_ramp_ms", mark("Vorlaufzeit des Lichts"),
+             mark("So lange vor dem Auslösen geht das Aufnahmelicht an. Kurz ist angenehmer für "
+                  "die Gäste und spart Wärme. Eine Godox bekommt immer mindestens 700 ms, so lange "
+                  "braucht sie bis zur vollen Helligkeit."),
              min=100, max=2000, step=50, unit="ms"),
     ],
-    "Licht": [
-        _text("light", "dmx_port", "DMX-Anschluss",
-              "Nur bei dmx. /dev/ttyUSB0 für einen USB-Adapter, /dev/serial0 für einen "
-              "MAX485 am Stiftleistenstecker."),
-        _num("light", "dmx_channel", "DMX-Kanal",
-             "Nur bei dmx. Der Kanal, auf dem der Dimmer des Scheinwerfers liegt.",
+    mark("Licht"): [
+        _text("light", "dmx_port", mark("DMX-Anschluss"),
+              mark("Nur bei dmx. /dev/ttyUSB0 für einen USB-Adapter, /dev/serial0 für einen MAX485 "
+                   "am Stiftleistenstecker.")),
+        _num("light", "dmx_channel", mark("DMX-Kanal"),
+             mark("Nur bei dmx. Der Kanal, auf dem der Dimmer des Scheinwerfers liegt."),
              min=1, max=512),
-        _text("light", "address", "Bluetooth-Adresse",
-              "Nur bei godox. Steht nach dem Einrichten im Protokoll, Form AA:BB:CC:DD:EE:FF."),
-        _text("light", "mesh_state", "Mesh-Schlüsseldatei",
-              "Nur bei godox. Leer lassen für godox-mesh-state.json neben der Software."),
+        _text("light", "address", mark("Bluetooth-Adresse"),
+              mark("Nur bei godox. Steht nach dem Einrichten im Protokoll, Form "
+                   "AA:BB:CC:DD:EE:FF.")),
+        _text("light", "mesh_state", mark("Mesh-Schlüsseldatei"),
+              mark("Nur bei godox. Leer lassen für godox-mesh-state.json neben der Software.")),
     ],
-    "USB-Stick": [
-        _bool("usb", "require_marker", "Nur den eigenen Stick beschreiben",
-              "Verhindert, dass der Stick eines Gastes den ganzen Abend bekommt"),
+    mark("USB-Stick"): [
+        _bool("usb", "require_marker", mark("Nur den eigenen Stick beschreiben"),
+              mark("Verhindert, dass der Stick eines Gastes den ganzen Abend bekommt")),
     ],
 }
 
@@ -278,7 +282,7 @@ class AdminAuth:
 
     def set_pin(self, new: str) -> dict[str, Any]:
         if not _PIN_RE.match(new or ""):
-            return {"ok": False, "error": "Die PIN muss aus genau vier Ziffern bestehen"}
+            return {"ok": False, "error": tr("Die PIN muss aus genau vier Ziffern bestehen")}
         self.config.section("booth")["pin"] = new
         self.config.save()
         log.info("Admin PIN changed")
@@ -289,15 +293,18 @@ class AdminAuth:
 
     def login(self, pin: str) -> dict[str, Any]:
         if self.locked_for() > 0:
-            return {"ok": False, "error": f"Gesperrt, noch {self.locked_for():.0f} Sekunden"}
+            return {"ok": False, "error": tr("Gesperrt, noch {n} Sekunden",
+                                             n=round(self.locked_for()))}
         if pin != self.pin:
             self._failures += 1
             if self._failures >= MAX_ATTEMPTS:
                 self._locked_until = time.monotonic() + LOCKOUT_S
                 self._failures = 0
-                return {"ok": False, "error": f"Zu viele Versuche, {LOCKOUT_S} Sekunden gesperrt"}
+                return {"ok": False, "error": tr("Zu viele Versuche, {n} Sekunden gesperrt",
+                                                 n=LOCKOUT_S)}
             left = MAX_ATTEMPTS - self._failures
-            return {"ok": False, "error": f"Falsche PIN, noch {left} Versuche"}
+            return {"ok": False, "error": plural(left, "Falsche PIN, noch {n} Versuch",
+                                                 "Falsche PIN, noch {n} Versuche")}
         self._failures = 0
         return {"ok": True}
 
@@ -335,6 +342,14 @@ def _entries(booth_cfg: dict[str, Any]):
                    str(booth_cfg.get("background_style") or ""))
 
 
+def _in_words(table: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """The fields in the language of the booth. The groups keep their names: they are keys."""
+    return {group: [{**field, "label": tr(field["label"]), "help": tr(field.get("help", "")),
+                     **({"options": [(value, tr(name)) for value, name in field["options"]]}
+                        if "options" in field else {})}
+                    for field in fields] for group, fields in table.items()}
+
+
 def read_settings(config) -> dict[str, Any]:
     """Everything the settings area shows, in display units.
 
@@ -367,8 +382,8 @@ def read_settings(config) -> dict[str, Any]:
     tall = capitals_tall(str(booth_cfg.get("event_title", "")),
                          str(booth_cfg.get("event_subtitle", "")))
     return {
-        "schema": SCHEMA,
-        "advanced": ADVANCED,
+        "schema": _in_words(SCHEMA),
+        "advanced": _in_words(ADVANCED),
         "values": values,
         "event": {"title": booth_cfg.get("event_title", ""),
                   "subtitle": booth_cfg.get("event_subtitle", "")},
@@ -387,7 +402,7 @@ def read_settings(config) -> dict[str, Any]:
                     "order": s.order} for s in _scenes().values()],
         "active_layouts": list(booth_cfg.get("enabled_layouts") or []),
         "active_layout": (booth_cfg.get("enabled_layouts") or [None])[0],
-        "backgrounds": [{"id": k, "name": v["name"],
+        "backgrounds": [{"id": k, "name": tr(v["name"]),
                          "base": "#%02X%02X%02X" % v["base"],
                          "groups": list(v.get("groups") or ["Schlicht"]),
                          # Artwork needs a rendered thumbnail; a flat colour
@@ -397,7 +412,7 @@ def read_settings(config) -> dict[str, Any]:
         "groups": list(GROUPS),
         "active_background": booth_cfg.get("background_style", "creme"),
         "eventpics": eventpics_info(config),
-        "fonts": [{"id": k, "name": v["name"]} for k, v in FONTS.items()],
+        "fonts": [{"id": k, "name": tr(v["name"])} for k, v in FONTS.items()],
         "caption": {"font": booth_cfg.get("caption_font", "serif"),
                     "colour": booth_cfg.get("caption_colour", ""),
                     "size_mm": booth_cfg.get("caption_size_mm", 4.5),
@@ -433,7 +448,7 @@ def apply_settings(config, camera, payload: dict[str, Any]) -> dict[str, Any]:
                 value = bool(raw)
             elif field["type"] in ("number", "percent", "slider"):
                 if raw is None or raw == "":
-                    raise ValueError("leer")
+                    raise ValueError("empty")
                 value = float(raw)
                 if field.get("min") is not None:
                     value = max(float(field["min"]), value)
@@ -446,7 +461,7 @@ def apply_settings(config, camera, payload: dict[str, Any]) -> dict[str, Any]:
             elif field["type"] == "choice":
                 value = str(raw if raw is not None else "")
                 if value not in [wert for wert, _ in field["options"]]:
-                    raise ValueError(f"{value!r} steht nicht zur Wahl")
+                    raise ValueError(f"{value!r} is not one of the options")
             else:
                 value = str(raw if raw is not None else "")
         except (TypeError, ValueError):

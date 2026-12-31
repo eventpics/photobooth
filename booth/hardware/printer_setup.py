@@ -32,6 +32,8 @@ import subprocess
 from typing import Any
 from urllib.parse import unquote
 
+from ..language import plural, tr
+
 log = logging.getLogger(__name__)
 
 #: How long a CUPS call may take before it is given up on. Scanning the USB
@@ -190,7 +192,7 @@ def ensure_queue(geraet: dict[str, Any], media: str = "") -> str:
         args += ["-o", f"PageSize={groesse}"]
     _run(args)
     if name not in queues():
-        raise RuntimeError(f"Warteschlange {name} liess sich nicht anlegen")
+        raise RuntimeError(tr("Warteschlange {name} ließ sich nicht anlegen", name=name))
     log.info("Created print queue %s for %s", name, geraet["uri"])
     return name
 
@@ -225,20 +227,21 @@ def autoselect(current: str = "") -> dict[str, Any]:
     laufend = vorhanden.get(current, "")
     if current and any(g["uri"] == laufend for g in geraete):
         return {"printer": current, "changed": False, "found": geraete,
-                "note": f"{current} ist angesteckt"}
+                "note": tr("{name} ist angesteckt", name=current)}
     if not geraete:
         return {"printer": current, "changed": False, "found": [],
-                "note": "kein Drucker angesteckt"}
+                "note": tr("kein Drucker angesteckt")}
     gewaehlt = geraete[0]
     try:
         name = ensure_queue(gewaehlt)
     except Exception as exc:  # noqa: BLE001 - the booth runs on without a printer
         log.warning("Could not set up %s: %s", gewaehlt["uri"], exc)
         return {"printer": current, "changed": False, "found": geraete,
-                "note": f"Drucker gefunden, aber nicht einrichtbar: {exc}"}
+                "note": tr("Drucker gefunden, aber nicht einrichtbar: {error}", error=exc)}
     weitere = len(geraete) - 1
-    note = f"{name} erkannt und eingerichtet"
+    note = tr("{name} erkannt und eingerichtet", name=name)
     if weitere:
-        note += f", {weitere} weitere{'r' if weitere == 1 else ''} angesteckt"
+        note = plural(weitere, "{name} erkannt und eingerichtet, {n} weiterer angesteckt",
+                      "{name} erkannt und eingerichtet, {n} weitere angesteckt", name=name)
     return {"printer": name, "changed": name != current, "found": geraete,
             "note": note}

@@ -46,8 +46,8 @@ class Config:
         quelle = self.path.with_name("config.example.json") if frisch else self.path
         if frisch and not quelle.exists():
             raise FileNotFoundError(
-                f"Weder {self.path} noch {quelle} ist da. Ohne Konfiguration "
-                f"kann die Box nicht starten.")
+                f"Neither {self.path} nor {quelle} is there. The booth cannot start "
+                f"without a configuration.")
         with _lock:
             with quelle.open(encoding="utf-8") as fh:
                 self.data = json.load(fh)

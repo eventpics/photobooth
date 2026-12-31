@@ -68,7 +68,7 @@ class HardwarePwm:
                 break
             time.sleep(0.03)
         else:
-            raise PermissionError(f"{enable} wurde nicht beschreibbar")
+            raise PermissionError(f"{enable} did not become writable")
         self._route(int(pin))
         self._frequency = 0.0
         self._value = 0.0
@@ -95,7 +95,7 @@ class HardwarePwm:
                                      text=True, timeout=5).stdout.upper()
             if "PWM" in gelesen:
                 return
-        raise OSError(f"GPIO {pin} laesst sich nicht auf die PWM-Funktion legen")
+        raise OSError(f"GPIO {pin} does not take the PWM function")
 
     @classmethod
     def _find_chip(cls, channel: int) -> Path:
@@ -106,7 +106,7 @@ class HardwarePwm:
                     return chip
             except OSError:
                 continue
-        raise FileNotFoundError("keine PWM-Einheit gefunden (fehlt der Overlay?)")
+        raise FileNotFoundError("no PWM unit found (is the overlay missing?)")
 
     def _write(self, name: str, value: Any) -> None:
         (self.path / name).write_text(str(int(value)))

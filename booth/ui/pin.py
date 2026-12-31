@@ -12,6 +12,8 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QFont, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from booth.language import tr
+
 from . import theme
 from .keyboard import ACCENT, BG, CARD, FG, LINE, LINE_2, MUTED
 
@@ -101,6 +103,8 @@ class PinScreen(PinPad):
         self.on_success = on_success
         self.on_back = on_back
         self.error = ""
+        #: Whether what stands there is the wait after too many wrong PINs.
+        self.locked = False
         # The safe margin, like everywhere else - it used to sit 16 points
         # from the corner, closer than anything else on the box.
         self.back_rect = QRectF(theme.SAFE_MARGIN_PX, theme.SAFE_MARGIN_PX, 176, 64)
@@ -124,10 +128,10 @@ class PinScreen(PinPad):
     def _refresh_lock(self) -> None:
         locked = self.auth.locked_for()
         if locked > 0:
-            self.error = f"Gesperrt, noch {int(locked + 0.99)} Sekunden"
+            self.error, self.locked = tr("Gesperrt, noch {n} Sekunden", n=int(locked + 0.99)), True
             self.update()
-        elif self.error.startswith("Gesperrt"):
-            self.error = ""
+        elif self.locked:
+            self.error, self.locked = "", False
             self.update()
 
     def _hit(self, pos) -> str | None:
@@ -148,7 +152,8 @@ class PinScreen(PinPad):
             self.close_screen()
             self.on_success()
             return
-        self.error = result.get("error") or "Falsche PIN"
+        self.error = result.get("error") or tr("Falsche PIN")
+        self.locked = self.auth.locked_for() > 0
         self.update()
 
     def paintEvent(self, _event) -> None:  # noqa: N802
@@ -163,15 +168,16 @@ class PinScreen(PinPad):
         p.drawRoundedRect(self.back_rect, 10, 10)
         p.setPen(MUTED)
         p.setFont(theme.font(20))
-        p.drawText(self.back_rect, Qt.AlignmentFlag.AlignCenter, "‹  Zurück")
+        p.drawText(self.back_rect, Qt.AlignmentFlag.AlignCenter, tr("‹  Zurück"))
 
         p.setPen(FG)
         p.setFont(theme.font(34, weight=QFont.Weight.DemiBold))
-        p.drawText(QRectF(0, 150, theme.STAGE_W, 50), Qt.AlignmentFlag.AlignCenter, "Einstellungen")
+        p.drawText(QRectF(0, 150, theme.STAGE_W, 50), Qt.AlignmentFlag.AlignCenter,
+                   tr("Einstellungen"))
         p.setPen(MUTED)
         p.setFont(theme.font(20))
         p.drawText(QRectF(0, 204, theme.STAGE_W, 34), Qt.AlignmentFlag.AlignCenter,
-                   "Vierstellige PIN eingeben")
+                   tr("Vierstellige PIN eingeben"))
         self.paint_pad(p)
 
         if self.error:

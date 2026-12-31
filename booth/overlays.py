@@ -14,59 +14,61 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 
+from .language import mark
+
 log = logging.getLogger(__name__)
 
 #: The occasions, in the order the settings page shows them. A design may be
 #: filed under several; the first one is where it stands when nothing is
 #: picked out.
-GROUPS = ["Hochzeit", "Geburtstag", "Runde Geburtstage", "Weihnachten", "Silvester",
-          "Party", "Schlicht"]
+GROUPS = [mark("Hochzeit"), mark("Geburtstag"), mark("Runde Geburtstage"),
+          mark("Weihnachten"), mark("Silvester"), mark("Party"), mark("Schlicht")]
 
 #: Every sheet the box offers. "art" is a picture file laid over "base",
 #: the colour underneath; a sheet without art is that colour and nothing
 #: else. "groups" are the occasions the settings page files it under.
 BACKGROUNDS = {
-    "weiss":      {"name": "Weiß",       "base": (255, 255, 255), "groups": ["Schlicht"]},
-    "creme":      {"name": "Creme",      "base": (248, 243, 232), "groups": ["Schlicht"]},
-    "sand":       {"name": "Sand",       "base": (229, 212, 180), "groups": ["Schlicht"]},
-    "rose":       {"name": "Altrosa",    "base": (245, 232, 230), "groups": ["Schlicht"]},
-    "eukalyptus": {"name": "Eukalyptus", "base": (231, 238, 231), "groups": ["Schlicht"]},
-    "anthrazit":  {"name": "Anthrazit",  "base": (34, 32, 29),    "groups": ["Schlicht"]},
-    "schwarz":    {"name": "Schwarz",    "base": (16, 16, 16),    "groups": ["Schlicht"]},
+    "weiss":      {"name": mark("Weiß"),       "base": (255, 255, 255), "groups": ["Schlicht"]},
+    "creme":      {"name": mark("Creme"),      "base": (248, 243, 232), "groups": ["Schlicht"]},
+    "sand":       {"name": mark("Sand"),       "base": (229, 212, 180), "groups": ["Schlicht"]},
+    "rose":       {"name": mark("Altrosa"),    "base": (245, 232, 230), "groups": ["Schlicht"]},
+    "eukalyptus": {"name": mark("Eukalyptus"), "base": (231, 238, 231), "groups": ["Schlicht"]},
+    "anthrazit":  {"name": mark("Anthrazit"),  "base": (34, 32, 29),    "groups": ["Schlicht"]},
+    "schwarz":    {"name": mark("Schwarz"),    "base": (16, 16, 16),    "groups": ["Schlicht"]},
     # The watercolour designs from the photo challenge editor, so a booth print
     # and the printed challenge cards of the same wedding look related.
-    "botanical-full":  {"name": "Botanisch, rundum", "base": (253, 252, 249),
+    "botanical-full":  {"name": mark("Botanisch, rundum"), "base": (253, 252, 249),
                         "art": "botanical-full.webp", "groups": ["Hochzeit"]},
-    "botanical-soft":  {"name": "Botanisch, zart",   "base": (253, 252, 249),
+    "botanical-soft":  {"name": mark("Botanisch, zart"),   "base": (253, 252, 249),
                         "art": "botanical-soft.webp", "groups": ["Hochzeit"]},
-    "botanical-sides": {"name": "Botanisch, seitlich", "base": (253, 252, 249),
+    "botanical-sides": {"name": mark("Botanisch, seitlich"), "base": (253, 252, 249),
                         "art": "botanical-sides.webp", "groups": ["Hochzeit"]},
     # Painted borders for the occasions a rented booth is hired for. Each
     # one keeps its middle clear: that is where the pictures are mounted,
     # and anything underneath them is thrown away.
-    "christmas-snow":    {"name": "Schneeflocken", "base": (241, 249, 252),
+    "christmas-snow":    {"name": mark("Schneeflocken"), "base": (241, 249, 252),
                           "art": "christmas-snow.webp", "groups": ["Weihnachten"]},
-    "christmas-fir":     {"name": "Tannenzweige", "base": (253, 249, 239),
+    "christmas-fir":     {"name": mark("Tannenzweige"), "base": (253, 249, 239),
                           "art": "christmas-fir.webp", "groups": ["Weihnachten"]},
-    "christmas-stars":   {"name": "Sternennacht", "base": (21, 35, 61),
+    "christmas-stars":   {"name": mark("Sternennacht"), "base": (21, 35, 61),
                           "art": "christmas-stars.webp", "groups": ["Weihnachten"]},
-    "christmas-baubles": {"name": "Christbaumkugeln", "base": (251, 244, 232),
+    "christmas-baubles": {"name": mark("Christbaumkugeln"), "base": (251, 244, 232),
                           "art": "christmas-baubles.webp", "groups": ["Weihnachten"]},
-    "birthday-confetti": {"name": "Konfetti", "base": (251, 247, 241),
+    "birthday-confetti": {"name": mark("Konfetti"), "base": (251, 247, 241),
                           "art": "birthday-confetti.webp", "groups": ["Geburtstag"]},
-    "birthday-balloons": {"name": "Luftballons", "base": (253, 242, 239),
+    "birthday-balloons": {"name": mark("Luftballons"), "base": (253, 242, 239),
                           "art": "birthday-balloons.webp", "groups": ["Geburtstag"]},
-    "birthday-bunting":  {"name": "Wimpelkette", "base": (252, 250, 245),
+    "birthday-bunting":  {"name": mark("Wimpelkette"), "base": (252, 250, 245),
                           "art": "birthday-bunting.webp", "groups": ["Geburtstag"]},
-    "birthday-stars":    {"name": "Goldene Sterne", "base": (254, 252, 241),
+    "birthday-stars":    {"name": mark("Goldene Sterne"), "base": (254, 252, 241),
                           "art": "birthday-stars.webp", "groups": ["Geburtstag"]},
-    "theme-disco":       {"name": "Disco", "base": (16, 7, 25),
+    "theme-disco":       {"name": mark("Disco"), "base": (16, 7, 25),
                           "art": "theme-disco.webp", "groups": ["Party"]},
-    "theme-casino":      {"name": "Casino", "base": (29, 76, 54),
+    "theme-casino":      {"name": mark("Casino"), "base": (29, 76, 54),
                           "art": "theme-casino.webp", "groups": ["Party"]},
-    "theme-tropical":    {"name": "Tropisch", "base": (234, 245, 236),
+    "theme-tropical":    {"name": mark("Tropisch"), "base": (234, 245, 236),
                           "art": "theme-tropical.webp", "groups": ["Party"]},
-    "theme-fireworks":   {"name": "Silvester", "base": (39, 40, 45),
+    "theme-fireworks":   {"name": mark("Silvester"), "base": (39, 40, 45),
                           "art": "theme-fireworks.webp", "groups": ["Silvester"]},
 }
 
@@ -106,46 +108,46 @@ def _art_file(spec: dict, size: tuple[int, int]) -> Path | None:
 FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts"
 FONTS = {
     "inter": {
-        "name": "Inter, klar",
+        "name": mark("Inter, klar"),
         "files": [str(FONT_DIR / "Inter_18pt-Regular.ttf")],
         "bold":  [str(FONT_DIR / "Inter_18pt-Bold.ttf")],
     },
     "script": {
-        "name": "Kalligrafie",
+        "name": mark("Kalligrafie"),
         "files": ["/usr/share/fonts/opentype/urw-base35/Z003-MediumItalic.otf",
                   "/System/Library/Fonts/Supplemental/Snell Roundhand.ttc",
                   "/System/Library/Fonts/Supplemental/Apple Chancery.ttf"],
     },
     "palatino_italic": {
-        "name": "Palatino, kursiv",
+        "name": mark("Palatino, kursiv"),
         "files": ["/usr/share/fonts/opentype/urw-base35/P052-Italic.otf",
                   "/System/Library/Fonts/Supplemental/Palatino.ttc"],
         "bold":  ["/usr/share/fonts/opentype/urw-base35/P052-BoldItalic.otf"],
     },
     "palatino": {
-        "name": "Palatino, warm",
+        "name": mark("Palatino, warm"),
         "files": ["/usr/share/fonts/opentype/urw-base35/P052-Roman.otf",
                   "/System/Library/Fonts/Supplemental/Palatino.ttc"],
         "bold":  ["/usr/share/fonts/opentype/urw-base35/P052-Bold.otf"],
     },
     "century": {
-        "name": "Schulbuch-Antiqua",
+        "name": mark("Schulbuch-Antiqua"),
         "files": ["/usr/share/fonts/opentype/urw-base35/C059-Roman.otf"],
         "bold":  ["/usr/share/fonts/opentype/urw-base35/C059-Bold.otf"],
     },
     "bookman": {
-        "name": "Bookman, kräftig",
+        "name": mark("Bookman, kräftig"),
         "files": ["/usr/share/fonts/opentype/urw-base35/URWBookman-Light.otf"],
         "bold":  ["/usr/share/fonts/opentype/urw-base35/URWBookman-Demi.otf"],
     },
     "times": {
-        "name": "Times",
+        "name": mark("Times"),
         "files": ["/usr/share/fonts/opentype/urw-base35/NimbusRoman-Regular.otf",
                   "/System/Library/Fonts/Times.ttc"],
         "bold":  ["/usr/share/fonts/opentype/urw-base35/NimbusRoman-Bold.otf"],
     },
     "serif": {
-        "name": "Serifen",
+        "name": mark("Serifen"),
         "files": ["DejaVuSerif.ttf",
                   "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
                   "/System/Library/Fonts/Supplemental/Georgia.ttf"],
@@ -154,19 +156,19 @@ FONTS = {
                   "/System/Library/Fonts/Supplemental/Georgia Bold.ttf"],
     },
     "gothic": {
-        "name": "Geometrisch",
+        "name": mark("Geometrisch"),
         "files": ["/usr/share/fonts/opentype/urw-base35/URWGothic-Book.otf",
                   "/System/Library/Fonts/Supplemental/Futura.ttc"],
         "bold":  ["/usr/share/fonts/opentype/urw-base35/URWGothic-Demi.otf"],
     },
     "nunito": {
-        "name": "Modern, leicht",
+        "name": mark("Modern, leicht"),
         "files": ["/usr/share/fonts/truetype/nunito-sans/"
                   "NunitoSans-VariableFont_YTLC,opsz,wdth,wght.ttf",
                   "/System/Library/Fonts/Supplemental/Avenir Next.ttc"],
     },
     "sans": {
-        "name": "Serifenlos",
+        "name": mark("Serifenlos"),
         "files": ["DejaVuSans.ttf",
                   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                   "/System/Library/Fonts/Supplemental/Arial.ttf"],
@@ -175,7 +177,7 @@ FONTS = {
                   "/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
     },
     "mono": {
-        "name": "Schreibmaschine",
+        "name": mark("Schreibmaschine"),
         "files": ["DejaVuSansMono.ttf",
                   "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
                   "/System/Library/Fonts/Menlo.ttc"],

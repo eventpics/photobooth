@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout
                                QScrollerProperties, QSizePolicy, QVBoxLayout, QWidget)
 from shiboken6 import isValid
 
+from booth.language import decimal, plural, tr
+
 from . import theme
 from .pictures import fetcher, for_screen
 from .widgets import finger_time
@@ -159,6 +161,11 @@ def amp(text: str) -> str:
     return str(text).replace("&", "&&")
 
 
+def with_unit(number: object, unit: str) -> str:
+    """A value and its unit. Only the percent sign stands differently: "30 %" or "30%"."""
+    return tr("{n} %", n=number) if unit == "%" else f"{number} {unit}".strip()
+
+
 def button(text: str, name: str = "quiet", on_click: Callable[[], None] | None = None) -> QPushButton:
     btn = QPushButton(amp(text))
     btn.setObjectName(name)
@@ -296,7 +303,7 @@ class NumberControl(QWidget):
     def _show(self) -> None:
         text = f"{self.value:.{self.decimals}f}" if self.decimals else str(int(round(self.value)))
         # The unit belongs to the number, so it stands in the field with it.
-        self.shown.setText(f"{text} {self.unit}".strip().replace(".", ","))
+        self.shown.setText(with_unit(decimal(text), self.unit))
 
     def _nudge(self, direction: int) -> None:
         new = self._clamp(self.value + direction * self.step)
@@ -308,7 +315,8 @@ class NumberControl(QWidget):
     def _type(self) -> None:
         hint = ""
         if self.minimum is not None and self.maximum is not None:
-            hint = f"Von {self.minimum:g} bis {self.maximum:g}".replace(".", ",")
+            hint = tr("Von {least} bis {most}", least=decimal(f"{self.minimum:g}"),
+                      most=decimal(f"{self.maximum:g}"))
         self.keyboard.ask_number(self.title, self.value, self._typed, hint=hint,
                                  decimal=self.decimals > 0)
 
@@ -334,7 +342,7 @@ class Segments(QWidget):
     changed = Signal(object)
 
     def __init__(self, options: list[tuple[Any, str]], current: Any,
-                 width: int = 58) -> None:
+                 width: int = 58, height: int = 50) -> None:
         super().__init__()
         self.current = current
         row = QHBoxLayout(self)
@@ -344,7 +352,7 @@ class Segments(QWidget):
         for value, name in options:
             b = button(name, "segment")
             b.setMinimumWidth(width)
-            b.setFixedHeight(50)
+            b.setFixedHeight(height)
             b.clicked.connect(lambda _=False, v=value: self._pick(v))
             self.buttons[value] = b
             row.addWidget(b)
@@ -485,8 +493,8 @@ class SliderControl(QWidget):
     def text(self) -> str:
         v = self.value
         if self.spec.get("unit"):
-            return f"{round(v)} {self.spec['unit']}"
-        return f"{round(v * 100) / 100:g}".replace(".", ",")
+            return with_unit(round(v), self.spec["unit"])
+        return decimal(f"{round(v * 100) / 100:g}")
 
     def _track(self) -> QRectF:
         return QRectF(16, self.height() / 2 - 4, self.width() - 32 - self.VALUE_W, 8)
@@ -551,7 +559,7 @@ class LevelControl(SliderControl):
         #: From, to, and the word for it. The same value twice is one mark.
         self.hint: tuple[float, float, str] | None = None
         if spec.get("normal"):
-            self.hint = (*spec["normal"], "normal")
+            self.hint = (*spec["normal"], tr("normal"))
         self.help = str(spec.get("help", ""))
         self.top = self.NAME_H + (self.HELP_H if self.help else 0) + 6
         self.setFixedHeight(self.top + self.ROW_H + self.HINT_H)
@@ -827,7 +835,7 @@ class ChoiceControl(QPushButton):
 
     def _show(self) -> None:
         names = dict(self.options)
-        text = names.get(self.current) or "bitte wählen"
+        text = names.get(self.current) or tr("bitte wählen")
         masse = QFontMetricsF(theme.font(16))
         rand = self.PAD + self.ARROW_W + 4
         breit = max(masse.horizontalAdvance(str(n)) for n in [text, *names.values()])
@@ -1120,7 +1128,7 @@ class ChooserOverlay(QWidget):
                 gewaehlt = row
             row.clicked.connect(lambda _=False, v=value: self._pick(v))
             self.box.addWidget(row)
-        cancel = button("Abbrechen", "row")
+        cancel = button(tr("Abbrechen"), "row")
         cancel.setFixedHeight(self.ROW_H)
         cancel.setStyleSheet(f"color: {MUTED.name()};")
         cancel.clicked.connect(lambda: self._pick(None))
@@ -1188,7 +1196,7 @@ class FontChooser(QWidget):
         rows = math.ceil(len(fonts) / self.COLUMNS)
         width = self.COLUMNS * (FontTile.W + self.GAP) - self.GAP + 2 * self.PAD
         height = 78 + rows * (FontTile.H + self.GAP) + 50 + self.PAD
-        head = label("Schrift")
+        head = label(tr("Schrift", about="font"))
         head.setStyleSheet("font-size: 22px; font-weight: 600;")
         head.setParent(self.panel)
         head.setGeometry(self.PAD, 22, 600, 36)
@@ -1200,7 +1208,7 @@ class FontChooser(QWidget):
                       78 + i // self.COLUMNS * (FontTile.H + self.GAP))
             tile.clicked.connect(lambda _=False, f=font: self._pick(f))
             self.tiles.append(tile)
-        cancel = button("Abbrechen", "quiet", lambda: self._pick(None))
+        cancel = button(tr("Abbrechen"), "quiet", lambda: self._pick(None))
         cancel.setParent(self.panel)
         cancel.setGeometry(width - self.PAD - 170, height - self.PAD - 50, 170, 50)
         for child in (head, cancel, *self.tiles):
@@ -1250,7 +1258,7 @@ class ConfirmOverlay(QWidget):
         self.hide()
 
     def ask(self, title: str, text: str, confirm: str,
-            on_confirm: Callable[[], None], cancel: str = "Abbrechen",
+            on_confirm: Callable[[], None], cancel: str = "",
             on_cancel: Callable[[], None] | None = None, danger: bool = True) -> None:
         clear(self.box)
         head = label(title, "label")
@@ -1266,7 +1274,8 @@ class ConfirmOverlay(QWidget):
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(12)
         line.addStretch(1)
-        line.addWidget(button(cancel, "quiet", lambda: self._close(on_cancel)))
+        line.addWidget(button(cancel or tr("Abbrechen"), "quiet",
+                              lambda: self._close(on_cancel)))
         ja = button(confirm, "action", lambda: self._close(on_confirm))
         if danger:
             ja.setStyleSheet(f"background: {theme.ERR.name()}; "
@@ -1422,7 +1431,7 @@ class LayoutTile(QAbstractButton):
         p.setPen(MUTED)
         p.setFont(theme.font(12))
         p.drawText(QRectF(inner.left(), y + name_rect.height() + 1, inner.width(), 18),
-                   Qt.AlignmentFlag.AlignLeft, f"{shots} Bild" if shots == 1 else f"{shots} Bilder")
+                   Qt.AlignmentFlag.AlignLeft, plural(shots, "{n} Bild", "{n} Bilder"))
 
         box = self._check_rect()
         p.setPen(QPen(CARD, 4))
@@ -1698,7 +1707,7 @@ class MoreColoursDot(ColourDot):
     """The way to all the others. Wears the colour that came from there."""
 
     def __init__(self) -> None:
-        super().__init__("", "Andere Farbe")
+        super().__init__("", "any other")
 
     def set_colour(self, colour: str) -> None:
         """The colour in use if it is none of the usual ones, else nothing."""
@@ -1767,7 +1776,7 @@ class ColourPickerOverlay(QWidget):
         self.hide()
 
     def ask(self, title: str, current: str, on_done: Callable[[str | None], None],
-            none: str = "Aus dem Schema") -> None:
+            none: str = "") -> None:
         clear(self.box)
         head = label(title, "label")
         head.setStyleSheet("font-size: 22px; font-weight: 600;")
@@ -1790,11 +1799,11 @@ class ColourPickerOverlay(QWidget):
         self.box.addSpacing(12)
         fuss = QHBoxLayout()
         fuss.setSpacing(12)
-        zurueck = button(none, "quiet")
+        zurueck = button(none or tr("Aus dem Schema"), "quiet")
         zurueck.clicked.connect(lambda: self._pick(""))
         fuss.addWidget(zurueck)
         fuss.addStretch(1)
-        abbruch = button("Abbrechen", "quiet")
+        abbruch = button(tr("Abbrechen"), "quiet")
         abbruch.clicked.connect(lambda: self._pick(None))
         fuss.addWidget(abbruch)
         self.box.addLayout(fuss)

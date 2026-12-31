@@ -17,6 +17,8 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout
 
+from booth.language import tr
+
 from . import theme
 from .controls import Card, MenuRow, button, clear, label
 
@@ -54,12 +56,12 @@ class WifiPanel(Card):
 
         row = QHBoxLayout()
         row.setSpacing(12)
-        self.search_btn = button("Netze suchen", "action", self.search)
+        self.search_btn = button(tr("Netze suchen"), "action", self.search)
         row.addWidget(self.search_btn)
         # Beats typing a password of twenty random characters on a
         # touchscreen keyboard, which is what the alternative is.
-        row.addWidget(button("Mit QR-Code", "quiet", scan_code))
-        self.leave_btn = button("Trennen", "quiet", self.leave)
+        row.addWidget(button(tr("Mit QR-Code"), "quiet", scan_code))
+        self.leave_btn = button(tr("Trennen"), "quiet", self.leave)
         row.addWidget(self.leave_btn)
         row.addStretch(1)
         self.box.addLayout(row)
@@ -87,11 +89,12 @@ class WifiPanel(Card):
         clear(self.list)
         networks = self.known.get("networks") or []
         for i, network in enumerate(networks):
-            notes = [f"{network['signal']} %", "gesichert" if network["secure"] else "offen"]
+            notes = [tr("{n} %", n=network["signal"]),
+                     tr("gesichert") if network["secure"] else tr("offen")]
             if network["saved"]:
-                notes.append("gespeichert")
+                notes.append(tr("gespeichert"))
             if network["active"]:
-                notes.append("verbunden")
+                notes.append(tr("verbunden", about="network"))
             row = MenuRow(network["ssid"], " · ".join(notes), last=(i == len(networks) - 1),
                           scale=self.scale)
             row.setEnabled(not busy)
@@ -99,30 +102,31 @@ class WifiPanel(Card):
             self.list.addWidget(row)
 
     def _in_words(self, state: dict[str, Any], busy: bool) -> str:
-        note = self.known.get("note") or "Einen Moment …"
+        note = self.known.get("note") or tr("Einen Moment …")
         if busy and not state.get("connected"):
             return note
         if not state.get("available"):
-            return "Diese Box hat kein WLAN-Modul. Sie läuft am Netzwerkkabel."
+            return tr("Diese Box hat kein WLAN-Modul. Sie läuft am Netzwerkkabel.")
         if state.get("connected") and state.get("ssid"):
-            parts = [f"Verbunden mit {state['ssid']}"]
+            parts = [tr("Verbunden mit {name}", name=state["ssid"])]
             if state.get("ip"):
                 parts.append(state["ip"])
             if state.get("signal"):
-                parts.append(f"Signal {state['signal']} %")
+                parts.append(tr("Signal {n} %", n=state["signal"]))
             if state.get("gateway"):
-                parts.append(f"Router {state['gateway']}")
+                parts.append(tr("Router {address}", address=state["gateway"]))
             return ", ".join(parts) + (f". {note}" if busy else "")
         if self.known.get("cable"):
-            return "Die Box hängt am Netzwerkkabel, WLAN braucht sie dann nicht."
+            return tr("Die Box hängt am Netzwerkkabel, WLAN braucht sie dann nicht.")
         # Not just that it failed, but why. "Nicht verbunden" on its own sent
         # the host hunting for an afternoon while the log had said
         # 'no-secrets' the whole time.
         reason = state.get("failure") or {}
         if reason.get("text"):
-            where = f" mit „{reason['ssid']}“" if reason.get("ssid") else ""
-            return f"Nicht verbunden{where}. {reason['text']}"
-        return "Nicht verbunden. Am Kabel läuft die Box trotzdem."
+            where = (tr("Nicht verbunden mit „{ssid}“.", ssid=reason["ssid"])
+                     if reason.get("ssid") else tr("Nicht verbunden."))
+            return f"{where} {reason['text']}"
+        return tr("Nicht verbunden. Am Kabel läuft die Box trotzdem.")
 
     # -- in the background, never on the thread that paints --------------------------
     def _work(self, job: Callable[[Any], str | None], note: str) -> None:
@@ -166,7 +170,7 @@ class WifiPanel(Card):
             if not wifi.radio_on():
                 wifi.set_radio(True)
             wifi.networks(rescan=True)
-        self._work(job, "Wird gesucht …")
+        self._work(job, tr("Wird gesucht …"))
 
     def _picked(self, network: dict[str, Any]) -> None:
         """A network was tapped: join it, and only ask when that is needed."""
@@ -175,17 +179,17 @@ class WifiPanel(Card):
         if not network["secure"] or network["saved"]:
             self.join(network["ssid"], None)
             return
-        self.keyboard.ask_text(f"Passwort für {network['ssid']}", "",
+        self.keyboard.ask_text(tr("Passwort für {name}", name=network["ssid"]), "",
                                lambda typed, s=network["ssid"]: self.join(s, typed),
-                               hint="Mindestens 8 Zeichen", secret=True)
+                               hint=tr("Mindestens 8 Zeichen"), secret=True)
 
     def join(self, ssid: str, password: str | None) -> None:
         def job(wifi) -> str:
             result = wifi.connect(ssid, password)
-            return "" if result.get("ok") else result.get("error") or "Verbinden fehlgeschlagen"
-        self._work(job, f"Verbinde mit {ssid} …")
+            return "" if result.get("ok") else result.get("error") or tr("Verbinden fehlgeschlagen")
+        self._work(job, tr("Verbinde mit {name} …", name=ssid))
 
     def leave(self) -> None:
         def job(wifi) -> None:
             wifi.disconnect()
-        self._work(job, "Wird getrennt …")
+        self._work(job, tr("Wird getrennt …"))

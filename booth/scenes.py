@@ -29,6 +29,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .language import current, tr
 from .layouts import SCENE_CANVAS, Bend, Frame, Layout
 
 log = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ def _read(path: Path) -> list[Layout]:
 
     def one(scene_id: str, value: int | None) -> Layout:
         def said(what: str) -> str:
-            return str(raw.get(what) or "").replace("{n}", str(value))
+            return tr(str(raw.get(what) or ""), n=value)
 
         own = dict(look)
         if value is not None:
@@ -78,9 +79,13 @@ def _read(path: Path) -> list[Layout]:
     return [one(str(raw["id"]), None)]
 
 
-@lru_cache(maxsize=1)
 def build_scenes() -> dict[str, Layout]:
-    """Every scene this box has, by id. Read once and kept."""
+    """Every scene this box has, by id. Read once for a language and kept."""
+    return _all_of_them(current())
+
+
+@lru_cache(maxsize=1)
+def _all_of_them(_language: str) -> dict[str, Layout]:
     if not ASSETS.is_dir():
         return {}
     found: list[Layout] = []

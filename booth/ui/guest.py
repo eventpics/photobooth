@@ -19,6 +19,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QPainter, QPaint
                            QPen, QPixmap)
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
+from booth.language import mark, plural, tr
 from booth.session import MAX_COPIES, BoothSession, BoothSettings
 
 from . import theme
@@ -582,9 +583,7 @@ class GuestScreen(QWidget):
         place(self.count, *PREVIEW)
         # On a Pi with no real camera: do not quietly show a test pattern,
         # say what is going on.
-        self.camera_banner = Banner(self, "Kamera nicht erreichbar",
-                                    "Die Box versucht es gleich noch einmal. Hilft das nicht: "
-                                    "Kamerakabel prüfen und die Box neu starten.")
+        self.camera_banner = Banner(self, "", "")
         place(self.camera_banner, PREVIEW[0] + 175, PREVIEW[1] + 300, PREVIEW[2] - 350, 300)
         self.camera_banner.setVisible(self.camera_lost())
         #: What there is to say in front of the live image. Letters straight
@@ -617,7 +616,6 @@ class GuestScreen(QWidget):
         self.qr = QrCode(self.qr_panel)
         place(self.qr, 14, 14, 190, 190)
         self.qr_text = Label(self.qr_panel, theme.font(16), theme.DIM)
-        self.qr_text.set_text("Scannen und\naufs Handy holen")
         place(self.qr_text, 0, 212, 218, 46)
         # The same box before the code exists. Until now the space beside the
         # picture stayed empty while the upload ran, and nothing said whether
@@ -637,7 +635,7 @@ class GuestScreen(QWidget):
         # see how the row is placed below.
         self.start_btn = Button(self, shape="pill",
                                 bg=theme.AMBER, fg=theme.START_TEXT, border=None,
-                                font=theme.font(57, bold=True), text="START",
+                                font=theme.font(57, bold=True),
                                 subfont=theme.font(24, weight=QFont.Weight.DemiBold),
                                 shadow=(theme.AMBER, 0.28, 6, 18),
                                 on_click=self._on_start)
@@ -663,12 +661,12 @@ class GuestScreen(QWidget):
         # Am ersten Abend haben Kinder den alten Knopf gedrückt, so oft er sich
         # drücken liess: vier Ausdrucke desselben Bildes, und das Fertig daneben
         # hat niemand gesehen.
-        self.print_yes = answer(self, text="Ja", on_click=lambda: self._print_step("copies"))
-        self.print_no = answer(self, text="Nein", on_click=lambda: self._act("cancel"))
+        self.print_yes = answer(self, on_click=lambda: self._print_step("copies"))
+        self.print_no = answer(self, on_click=lambda: self._act("cancel"))
         self.copy_btns: list[Button] = []
-        self.print_cancel = self._ghost("Zurück", lambda: self._print_step("ask"))
-        self.done_btn = answer(self, text="Fertig", on_click=lambda: self._act("cancel"))
-        self.back_btn = answer(self, text="Zurück", on_click=lambda: self._act("cancel"))
+        self.print_cancel = self._ghost("", lambda: self._print_step("ask"))
+        self.done_btn = answer(self, on_click=lambda: self._act("cancel"))
+        self.back_btn = answer(self, on_click=lambda: self._act("cancel"))
         self.layout_btns: list[Button] = []
         #: The format switch at the top of the start screen. One chip per
         #: enabled format; with a single one enabled there is nothing to
@@ -734,6 +732,25 @@ class GuestScreen(QWidget):
         self.light_pending: int | None = None
 
         self.toast = Toast(self)
+        self.speak()
+
+    def speak(self) -> None:
+        """Every word that stands here for good, in the language of the booth.
+
+        Called again when that changes. The words that belong to what is going on
+        come with the next look at it.
+        """
+        self.camera_banner.set_text(
+            tr("Kamera nicht erreichbar"),
+            tr("Die Box versucht es gleich noch einmal. Hilft das nicht: Kamerakabel prüfen und "
+               "die Box neu starten."))
+        self.qr_text.set_text(tr("Scannen und\naufs Handy holen"))
+        for one, word in ((self.start_btn, tr("START")), (self.print_yes, tr("Ja")),
+                          (self.print_no, tr("Nein")), (self.print_cancel, tr("Zurück")),
+                          (self.done_btn, tr("Fertig")), (self.back_btn, tr("Zurück"))):
+            one.set_text(word)
+        for card in (self.light_card, self.picture_card, self.note_overlay):
+            card.speak()
 
     def _ghost(self, text: str, on_click, bg=None) -> Button:
         return Button(self, shape="pill", bg=bg, fg=theme.DIM, border=theme.LINE, border_w=2,
@@ -761,8 +778,8 @@ class GuestScreen(QWidget):
 
     def _show_tile_note(self, title: str, value: str, small: str) -> None:
         """The whole text of a status tile, which is cut off on the tile."""
-        kopf = f"{title}: {value}" if value else title
-        self.note_overlay.show_note(kopf, small or "Nichts weiter zu melden.")
+        kopf = tr("{label}: {message}", label=title, message=value) if value else title
+        self.note_overlay.show_note(kopf, small or tr("Nichts weiter zu melden."))
         self.note_overlay.raise_()
 
     def _swatch(self, design: str) -> tuple[QPixmap | None, QColor]:
@@ -1237,7 +1254,7 @@ class GuestScreen(QWidget):
         self.preview_corners.setVisible(bild_sichtbar)
         self.count.setVisible(state in ONLY_PICTURE)
         if state == "ready":
-            self.count.set_text("Stellt euch auf!", medium=True)
+            self.count.set_text(tr("Stellt euch auf!"), medium=True)
         elif state == "capturing":
             self.count.set_text("0")
         elif state != "countdown":
@@ -1414,7 +1431,7 @@ class GuestScreen(QWidget):
         breite = hoehe * (leinwand[0] / leinwand[1])
         place(self.sheet_view, (theme.STAGE_W - breite) / 2,
               STAGE_TOP + (STAGE_H - hoehe) / 2, breite, hoehe)
-        self.progress.set_text(f"{len(shots)} von {len(frames)}")
+        self.progress.set_text(tr("{n} von {total}", n=len(shots), total=len(frames)))
         place(self.progress, 0, 20, theme.STAGE_W, 76)
         self._show_sheet(True)
         self.sheet_view.lower()
@@ -1448,9 +1465,9 @@ class GuestScreen(QWidget):
 
     # -- result ---------------------------------------------------------------------
     #: In place of the QR code, until there is one.
-    UPLOAD_WORDS = {"laeuft": "Bild wird\nhochgeladen …",
-                    "wartet": "Kommt in die Galerie,\nsobald wieder Netz da ist",
-                    "voll": "Kommt später\nin die Galerie"}
+    UPLOAD_WORDS = {"laeuft": mark("Bild wird\nhochgeladen …"),
+                    "wartet": mark("Kommt in die Galerie,\nsobald wieder Netz da ist"),
+                    "voll": mark("Kommt später\nin die Galerie")}
 
     def _render_result(self, view: dict[str, Any]) -> None:
         result: Path | None = view.get("result_path")
@@ -1499,10 +1516,10 @@ class GuestScreen(QWidget):
                 self.qr.set_link(link)
                 self.qr.show()
                 self.qr_wait.hide()
-                self.qr_text.set_text("Scannen und\naufs Handy holen")
+                self.qr_text.set_text(tr("Scannen und\naufs Handy holen"))
             else:
                 self.qr.hide()
-                self.qr_wait.set_text(self.UPLOAD_WORDS[hochladen["state"]])
+                self.qr_wait.set_text(tr(self.UPLOAD_WORDS[hochladen["state"]]))
                 self.qr_wait.show()
                 self.qr_text.set_text("")
             self.qr_panel.show()
@@ -1575,7 +1592,7 @@ class GuestScreen(QWidget):
             count = self._chosen_layout().get("shots", 0)
             row.append(self._start_sized(self._counter(1, count)))
         elif state == "await":
-            gross = self._start_sized(self._counter(shot, shots), "WEITER")
+            gross = self._start_sized(self._counter(shot, shots), tr("WEITER"))
             row.append(gross)
             if n_taken:
                 # Exactly as tall as the big button beside it, and round, so
@@ -1583,7 +1600,7 @@ class GuestScreen(QWidget):
                 hoch = gross[2]
                 row.append((self.redo_btn, hoch, hoch))
         elif state == "review":
-            self.kicker.set_text("Behalten oder löschen?")
+            self.kicker.set_text(tr("Behalten oder löschen?"))
             row += [(self.keep_btn, PILL_W, PILL_H), (self.discard_btn, PILL_W, PILL_H)]
         elif state == "done":
             can = printer and self.settings.printing_enabled
@@ -1591,10 +1608,10 @@ class GuestScreen(QWidget):
                 # Without a printer there is nothing to ask. One way out, and
                 # it is the only button on the screen - so it gets the size of
                 # one.
-                self.done_btn.set_text("Fertig")
+                self.done_btn.set_text(tr("Fertig"))
                 row.append((self.done_btn, PILL_W, PILL_H))
             elif self.print_step == "ask":
-                self.kicker.set_text("Ausdrucken?")
+                self.kicker.set_text(tr("Ausdrucken?"))
                 # Both answers the same size and both filled in: at the first
                 # party the quiet "done" beside the print button was simply
                 # not seen. Which one is which comes from the colour, not from
@@ -1603,7 +1620,7 @@ class GuestScreen(QWidget):
                 row.append((self.print_yes, breit, hoch))
                 row.append((self.print_no, breit, hoch))
             elif self.print_step == "copies":
-                self.kicker.set_text("Wie oft?")
+                self.kicker.set_text(tr("Wie oft?"))
                 for btn, _n in self._copy_buttons():
                     row.append((btn, PILL_H, PILL_H))
                 row.append((self.print_cancel, 240, PILL_H))
@@ -1614,10 +1631,10 @@ class GuestScreen(QWidget):
                 # notes nobody could read.
                 if self.print_note:
                     self.kicker.set_text(self.print_note)
-                self.done_btn.set_text("Fertig")
+                self.done_btn.set_text(tr("Fertig"))
                 row.append((self.done_btn, PILL_W, PILL_H))
         elif state == "choose":
-            self._say("Was soll es werden?", "Tippt auf eine Vorlage.")
+            self._say(tr("Was soll es werden?"), tr("Tippt auf eine Vorlage."))
             layouts = self.session.available_layouts()
             while len(self.layout_btns) < len(layouts):
                 btn = self._ghost("", None, bg=theme.INK_2)
@@ -1630,7 +1647,8 @@ class GuestScreen(QWidget):
                 size = btn.natural_size(44, 18)
                 row.append((btn, size.width(), size.height()))
         elif state == "failed":
-            self._say("Das hat nicht geklappt", view.get("error") or "Versucht es noch einmal.")
+            self._say(tr("Das hat nicht geklappt"),
+                      view.get("error") or tr("Versucht es noch einmal."))
             row.append((self.back_btn, PILL_W, PILL_H))
 
         if not row:
@@ -1662,7 +1680,7 @@ class GuestScreen(QWidget):
             widget.show()
             x += w + ROW_GAP
 
-    def _start_sized(self, subline: str, word: str = "START") -> tuple[QWidget, float, float]:
+    def _start_sized(self, subline: str, word: str = "") -> tuple[QWidget, float, float]:
         """The big button, with the word that fits what it does.
 
         It said START on every screen it appeared on, and on the second shot
@@ -1670,14 +1688,14 @@ class GuestScreen(QWidget):
         is already going carries on. A guest who reads START after the first
         picture has to wonder whether the series was thrown away.
         """
-        self.start_btn.set_text(word, subline)
+        self.start_btn.set_text(word or tr("START"), subline)
         # Less padding when there is a subline, or the button hits the bottom.
         size = self.start_btn.natural_size(170, 26 if subline else 40)
         return self.start_btn, size.width(), size.height()
 
     @staticmethod
     def _counter(number: int, total: int) -> str:
-        return f"Bild {number} von {total}" if total > 1 else ""
+        return tr("Bild {n} von {total}", n=number, total=total) if total > 1 else ""
 
     def _render_timebar(self, view: dict[str, Any]) -> None:
         totals = {"review": self.settings.review_s, "done": self.settings.done_s,
@@ -1710,7 +1728,7 @@ class GuestScreen(QWidget):
         knowing whether the press registered at all.
         """
         if self._act("abort").get("scope") == "shot":
-            self._toast("Aufnahme abgebrochen. Noch einmal auslösen, oder × zum Beenden")
+            self._toast(tr("Aufnahme abgebrochen. Noch einmal auslösen, oder × zum Beenden"))
 
     def _on_start(self) -> None:
         if self.state == "await":
@@ -1720,12 +1738,12 @@ class GuestScreen(QWidget):
 
     def _print_state(self) -> tuple[bool, str]:
         if not self.settings.printing_enabled:
-            return False, "in den Einstellungen ausgeschaltet"
+            return False, tr("in den Einstellungen ausgeschaltet")
         if not self.status.get("printer_ok"):
             drucker = self.status.get("printer") or {}
             if drucker.get("queue") and drucker.get("attached") is False:
-                return False, "Drucker eingerichtet, aber nicht angesteckt"
-            return False, "kein Drucker angeschlossen"
+                return False, tr("Drucker eingerichtet, aber nicht angesteckt")
+            return False, tr("kein Drucker angeschlossen")
         return True, ""
 
     def _copy_buttons(self) -> list[tuple[Button, int]]:
@@ -1762,8 +1780,7 @@ class GuestScreen(QWidget):
         """
         if self.selected is None or self.printing:
             return
-        self.print_note = ("Wird gedruckt …" if copies == 1
-                           else f"{copies} Bilder werden gedruckt …")
+        self.print_note = plural(copies, "Wird gedruckt …", "{n} Bilder werden gedruckt …")
         self._print_step("sent")
         self._print(self.selected, copies)
 
@@ -1779,7 +1796,7 @@ class GuestScreen(QWidget):
                 # Only when it did not work. That it did is already on the
                 # screen, in the line that asked the question.
                 if not res.get("ok"):
-                    self.bridge.toast.emit(res.get("error") or "Druck fehlgeschlagen")
+                    self.bridge.toast.emit(res.get("error") or tr("Druck fehlgeschlagen"))
             finally:
                 self.printing = False
 
@@ -1791,7 +1808,7 @@ class GuestScreen(QWidget):
         self._show_light(self.backend.set_idle_light(value / 100))
 
     def _show_light(self, value: float) -> None:
-        self.light_value.set_text(f"{round(value * 100)} %")
+        self.light_value.set_text(tr("{n} %", n=round(value * 100)))
 
     def _on_light_value(self) -> None:
         self.light_card.set_value(round(self.backend.idle_light() * 100))

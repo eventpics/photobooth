@@ -12,6 +12,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
+from booth.language import mark, plural, tr
+
 from . import theme
 from .widgets import CountdownText
 
@@ -24,8 +26,8 @@ class UploadFigure(QWidget):
     cannot tell the green from the red.
     """
 
-    PARTS = (("done", "hochgeladen", theme.SAGE), ("pending", "warten", theme.WARN),
-             ("failed", "fehlgeschlagen", theme.ERR))
+    PARTS = (("done", mark("hochgeladen"), theme.SAGE), ("pending", mark("warten"), theme.WARN),
+             ("failed", mark("fehlgeschlagen"), theme.ERR))
     BAR_TOP, BAR_H, GAP, LEAST = 70, 26, 2, 10
 
     def __init__(self) -> None:
@@ -56,10 +58,9 @@ class UploadFigure(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         done, total = self.counts["done"], sum(self.counts.values())
         if done == total:
-            words = "Bild in der Galerie" if done == 1 else "Bilder in der Galerie"
+            words = plural(done, "Bild in der Galerie", "Bilder in der Galerie")
         else:
-            words = (f"von {total} Bildern in der Galerie" if total > 1
-                     else "von 1 Bild in der Galerie")
+            words = plural(total, "von {n} Bild in der Galerie", "von {n} Bildern in der Galerie")
         big, small = theme.font(52, bold=True), theme.font(18)
         p.setPen(theme.BONE)
         p.setFont(big)
@@ -87,7 +88,7 @@ class UploadFigure(QWidget):
         x = 0.0
         number, name = theme.font(20, weight=QFont.Weight.DemiBold), theme.font(15)
         for key, word, colour in self.PARTS:
-            count = str(self.counts[key])
+            word, count = tr(word), str(self.counts[key])
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(colour)
             p.drawEllipse(QRectF(x, top + 9, 12, 12))

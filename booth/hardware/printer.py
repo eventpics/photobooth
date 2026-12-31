@@ -22,6 +22,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ..language import decimal, mark, tr
+
 log = logging.getLogger(__name__)
 
 _TIMEOUT = 15
@@ -41,9 +43,9 @@ def _run(args: list[str]) -> str:
             args, capture_output=True, text=True, timeout=_TIMEOUT, check=False
         )
     except FileNotFoundError as exc:
-        raise PrinterError(f"Befehl nicht gefunden: {args[0]}") from exc
+        raise PrinterError(tr("Befehl nicht gefunden: {name}", name=args[0])) from exc
     except subprocess.TimeoutExpired as exc:
-        raise PrinterError(f"Zeitüberschreitung bei: {' '.join(args)}") from exc
+        raise PrinterError(tr("Zeitüberschreitung bei: {command}", command=" ".join(args))) from exc
     if result.returncode != 0:
         message = (result.stderr or result.stdout).strip() or f"Exit-Code {result.returncode}"
         raise PrinterError(message)
@@ -53,7 +55,7 @@ def _run(args: list[str]) -> str:
 def list_printers() -> dict[str, Any]:
     if not cups_available():
         return {"available": False, "printers": [], "default": None,
-                "note": "CUPS ist nicht installiert (lpstat/lp fehlen)."}
+                "note": tr("CUPS ist nicht installiert (lpstat/lp fehlen).")}
 
     printers: list[dict[str, Any]] = []
     try:
@@ -98,17 +100,17 @@ _USB_SCHEMES = ("usb:", "gutenprint53+usb:", "gutenprint52+usb:")
 #: What the printer says, in words the host can act on. Anything not listed
 #: is passed through unchanged: a wrong guess would be worse than English.
 _MELDUNGEN = {
-    "paper end": "Papier zu Ende oder nicht eingelegt",
-    "ribbon end": "Farbband zu Ende",
-    "media unit roll end": "Rolle zu Ende",
-    "cover open": "Klappe offen",
-    "paper jam": "Papierstau",
-    "ribbon error": "Farbband sitzt nicht richtig",
-    "paper definition error": "Falsches Papier eingelegt",
-    "no scrap box": "Schnipselbox fehlt",
-    "cutter error": "Schneider klemmt",
-    "head failure": "Druckkopf defekt",
-    "system error": "Fehler im Drucker",
+    "paper end": mark("Papier zu Ende oder nicht eingelegt"),
+    "ribbon end": mark("Farbband zu Ende"),
+    "media unit roll end": mark("Rolle zu Ende"),
+    "cover open": mark("Klappe offen"),
+    "paper jam": mark("Papierstau"),
+    "ribbon error": mark("Farbband sitzt nicht richtig"),
+    "paper definition error": mark("Falsches Papier eingelegt"),
+    "no scrap box": mark("Schnipselbox fehlt"),
+    "cutter error": mark("Schneider klemmt"),
+    "head failure": mark("Druckkopf defekt"),
+    "system error": mark("Fehler im Drucker"),
 }
 
 
@@ -133,13 +135,13 @@ def working(message: str) -> bool:
 
 
 def translate(message: str) -> str:
-    """The device's own words, in German where they are known."""
+    """The device's own words, in the language of the booth where they are known."""
     if not message:
         return ""
     klein = message.lower()
     for englisch, deutsch in _MELDUNGEN.items():
         if englisch in klein:
-            return deutsch
+            return tr(deutsch)
     # CUPS wraps the printer's words: "Printer not ready: Paper End, please
     # correct...". With nothing to match, at least that wrapping comes off.
     rest = message.split(":", 1)[1] if ":" in message else message
@@ -205,11 +207,11 @@ def presence(prefer: str = "") -> dict[str, Any]:
     info = list_printers()
     if not info.get("available"):
         return {"ready": False, "queue": None, "attached": None,
-                "reason": info.get("note") or "CUPS fehlt"}
+                "reason": info.get("note") or tr("CUPS fehlt")}
     namen = [d["name"] for d in info.get("printers") or []]
     if not namen:
         return {"ready": False, "queue": None, "attached": None,
-                "reason": "keine Warteschlange eingerichtet"}
+                "reason": tr("keine Warteschlange eingerichtet")}
     if prefer and prefer in namen:
         name = prefer
     elif info.get("default") in namen:
@@ -233,8 +235,8 @@ def presence(prefer: str = "") -> dict[str, Any]:
     # screen: what the printer said, and that somebody has to start it again.
     gestoppt = "disabled" in zustand or "stopped" in zustand
     bereit = angesteckt is not False and not gestoppt and not meldung
-    grund = meldung or ("Warteschlange angehalten" if gestoppt
-                        else "" if bereit else "kein Drucker am USB-Anschluss")
+    grund = meldung or (tr("Warteschlange angehalten") if gestoppt
+                        else "" if bereit else tr("kein Drucker am USB-Anschluss"))
     auftraege = job_lines(name)
     return {"ready": bereit, "queue": name, "attached": angesteckt, "uri": uri,
             "state": zustand, "message": meldung, "stopped": gestoppt,
@@ -303,7 +305,7 @@ def job_lines(printer: str = "") -> list[str]:
     try:
         roh = _run(args).splitlines()
     except PrinterError as exc:
-        return [f"Fehler: {exc}"]
+        return [tr("Fehler: {error}", error=exc)]
     zeilen = []
     for line in roh:
         teile = line.split()
@@ -312,7 +314,8 @@ def job_lines(printer: str = "") -> list[str]:
         name = teile[0]
         try:
             kb = round(int(teile[2]) / 1024)
-            groesse = f"{kb} KB" if kb < 1024 else f"{round(kb / 1024, 1)} MB".replace(".", ",")
+            groesse = (f"{kb} KB" if kb < 1024
+                       else tr("{n} MB", n=decimal(round(kb / 1024, 1))))
         except ValueError:
             groesse = ""
         # The time of day is in the tail, as "11:30:23". Picked out by shape,
@@ -328,7 +331,7 @@ def queue() -> list[str]:
     try:
         return [line for line in _run(["lpstat", "-o"]).splitlines() if line.strip()]
     except PrinterError as exc:
-        return [f"Fehler: {exc}"]
+        return [tr("Fehler: {error}", error=exc)]
 
 
 def print_file(path: Path, printer: str = "", media: str = "",
@@ -341,9 +344,9 @@ def print_file(path: Path, printer: str = "", media: str = "",
     One job per picture is what the printer can work through.
     """
     if not cups_available():
-        raise PrinterError("CUPS ist nicht installiert (lpstat/lp fehlen).")
+        raise PrinterError(tr("CUPS ist nicht installiert (lpstat/lp fehlen)."))
     if not path.exists():
-        raise PrinterError(f"Datei nicht gefunden: {path}")
+        raise PrinterError(tr("Datei nicht gefunden: {name}", name=path))
 
     args = ["lp"]
     if printer:
@@ -428,14 +431,15 @@ def wake(printer: str = "") -> dict[str, Any]:
     gestartet = enable_queue(printer)
     if not Path(RESET).exists():
         if gestartet:
-            return {"ok": True, "output": "Warteschlange wieder gestartet."}
+            return {"ok": True, "output": tr("Warteschlange wieder gestartet.")}
         raise PrinterError(
-            "Das Hilfsskript fehlt. Auf der Box einmal „bash autostart/setup.sh“ laufen lassen.")
+            tr("Das Hilfsskript fehlt. Auf der Box einmal „bash autostart/setup.sh“ laufen "
+               "lassen."))
     try:
         result = subprocess.run(["sudo", "-n", RESET, printer or ""],
                                 capture_output=True, text=True, timeout=60, check=False)
     except subprocess.TimeoutExpired as exc:
-        raise PrinterError("Der Drucker antwortet auch nach einer Minute nicht.") from exc
+        raise PrinterError(tr("Der Drucker antwortet auch nach einer Minute nicht.")) from exc
     output = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
         raise PrinterError(output.strip() or f"Exit-Code {result.returncode}")
@@ -493,11 +497,11 @@ def build_test_page(target: Path, size: tuple[int, int] = (1800, 1200)) -> Path:
         x1 = x0 + ((width - 2 * inset - 80) / len(colours))
         draw.rectangle([x0, patch_y, x1, patch_y + patch_h], fill=colour)
 
-    draw.text((inset + 40, inset + 40), "EventPics Fotobox - Druckertest", fill=(0, 0, 0))
+    draw.text((inset + 40, inset + 40), "EventPics Photobooth - printer test", fill=(0, 0, 0))
     draw.text((inset + 40, inset + 60),
-              f"{width}x{height} px @ 300 dpi = 15,2 x 10,2 cm", fill=(0, 0, 0))
+              f"{width}x{height} px @ 300 dpi = 15.2 x 10.2 cm", fill=(0, 0, 0))
     draw.text((inset + 40, inset + 80),
-              "Alle vier roten Ecken und der Rahmen müssen sichtbar sein.", fill=(0, 0, 0))
+              "All four red corners and the frame have to be visible.", fill=(0, 0, 0))
 
     target.parent.mkdir(parents=True, exist_ok=True)
     image.save(target, format="JPEG", quality=95)

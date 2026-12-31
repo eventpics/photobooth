@@ -73,7 +73,7 @@ class LedStripBase:
         self._stop_animation()
         with self.lock:
             if not 0 <= index < len(self.pixels):
-                raise IndexError(f"Pixel {index} liegt außerhalb von 0..{len(self.pixels) - 1}")
+                raise IndexError(f"pixel {index} is not in 0..{len(self.pixels) - 1}")
             self.pixels[index] = (red, green, blue)
             self._write()
 
@@ -185,8 +185,8 @@ class SpiLedStrip(LedStripBase):
         device = Path(f"/dev/spidev{int(cfg.get('spi_bus', 0))}.{int(cfg.get('spi_device', 0))}")
         if not device.exists():
             raise RuntimeError(
-                f"{device} fehlt - SPI ist nicht aktiviert. "
-                "Einschalten mit: sudo raspi-config nonint do_spi 0 && sudo reboot"
+                f"{device} is missing, SPI is switched off. "
+                "To switch it on: sudo raspi-config nonint do_spi 0 && sudo reboot"
             )
         self._spi = spidev.SpiDev()
         self._spi.open(int(cfg.get("spi_bus", 0)), int(cfg.get("spi_device", 0)))

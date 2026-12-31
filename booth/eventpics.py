@@ -44,6 +44,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from .language import decimal, mark, tr
 from .memory import forget
 from .workers import Refused
 
@@ -76,8 +77,8 @@ class StorageFull(EventPicsError):
     """No room left in the event. The host makes some, and the pictures follow."""
 
     CODE = "storage-full"
-    TEXT = ("Der Speicher des Events ist voll. Die Bilder sind auf dem USB-Stick und gehen "
-            "von selbst hoch, sobald wieder Platz ist.")
+    TEXT = mark("Der Speicher des Events ist voll. Die Bilder sind auf dem USB-Stick und gehen von "
+                "selbst hoch, sobald wieder Platz ist.")
 
 
 class PictureRefused(EventPicsError, Refused):
@@ -293,10 +294,10 @@ class EventPicsTarget:
         gefunden = zugang_lesen(text)
         if not gefunden.get("api_key"):
             return {"ok": False, "gefunden": True,
-                    "error": "In dem Code steht kein Schlüssel."}
+                    "error": tr("In dem Code steht kein Schlüssel.")}
         geaendert = self.uebernehmen(gefunden)
         if self.events is not None:
-            self.events.add("EventPics-Zugang vom QR-Code übernommen", "good")
+            self.events.add(tr("EventPics-Zugang vom QR-Code übernommen"), "good")
         return {"ok": True, "gefunden": True, "uebernommen": geaendert, "quelle": "QR-Code"}
 
     # -- API ---------------------------------------------------------------
@@ -323,21 +324,21 @@ class EventPicsTarget:
             fehler.answer = said if isinstance(said, dict) else {}
             raise fehler from exc
         except urllib.error.URLError as exc:
-            raise EventPicsError(f"Keine Verbindung: {exc.reason}") from exc
+            raise EventPicsError(tr("Keine Verbindung: {reason}", reason=exc.reason)) from exc
         except TimeoutError as exc:
-            raise EventPicsError("Zeitüberschreitung") from exc
+            raise EventPicsError(tr("Zeitüberschreitung")) from exc
 
     def events_and_albums(self) -> dict[str, Any]:
         """The account's events and albums, for the picker in the settings."""
         if not self.api_key:
-            raise EventPicsError("Kein API-Schlüssel eingetragen")
+            raise EventPicsError(tr("Kein API-Schlüssel eingetragen"))
         status, körper = self._anfrage(
             f"{self.basis}/geteventsandalbums",
             kopf={"Authorization": f"Bearer {self.api_key}"})
         try:
             found = json.loads(körper.decode("utf-8"))
         except ValueError as exc:
-            raise EventPicsError("Unerwartete Antwort beim Laden der Events") from exc
+            raise EventPicsError(tr("Unerwartete Antwort beim Laden der Events")) from exc
         for event in (found.get("events") if isinstance(found, dict) else None) or []:
             name = event.get("linkId") or event.get("id")
             before = self.free.get(name, 0)
@@ -395,17 +396,17 @@ class EventPicsTarget:
             # to hold up the pictures of tonight.
             if (exc.status in (400, 413, 415, 422)
                     or (exc.status in (403, 404) and event != self.link_id)):
-                raise PictureRefused(StorageFull.TEXT if full else str(exc)) from exc
+                raise PictureRefused(tr(StorageFull.TEXT) if full else str(exc)) from exc
             if full:
-                raise StorageFull(StorageFull.TEXT) from exc
+                raise StorageFull(tr(StorageFull.TEXT)) from exc
             raise
         try:
             antwort = json.loads(körper.decode("utf-8"))
         except ValueError as exc:
-            raise EventPicsError("Unerwartete Antwort auf getuploadurl") from exc
+            raise EventPicsError(tr("Unerwartete Antwort auf getuploadurl")) from exc
         url = antwort.get("uploadUrl")
         if not url:
-            raise EventPicsError(f"Keine uploadUrl erhalten: {antwort}")
+            raise EventPicsError(tr("Keine uploadUrl erhalten: {answer}", answer=antwort))
         return str(url), antwort
 
     @staticmethod
@@ -434,10 +435,10 @@ class EventPicsTarget:
         until then, unless it is this one picture that is not taken.
         """
         if not self.enabled():
-            raise EventPicsError("EventPics ist nicht eingerichtet")
+            raise EventPicsError(tr("EventPics ist nicht eingerichtet"))
         pfad = Path(pfad)
         if not pfad.exists():
-            raise EventPicsError(f"{pfad.name} gibt es nicht mehr")
+            raise EventPicsError(tr("{name} gibt es nicht mehr", name=pfad.name))
 
         beginn = time.monotonic()
         # Read before asking for the URL, so the size announced is the size
@@ -448,15 +449,15 @@ class EventPicsTarget:
                 inhalt = file.read()
                 forget(file)
         except OSError as exc:
-            raise PictureRefused(f"{pfad.name} lässt sich nicht lesen") from exc
+            raise PictureRefused(tr("{name} lässt sich nicht lesen", name=pfad.name)) from exc
         if not inhalt:
             # The box is unplugged at the end of the night, sometimes halfway
             # through writing.
-            raise PictureRefused(f"{pfad.name} ist leer (0 Bytes)")
+            raise PictureRefused(tr("{name} ist leer (0 Bytes)", name=pfad.name))
         if len(inhalt) > MAX_UPLOAD:
             raise PictureRefused(
-                f"{pfad.name} ist {len(inhalt) / 1048576:.1f} MB groß, "
-                f"erlaubt sind {MAX_UPLOAD // 1048576} MB")
+                tr("{name} ist {size} MB groß, erlaubt sind {limit} MB", name=pfad.name,
+                   size=decimal(f"{len(inhalt) / 1048576:.1f}"), limit=MAX_UPLOAD // 1048576))
         ziel = ziel or self.destination()
         url, antwort = self._upload_url(pfad, len(inhalt), ziel,
                                         taken_at or pfad.stat().st_mtime)

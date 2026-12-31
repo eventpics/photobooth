@@ -9,6 +9,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QAbstractButton, QWidget
 
+from booth.language import decimal, mark, tr
+
 from . import theme
 
 
@@ -18,30 +20,35 @@ class Words:
     card: str           # on the start screen
     todo: str           # under it
     title: str          # over the question in the settings
-    since: str          # behind "Eingemessen …, seitdem"
+    since: str          # when it was calibrated, and what has happened since
 
 
 #: What booth/drift.py finds out, and "lamp" where the lamp is the reason.
 WORDS = {
-    "dark": Words("zu dunkel", "Fotos zu dunkel", "Bitte neu einmessen",
-                  "Die Fotos werden zu dunkel",
-                  "ist es dunkler geworden. Bitte neu einmessen."),
-    "bright": Words("zu hell", "Fotos zu hell", "Bitte neu einmessen",
-                    "Die Fotos werden zu hell",
-                    "ist es heller geworden. Bitte neu einmessen."),
-    "yellow": Words("zu gelb", "Fotos zu gelb", "Bitte neu einmessen",
-                    "Die Fotos werden zu gelb",
-                    "ist das Licht gelber geworden. Bitte neu einmessen."),
-    "blue": Words("zu blau", "Fotos zu blau", "Bitte neu einmessen",
-                  "Die Fotos werden zu blau",
-                  "ist das Licht blauer geworden. Bitte neu einmessen."),
-    "blurred": Words("unscharf", "Fotos unscharf", "Bitte Linse abwischen",
-                     "Die Fotos werden unscharf",
-                     "sind die Fotos unscharf geworden. Bitte die Linse abwischen oder "
-                     "neu einmessen."),
-    "lamp": Words("zu dunkel", "Leuchte ist aus", "Bitte einschalten",
-                  "Die Leuchte antwortet nicht",
-                  "ist die Leuchte ausgefallen. Bitte einschalten."),
+    "dark": Words(mark("zu dunkel"), mark("Fotos zu dunkel"), mark("Bitte neu einmessen"),
+                  mark("Die Fotos werden zu dunkel"),
+                  mark("Eingemessen {when}, seitdem ist es dunkler geworden. Bitte neu "
+                       "einmessen.")),
+    "bright": Words(mark("zu hell"), mark("Fotos zu hell"), mark("Bitte neu einmessen"),
+                    mark("Die Fotos werden zu hell"),
+                    mark("Eingemessen {when}, seitdem ist es heller geworden. Bitte neu "
+                         "einmessen.")),
+    "yellow": Words(mark("zu gelb"), mark("Fotos zu gelb"), mark("Bitte neu einmessen"),
+                    mark("Die Fotos werden zu gelb"),
+                    mark("Eingemessen {when}, seitdem ist das Licht gelber geworden. Bitte neu "
+                         "einmessen.")),
+    "blue": Words(mark("zu blau"), mark("Fotos zu blau"), mark("Bitte neu einmessen"),
+                  mark("Die Fotos werden zu blau"),
+                  mark("Eingemessen {when}, seitdem ist das Licht blauer geworden. Bitte neu "
+                       "einmessen.")),
+    "blurred": Words(mark("unscharf"), mark("Fotos unscharf"), mark("Bitte Linse abwischen"),
+                     mark("Die Fotos werden unscharf"),
+                     mark("Eingemessen {when}, seitdem sind die Fotos unscharf geworden. Bitte "
+                          "die Linse abwischen oder neu einmessen.")),
+    "lamp": Words(mark("zu dunkel"), mark("Leuchte ist aus"), mark("Bitte einschalten"),
+                  mark("Die Leuchte antwortet nicht"),
+                  mark("Eingemessen {when}, seitdem ist die Leuchte ausgefallen. Bitte "
+                       "einschalten.")),
 }
 
 
@@ -57,50 +64,53 @@ def about_the_stick(usb: dict[str, Any]) -> tuple[str, str] | None:
     """
     missing = usb.get("present") is False
     if usb.get("stuck"):
-        return ("USB-Stick nimmt keine Bilder an",
-                "Die Box kann auf diesem Stick nichts speichern. Steckt bitte einen anderen "
-                "an, dann geht es sofort weiter.")
+        return (tr("USB-Stick nimmt keine Bilder an"),
+                tr("Die Box kann auf diesem Stick nichts speichern. Steckt bitte einen anderen an, "
+                   "dann geht es sofort weiter."))
     if missing and usb.get("attached"):
-        return ("USB-Stick wird eingebunden",
-                "Der Stick steckt, die Box richtet ihn gerade ein. Das dauert nach dem "
-                "Einschalten einen Moment. Gleich geht es los.")
+        return (tr("USB-Stick wird eingebunden"),
+                tr("Der Stick steckt, die Box richtet ihn gerade ein. Das dauert nach dem "
+                   "Einschalten einen Moment. Gleich geht es los."))
     if missing and usb.get("pending"):
-        return ("Den USB-Stick bitte noch einmal anstecken",
-                "Die letzten Bilder sind noch nicht darauf und wären sonst verloren. Lasst "
-                "ihn eine Minute stecken und schaltet die Box vorher nicht aus.")
+        return (tr("Den USB-Stick bitte noch einmal anstecken"),
+                tr("Die letzten Bilder sind noch nicht darauf und wären sonst verloren. Lasst ihn "
+                   "eine Minute stecken und schaltet die Box vorher nicht aus."))
     if missing:
-        return ("USB-Stick fehlt",
-                "Die Bilder gehören euch und ihr nehmt sie auf dem Stick mit. Ohne ihn macht "
-                "die Box keine Aufnahmen. Steckt den Stick an, dann geht es sofort weiter.")
+        return (tr("USB-Stick fehlt"),
+                tr("Die Bilder gehören euch und ihr nehmt sie auf dem Stick mit. Ohne ihn macht "
+                   "die Box keine Aufnahmen. Steckt den Stick an, dann geht es sofort weiter."))
     if usb.get("full"):
-        return ("USB-Stick ist voll",
-                "Alle Bilder bis jetzt sind darauf, für weitere ist kein Platz mehr. Steckt "
-                "einen leeren Stick an, dann geht es sofort weiter.")
+        return (tr("USB-Stick ist voll"),
+                tr("Alle Bilder bis jetzt sind darauf, für weitere ist kein Platz mehr. Steckt "
+                   "einen leeren Stick an, dann geht es sofort weiter."))
     return None
 
 
 def explained(what: str, stops: float | None, when: str) -> str:
     """The reason in whole sentences, for whoever has to decide."""
     if what == "lamp":
-        return ("Ohne sie werden die Fotos zu dunkel. Schau nach, ob sie an ist und Strom hat. "
-                "Bleibt sie aus, kann die Box ohne sie neu einmessen.")
+        return tr("Ohne sie werden die Fotos zu dunkel. Schau nach, ob sie an ist und Strom hat. "
+                  "Bleibt sie aus, kann die Box ohne sie neu einmessen.")
     if what == "blurred":
-        return ("In den letzten Fotos ist nichts richtig scharf. Wisch zuerst die Linse mit "
-                "einem weichen Tuch ab. Hilft das nicht, stell dich an den Platz der Gäste, "
-                "halt ein Blatt mit Text vor dich und miss neu ein.")
-    if what in ("yellow", "blue"):
-        colour, why = (("gelber", "das Tageslicht weg") if what == "yellow"
-                       else ("blauer", "Tageslicht dazugekommen"))
-        return (f"Das Licht ist {colour} als beim Einmessen {when}. Meistens ist dann {why}. "
-                "Stell dich an den Platz der Gäste und miss neu ein, dann stimmen die Farben "
-                "wieder.")
+        return tr("In den letzten Fotos ist nichts richtig scharf. Wisch zuerst die Linse mit "
+                  "einem weichen Tuch ab. Hilft das nicht, stell dich an den Platz der Gäste, halt "
+                  "ein Blatt mit Text vor dich und miss neu ein.")
+    if what == "yellow":
+        return tr("Das Licht ist gelber als beim Einmessen {when}. Meistens ist dann das "
+                  "Tageslicht weg. Stell dich an den Platz der Gäste und miss neu ein, dann "
+                  "stimmen die Farben wieder.", when=when)
+    if what == "blue":
+        return tr("Das Licht ist blauer als beim Einmessen {when}. Meistens ist dann Tageslicht "
+                  "dazugekommen. Stell dich an den Platz der Gäste und miss neu ein, dann "
+                  "stimmen die Farben wieder.", when=when)
     share = 2 ** (stops or 0.0)
     if what == "dark":
-        light = f"nur noch etwa {max(5, round(share * 20) * 5)} Prozent vom Licht"
-    else:
-        light = f"etwa {share:.1f}-mal so viel Licht wie".replace(".", ",")
-    return (f"Die Fotos bekommen {light} beim Einmessen {when}. Stell dich an den Platz "
-            "der Gäste und miss neu ein, dann passt die Helligkeit wieder.")
+        return tr("Die Fotos bekommen nur noch etwa {percent} Prozent vom Licht beim Einmessen "
+                  "{when}. Stell dich an den Platz der Gäste und miss neu ein, dann passt die "
+                  "Helligkeit wieder.", percent=max(5, round(share * 20) * 5), when=when)
+    return tr("Die Fotos bekommen etwa {times}-mal so viel Licht wie beim Einmessen {when}. "
+              "Stell dich an den Platz der Gäste und miss neu ein, dann passt die Helligkeit "
+              "wieder.", times=decimal(f"{share:.1f}"), when=when)
 
 
 class Notice(QAbstractButton):
@@ -129,7 +139,7 @@ class Notice(QAbstractButton):
     @property
     def lines(self) -> tuple[str, str]:
         words = WORDS.get(self.what)
-        return (words.card, words.todo) if words else ("", "")
+        return (tr(words.card), tr(words.todo)) if words else ("", "")
 
     #: Where the two lines stand, and in which letters.
     TEXT_X, TEXT_W = 92, W - 92 - 22

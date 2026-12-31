@@ -4,7 +4,8 @@ Software for a self-built photo booth on the Raspberry Pi: live view and
 countdown in full screen, a single picture or a collage with frames and
 lettering, printing on a Canon Selphy, all pictures on a USB stick and, if you
 want it, upload to EventPics with a QR code for every picture. It is operated on
-a touchscreen; the settings sit behind a PIN.
+a touchscreen; the settings sit behind a PIN. The booth speaks English, German,
+Spanish, French, Italian and Portuguese.
 
 The interface is a program of its own (Qt), not a browser and not a web server.
 The live image goes straight from the camera onto the GPU. The box can only be
@@ -23,8 +24,8 @@ whole on any other screen.
 
 The easy way: the Raspberry Pi Imager writes a single file to the card, the card
 goes into the Pi, and when it is switched on for the first time the booth asks
-for the rest on its own screen: Wi-Fi, PIN, EventPics, lamp, measuring. No
-keyboard, no terminal. A Pi 4 and a Pi 5 take the same file.
+for the rest on its own screen: language, Wi-Fi, PIN, EventPics, lamp, measuring.
+No keyboard, no terminal. A Pi 4 and a Pi 5 take the same file.
 
 There is no download yet, but it can be built. Docker and **Raspberry Pi OS Lite
 (64-bit)** as an `.img.xz` are all that is needed:
@@ -63,8 +64,8 @@ sudo reboot
 ```
 
 After the reboot the booth is on the screen, and the first time it asks for the
-rest itself: Wi-Fi, PIN, EventPics, lamp, measuring. Later the gear icon and this
-PIN lead to the settings. Forgotten the PIN? `bash set-pin.sh` sets a new one
+rest itself: language, Wi-Fi, PIN, EventPics, lamp, measuring. Later the gear icon
+and this PIN lead to the settings. Forgotten the PIN? `bash set-pin.sh` sets a new one
 without knowing the old one.
 
 Everything comes from the Raspberry Pi OS package sources, nothing through pip,
@@ -613,6 +614,7 @@ booth/
   usb.py, journal.py        the pictures on the stick, the queue
   admin.py                  the PIN and the settings fields
   palette.py                colour roles and the ready-made schemes
+  language.py, languages/   what the booth says, one file for every language
   hardware/                 camera (picamera2), GPIO (gpiozero/lgpio), LED strip,
                             printer (CUPS), Wi-Fi (NetworkManager), system values -
                             each with a simulation
@@ -634,9 +636,25 @@ reaches lgpio there.
 
 ## Language
 
-Code, comments and file names are English. What guests and builders read is
-German: the interface, the messages on screen, the settings labels and the build
-guide. Stored values and option names are English, their labels German.
+The booth speaks German, English, Spanish, French, Italian and Portuguese. A new
+one asks on its first page, later the language is a page of the settings. A tap
+changes it at once, for the guests as well, and the on-screen keyboard changes
+along with it. Letters of other languages are behind its `áñç` key. What a host
+has typed stays as it is.
+
+German is the source and stands in the code, wrapped in `tr()`. Every other
+language is one file in `booth/languages`, with the German text as the key. What
+is missing there stays German. Two checks help when texts change, or when a
+language is added:
+
+```bash
+python3 tests/test_languages.py                  # is every text there in every language
+python3 tests/test_languages.py --missing fr     # what is still to be translated
+python3 tests/test_text_fits.py --language fr    # does it all fit on the screens
+```
+
+Code, comments and file names are English, and so are stored values and option
+names. The build guide and what the installation scripts print is German only.
 
 ## Licence
 

@@ -17,6 +17,9 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from booth.language import current, tr
+from booth.language import decimal as point     # ask_number() has a `decimal` of its own
+
 from . import theme
 
 # The same live colour objects as everywhere else. This module and the PIN
@@ -33,12 +36,41 @@ MUTED = theme.DIM
 ACCENT = theme.BONE
 FOCUS = theme.AMBER
 
-ROWS_LOWER = ["1234567890ß", "qwertzuiopü", "asdfghjklöä", "yxcvbnm,.-"]
-ROWS_UPPER = ["!\"§$%&/()=?", "QWERTZUIOPÜ", "ASDFGHJKLÖÄ", "YXCVBNM;:_"]
-ROWS_SYMBOL = ["1234567890@", "#+*'&/()[]\\", "<>{}|~^°€£", "!?;:_\"…–"]
-#: A capital that comes by itself. The digits stay: a date starts with one.
-ROWS_FIRST = [ROWS_LOWER[0], *ROWS_UPPER[1:3], "YXCVBNM,.-"]
+#: The keys of each language, as they lie on a keyboard there: the digits, what
+#: the shift key makes of them, and three rows of letters.
+KEYS = {
+    "de": ("1234567890ß", "!\"§$%&/()=?", "qwertzuiopü", "asdfghjklöä", "yxcvbnm"),
+    "en": ("1234567890", "!@#$%^&*()", "qwertyuiop", "asdfghjkl'", "zxcvbnm"),
+    "es": ("1234567890'¡", "!\"·$%&/()=?¿", "qwertyuiop", "asdfghjklñ", "zxcvbnm"),
+    "fr": ("1234567890'", "!\"£$%&/()=?", "azertyuiopé", "qsdfghjklmè", "wxcvbnç"),
+    "it": ("1234567890'", "!\"£$%&/()=?", "qwertyuiopè", "asdfghjklòà", "zxcvbnm"),
+    "pt": ("1234567890'", "!\"#$%&/()=?", "qwertyuiopã", "asdfghjklçé", "zxcvbnm"),
+}
+#: Together with the letters, everything a password for a network can have in it.
+SYMBOLS = ("1234567890@=", "#+*'&/()[]\\|", "<>{}~^`°€£$%", "!?¡¿;:_\"…–")
+#: The letters of the guests' names, whatever language the booth speaks.
+ACCENTS = ("àáâãäåæç", "èéêëìíîï", "ñòóôõöøœ", "ùúûüýßšž")
 NUMPAD = ["789", "456", "123"]
+
+
+def rows(mode: str) -> tuple[str, str, str, str]:
+    """The characters of one page: "lower", "first", "upper", "symbol", "accent", "ACCENT"."""
+    if mode == "symbol":
+        return SYMBOLS
+    if mode == "accent":
+        return ACCENTS
+    if mode == "ACCENT":
+        # One ß for both: the capital one is missing in most typefaces.
+        return tuple(row.replace("ß", "?").upper().replace("?", "ß") for row in ACCENTS)
+    digits, shifted, *letters = KEYS[current()]
+    if mode == "lower":
+        return digits, letters[0], letters[1], letters[2] + ",.-"
+    first, second, third = (row.upper() for row in letters)
+    if mode == "first":
+        # A capital that comes by itself. The digits stay: a date starts with one.
+        return digits, first, second, third + ",.-"
+    return shifted, first, second, third + ";:_"
+
 
 #: The sheet everything is drawn on. The keys are placed against its lower
 #: edge rather than at a fixed height, so that a row cannot end up hanging
@@ -103,7 +135,7 @@ class KeyboardOverlay(QWidget):
     def ask_number(self, title: str, value: float | int | None, on_done: Callable[[str], None],
                    hint: str = "", decimal: bool = False) -> None:
         self.numeric, self.decimal, self.secret = True, decimal, False
-        text = "" if value is None else (f"{value:g}".replace(".", ",") if decimal else str(int(value)))
+        text = "" if value is None else (point(f"{value:g}") if decimal else str(int(value)))
         self._open(title, text, on_done, hint, 12)
 
     def _open(self, title: str, value: str, on_done, hint: str, max_len: int,
@@ -149,25 +181,23 @@ class KeyboardOverlay(QWidget):
                                                  size, size), ch, "char"))
             y = top + 3 * (size + gap)
             if self.decimal:
-                self.keys.append(_Key(QRectF(left, y, size, size), ",", "char"))
+                self.keys.append(_Key(QRectF(left, y, size, size), point("."), "char"))
                 self.keys.append(_Key(QRectF(left + size + gap, y, size, size), "0", "char"))
             else:
                 self.keys.append(_Key(QRectF(left, y, 2 * size + gap, size), "0", "char"))
             self.keys.append(_Key(QRectF(left + 2 * (size + gap), y, size, size), "⌫", "back"))
             x = left + 3 * (size + gap) + gap
-            self.keys.append(_Key(QRectF(x, top, 220, 2 * size + gap), "Übernehmen", "ok"))
+            self.keys.append(_Key(QRectF(x, top, 220, 2 * size + gap), tr("Übernehmen"), "ok"))
             self.keys.append(_Key(QRectF(x, top + 2 * (size + gap), 220, 2 * size + gap),
-                                  "Abbrechen", "cancel"))
+                                  tr("Abbrechen"), "cancel"))
             return
 
-        rows = {"lower": ROWS_LOWER, "first": ROWS_FIRST, "upper": ROWS_UPPER,
-                "symbol": ROWS_SYMBOL}[self.mode]
         size, gap, side = 110, 12, 180
         # The lowest two rows are the widest, and nothing sticks out past them.
         full = 10 * size + 9 * gap + 2 * (side + gap)
         # Five rows: four of letters and the one with space and the buttons.
         top = PANEL.bottom() - PANEL_PAD - (5 * size + 4 * gap)
-        for r, row in enumerate(rows):
+        for r, row in enumerate(rows(self.mode)):
             width = len(row) * size + (len(row) - 1) * gap
             y = top + r * (size + gap)
             left = (theme.STAGE_W - width) / 2
@@ -176,18 +206,23 @@ class KeyboardOverlay(QWidget):
             if r == 2 and self.lines > 1:
                 x = left + width + gap
                 self.keys.append(_Key(QRectF(x, y, (theme.STAGE_W + full) / 2 - x, size),
-                                      "Neue\nZeile", "line"))
+                                      tr("Neue\nZeile"), "line"))
             if r == 3:
-                label = "⇩" if self.mode == "upper" else "⇧"
-                self.keys.append(_Key(QRectF(left - gap - side, y, side, size), label, "shift"))
-                self.keys.append(_Key(QRectF(left + width + gap, y, side, size), "⌫", "back"))
+                # Always in the same place, however many letters lie between them.
+                left, right = (theme.STAGE_W - full) / 2, (theme.STAGE_W + full) / 2 - side
+                label = "⇩" if self.mode in ("upper", "ACCENT") else "⇧"
+                self.keys.append(_Key(QRectF(left, y, side, size), label, "shift"))
+                self.keys.append(_Key(QRectF(right, y, side, size), "⌫", "back"))
         y = top + 4 * (size + gap)
         x = (theme.STAGE_W - full) / 2
-        space = full - side - 2 * size - 2 * 220 - 5 * gap
+        space = full - 2 * side - 2 * size - 2 * 220 - 6 * gap
         for width, name, action in ((side, "?123" if self.mode != "symbol" else "abc", "symbols"),
+                                    (side, "abc" if self.mode in ("accent", "ACCENT") else "áñç",
+                                     "accents"),
                                     (size, "←", "left"), (size, "→", "right"),
-                                    (space, "Leerzeichen", "space"),
-                                    (220, "Abbrechen", "cancel"), (220, "Übernehmen", "ok")):
+                                    (space, tr("Leerzeichen"), "space"),
+                                    (220, tr("Abbrechen"), "cancel"),
+                                    (220, tr("Übernehmen"), "ok")):
             self.keys.append(_Key(QRectF(x, y, width, size), name, action))
             x += width + gap
 
@@ -246,7 +281,7 @@ class KeyboardOverlay(QWidget):
         if not self._allowed(key):
             return
         if key.action == "char":
-            if not (self.numeric and key.label == "," and "," in self.text):
+            if not (self.numeric and key.label == point(".") and key.label in self.text):
                 self._put(key.label)
         elif key.action == "back":
             if self.at:
@@ -268,6 +303,15 @@ class KeyboardOverlay(QWidget):
                 self.mode, self.locked = "symbol", False
                 self._layout()
             return
+        elif key.action == "accents":
+            if self.mode in ("accent", "ACCENT"):
+                self._letters()
+            else:
+                # Small or capital, like the letters it was opened from.
+                self.mode = "ACCENT" if self.mode in ("first", "upper") else "accent"
+                self.locked = False
+                self._layout()
+            return
         elif key.action in ("ok", "cancel"):
             self._finish(key.action == "ok")
             return
@@ -276,6 +320,10 @@ class KeyboardOverlay(QWidget):
 
     def _shift(self) -> None:
         """Capitals for one letter. Two quick taps keep them."""
+        if self.mode in ("accent", "ACCENT"):
+            self.mode = "accent" if self.mode == "ACCENT" else "ACCENT"
+            self._layout()
+            return
         now = time.monotonic()
         quick, self.shift_at = now - self.shift_at < self.LOCK_S, now
         self.locked = quick and not self.locked
@@ -374,7 +422,8 @@ class KeyboardOverlay(QWidget):
         on = self._allowed(key)
         down = key is self.pressed and on
         special = key.action == "ok" or (key.action == "shift" and self.locked)
-        muted = key.action in ("shift", "back", "symbols", "cancel", "line", "left", "right")
+        muted = key.action in ("shift", "back", "symbols", "accents", "cancel", "line", "left",
+                               "right")
         bg = ACCENT if special else (theme.PRESSED if muted else CARD)
         if down:
             bg = (theme.mix(ACCENT, BG, 0.18) if special

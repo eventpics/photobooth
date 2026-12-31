@@ -18,16 +18,17 @@ import threading
 from typing import Any, Callable
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QPainter, QPen
+from PySide6.QtGui import QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLayout, QScrollArea, QVBoxLayout,
                                QWidget)
 
 from booth.admin import AdminAuth, apply_settings, eventpics_info
+from booth.language import LANGUAGES, current, mark, tr
 from booth.later import later
 
 from . import power, theme
-from .controls import (Card, ChooserOverlay, ConfirmOverlay, MenuRow, StateLine, button,
-                       clear, hairline, label, style, touch_scrolling)
+from .controls import (Card, ChooserOverlay, ConfirmOverlay, MenuRow, Segments, StateLine,
+                       button, clear, hairline, label, style, touch_scrolling)
 from .keyboard import KeyboardOverlay
 from .networks import WifiPanel
 from .pin import KEY_GAP, PAD_H, PinPad
@@ -39,75 +40,75 @@ log = logging.getLogger(__name__)
 
 DEFAULT_PIN = AdminAuth.DEFAULT_PIN
 
-STEPS = (("wifi", "WLAN"), ("pin", "PIN"), ("eventpics", "EventPics"),
-         ("lamp", "Leuchte"), ("calibrate", "Einmessen"))
+STEPS = (("wifi", mark("WLAN")), ("pin", mark("PIN")), ("eventpics", mark("EventPics")),
+         ("lamp", mark("Leuchte")), ("calibrate", mark("Einmessen")))
 ORDER = ("hello", *(key for key, _name in STEPS), "ready")
 
 #: What each page is called and what it is about.
 WORDS = {
-    "hello": ("Willkommen bei deiner Fotobox",
-              "In fünf Schritten ist sie bereit für die Feier. Leg dir das hier zurecht:"),
+    "hello": (mark("Willkommen bei deiner Fotobox"),
+              mark("In fünf Schritten ist sie bereit für die Feier. Leg dir das hier zurecht:")),
     "wifi": ("WLAN",
-             "Damit die Fotos sofort in deiner Galerie landen. Tippe auf dein Netz und gib "
-             "das Passwort ein."),
-    "pin": ("Deine PIN",
-            "Mit ihr kommst nur du in die Einstellungen. Merk sie dir gut."),
+             mark("Damit die Fotos sofort in deiner Galerie landen. Tippe auf dein Netz und gib "
+                  "das Passwort ein.")),
+    "pin": (mark("Deine PIN"),
+            mark("Mit ihr kommst nur du in die Einstellungen. Merk sie dir gut.")),
     "eventpics": ("EventPics",
-                  "Die Fotos gehen gleich in deine Online-Galerie, und die Gäste holen sie "
-                  "sich aufs Handy."),
-    "lamp": ("Leuchte", "Welche Leuchte hängt an deiner Fotobox?"),
-    "calibrate": ("Einmessen",
-                  "Zum Schluss stellt sich die Kamera auf den Platz ein, an dem deine Gäste "
-                  "stehen."),
-    "ready": ("Geschafft",
-              "Fehlt noch etwas? Das geht auch später: auf das Zahnrad tippen und deine PIN "
-              "eingeben."),
+                  mark("Die Fotos gehen gleich in deine Online-Galerie, und die Gäste holen sie "
+                       "sich aufs Handy.")),
+    "lamp": (mark("Leuchte"), mark("Welche Leuchte hängt an deiner Fotobox?")),
+    "calibrate": (mark("Einmessen"),
+                  mark("Zum Schluss stellt sich die Kamera auf den Platz ein, an dem deine Gäste "
+                       "stehen.")),
+    "ready": (mark("Geschafft"),
+              mark("Fehlt noch etwas? Das geht auch später: auf das Zahnrad tippen und deine PIN "
+                   "eingeben.")),
 }
 
 #: What to have ready before it begins.
-NEEDED = ("Das Passwort von deinem WLAN",
-          "Dein Handy mit der EventPics-App",
-          "Die Leuchte, angesteckt und eingeschaltet",
-          "Ein Blatt Papier mit Text darauf")
+NEEDED = (mark("Das Passwort von deinem WLAN"),
+          mark("Dein Handy mit der EventPics-App"),
+          mark("Die Leuchte, angesteckt und eingeschaltet"),
+          mark("Ein Blatt Papier mit Text darauf"))
 
 #: The way to the key, on the phone.
-KEY_STEPS = ("Öffne die EventPics-App am Handy und tippe in den Einstellungen auf "
-             "„API-Schlüssel-Verwaltung“.",
-             "Dort steht der „QR-Code für die Fotobox“. Fehlt er noch, tippe auf "
-             "„API-Schlüssel generieren“.",
-             "Tippe hier auf „QR-Code scannen“ und halte das Handy vor die Kamera.")
+KEY_STEPS = (mark("Öffne die EventPics-App am Handy und tippe in den Einstellungen auf "
+                  "„API-Schlüssel-Verwaltung“."),
+             mark("Dort steht der „QR-Code für die Fotobox“. Fehlt er noch, tippe auf "
+                  "„API-Schlüssel generieren“."),
+             mark("Tippe hier auf „QR-Code scannen“ und halte das Handy vor die Kamera."))
 
 #: The lamps to choose from: the name, a line about it, and what to say once it
 #: has been chosen.
 LAMPS = {
-    "godox": ("Godox-Leuchte mit Bluetooth",
-              "Zum Beispiel die LP400Bi aus unserer Bauanleitung", ""),
-    "pwm": ("Selbstgebaute LED-Fläche",
-            "12 Volt, über ein MOSFET-Modul am Raspberry Pi",
-            "Die Leuchte wird jetzt für zwei Sekunden heller. Wenn nicht: Prüf ihr Netzteil "
-            "und die Kabel zum MOSFET-Modul."),
-    "dmx": ("Scheinwerfer mit DMX",
-            "Über einen USB-Adapter, der Dimmer liegt auf Kanal 1",
-            "Der Scheinwerfer wird jetzt für zwei Sekunden heller. Wenn nicht: Prüf den "
-            "Adapter. Anschluss und Kanal stehen später in den Einstellungen unter "
-            "„Erweitert“."),
-    "none": ("Eine andere oder noch keine",
-             "Die Fotobox steuert sie dann nicht",
-             "Schalte deine Leuchte vor der Feier selbst ein und lass sie den ganzen Abend "
-             "brennen."),
+    "godox": (mark("Godox-Leuchte mit Bluetooth"),
+              mark("Zum Beispiel die LP400Bi aus unserer Bauanleitung"), ""),
+    "pwm": (mark("Selbstgebaute LED-Fläche"),
+            mark("12 Volt, über ein MOSFET-Modul am Raspberry Pi"),
+            mark("Die Leuchte wird jetzt für zwei Sekunden heller. Wenn nicht: Prüf ihr Netzteil "
+                 "und die Kabel zum MOSFET-Modul.")),
+    "dmx": (mark("Scheinwerfer mit DMX"),
+            mark("Über einen USB-Adapter, der Dimmer liegt auf Kanal 1"),
+            mark("Der Scheinwerfer wird jetzt für zwei Sekunden heller. Wenn nicht: Prüf den "
+                 "Adapter. Anschluss und Kanal stehen später in den Einstellungen unter "
+                 "„Erweitert“.")),
+    "none": (mark("Eine andere oder noch keine"),
+             mark("Die Fotobox steuert sie dann nicht"),
+             mark("Schalte deine Leuchte vor der Feier selbst ein und lass sie den ganzen Abend "
+                  "brennen.")),
 }
 
 #: How a Godox forgets whom it belonged to. These are the words on the LP400Bi.
-RESET_STEPS = ("Drück an der Leuchte auf MENU und wähl mit dem Drehknopf „Bluetooth“. Dort muss "
-               "„ON“ stehen, sonst schalte es ein.",
-               "Wähl „Reset“, drück auf den Drehknopf und dreh ihn dann weiter, bis der "
-               "Balken voll ist.",
-               "Tippe hier auf „Leuchte verbinden“.")
+RESET_STEPS = (mark("Drück an der Leuchte auf MENU und wähl mit dem Drehknopf „Bluetooth“. Dort "
+                    "muss „ON“ stehen, sonst schalte es ein."),
+               mark("Wähl „Reset“, drück auf den Drehknopf und dreh ihn dann weiter, bis der "
+                    "Balken voll ist."),
+               mark("Tippe hier auf „Leuchte verbinden“."))
 
 #: What to do before the measuring.
-PLACE_STEPS = ("Stell die Fotobox dorthin, wo sie bei der Feier stehen wird.",
-               "Schalte das Licht ein, das dann auch brennt.",
-               "Nimm das Blatt mit dem Text in die Hand und tippe auf „Einmessen“.")
+PLACE_STEPS = (mark("Stell die Fotobox dorthin, wo sie bei der Feier stehen wird."),
+               mark("Schalte das Licht ein, das dann auch brennt."),
+               mark("Nimm das Blatt mit dem Text in die Hand und tippe auf „Einmessen“."))
 
 #: The column with the steps, and the space around everything beside it.
 LEFT_W, PAD = 470, 80
@@ -134,6 +135,7 @@ QLabel#sub {{ font-size: 21px; }}
 QLabel#dot {{ background: {theme.AMBER.name()}; border: 13px solid {theme.INK_2.name()};
               border-radius: 19px; }}
 QPushButton#action, QPushButton#quiet {{ font-size: 23px; padding: 20px 32px; }}
+QPushButton#segment {{ font-size: 21px; }}
 """
 
 
@@ -150,7 +152,7 @@ def listed(lines: tuple[str, ...], in_order: bool = True) -> QWidget:
         circle.setFixedSize(38, 38)
         circle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row.addWidget(circle, 0, Qt.AlignmentFlag.AlignTop)
-        words = label(line, "words", wrap=True)
+        words = label(tr(line), "words", wrap=True)
         # Level with the number, not with the top of its circle.
         words.setContentsMargins(0, 3, 0, 0)
         row.addWidget(words, 1)
@@ -167,8 +169,8 @@ class NewPin(PinPad):
         super().__init__(None, middle=450, dots_top=62, keys_top=62 + 24 + 2 * KEY_GAP)
         self.setFixedSize(900, round(62 + 24 + 2 * KEY_GAP + PAD_H + 2))
         self.first = ""
-        self.says = ("Deine PIN steht. Zum Ändern tippst du einfach eine neue ein." if known
-                     else "Denk dir vier Ziffern aus")
+        self.says = (tr("Deine PIN steht. Zum Ändern tippst du einfach eine neue ein.") if known
+                     else tr("Denk dir vier Ziffern aus"))
         self.wrong = False
 
     def _submit(self) -> None:
@@ -176,13 +178,14 @@ class NewPin(PinPad):
         self.wrong = False
         if pin == DEFAULT_PIN:
             self.first, self.wrong = "", True
-            self.says = f"{DEFAULT_PIN} probiert jeder zuerst. Nimm lieber eine andere."
+            self.says = tr("{pin} probiert jeder zuerst. Nimm lieber eine andere.",
+                           pin=DEFAULT_PIN)
         elif not self.first:
             self.first = pin
-            self.says = "Und zur Sicherheit noch einmal"
+            self.says = tr("Und zur Sicherheit noch einmal")
         elif pin != self.first:
             self.first, self.wrong = "", True
-            self.says = "Das waren zwei verschiedene. Bitte noch einmal von vorn."
+            self.says = tr("Das waren zwei verschiedene. Bitte noch einmal von vorn.")
         else:
             self.chosen.emit(pin)
         self.update()
@@ -229,8 +232,11 @@ class StepList(QWidget):
         p.setPen(theme.BONE)
         p.setFont(theme.font(44, weight=QFont.Weight.Bold, families=theme.WORDMARK))
         left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        p.drawText(QRectF(56, 64, LEFT_W - 80, 56), left, "EventPics")
-        p.drawText(QRectF(56, 118, LEFT_W - 80, 56), left, "Fotobox")
+        # Two words in some languages, and together they are wider than the column.
+        name, room = tr("Fotobox"), LEFT_W - 80
+        fits = QFontMetricsF(p.font()).horizontalAdvance(name) <= room
+        for i, line in enumerate(("EventPics", *((name,) if fits else name.split(" ", 1)))):
+            p.drawText(QRectF(56, 64 + i * 54, room, 56), left, line)
 
         half = self.CIRCLE / 2
         for i, (key, name) in enumerate(STEPS):
@@ -258,7 +264,8 @@ class StepList(QWidget):
             p.setPen(theme.BONE if here or done else theme.DIM)
             p.setFont(theme.font(26, weight=QFont.Weight.Bold if here
                                  else QFont.Weight.Normal))
-            p.drawText(QRectF(56 + self.CIRCLE + 24, y, LEFT_W - 160, self.CIRCLE), left, name)
+            p.drawText(QRectF(56 + self.CIRCLE + 24, y, LEFT_W - 160, self.CIRCLE), left,
+                       tr(name))
         p.end()
 
 
@@ -300,8 +307,13 @@ class WelcomeScreen(QWidget):
         box = QVBoxLayout(self.side)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(0)
+        #: Above everything else, and only there where it begins.
+        self.languages = Segments(list(LANGUAGES.items()), current(), height=62)
+        self.languages.changed.connect(lambda key: self.window().speak(key))
+        self.languages.setContentsMargins(0, 0, 0, 40)
         self.title = label("", "title")
         self.about = label("", "about", wrap=True)
+        box.addWidget(self.languages)
         box.addWidget(self.title)
         box.addSpacing(12)
         box.addWidget(self.about)
@@ -316,10 +328,10 @@ class WelcomeScreen(QWidget):
                           border=theme.LINE_2, font=theme.font(26, weight=QFont.Weight.DemiBold),
                           text=text, on_click=on_click)
 
-        self.back = foot("Zurück", self._back)
+        self.back = foot(tr("Zurück"), self._back)
         put(self.back, LEFT_W + PAD, FOOT_Y, 220, FOOT_H)
-        self.next = foot("Weiter", self._next)
-        off = foot("Ausschalten",
+        self.next = foot(tr("Weiter"), self._next)
+        off = foot(tr("Ausschalten"),
                    lambda: power.ask(self.confirm, self._power_off, backend.stranded()))
         off.fg = theme.DIM
         put(off, 56, FOOT_Y, 250, FOOT_H)
@@ -371,8 +383,9 @@ class WelcomeScreen(QWidget):
         title, about = WORDS[page]
         if self.lamp:
             title, about = LAMPS[self.lamp][:2]
-        self.title.setText(title)
-        self.about.setText(about)
+        self.languages.setVisible(page == "hello")
+        self.title.setText(tr(title))
+        self.about.setText(tr(about))
         getattr(self, f"_{page}_page")()
         self._refresh()
 
@@ -385,12 +398,12 @@ class WelcomeScreen(QWidget):
         # Everything may be left out, except for the PIN: with the one it comes
         # with, every guest would be in the settings.
         self.next.setVisible((ahead or self.page != "pin") and not self.busy)
-        self.next.set_text({"hello": "Los geht's", "ready": "Fotobox starten"}.get(
-            self.page, "Weiter" if ahead else "Überspringen"))
+        self.next.set_text({"hello": tr("Los geht's"), "ready": tr("Fotobox starten")}.get(
+            self.page, tr("Weiter") if ahead else tr("Überspringen")))
         self.next.bg = theme.AMBER if ahead else theme.INK_2
         self.next.fg = theme.START_TEXT if ahead else theme.BONE
         self.next.border = None if ahead else theme.LINE_2
-        width = 330 if self.page == "ready" else 270
+        width = max(330 if self.page == "ready" else 270, self.next.natural_size(38, 0).width())
         put(self.next, theme.STAGE_W - PAD - width, FOOT_Y, width, FOOT_H)
         self.next.update()
 
@@ -415,7 +428,7 @@ class WelcomeScreen(QWidget):
     def _finish(self) -> None:
         self.backend.config.section("app")["first_start"] = False
         self.backend.config.save()
-        self.backend.events.add("Fotobox eingerichtet", "good")
+        self.backend.events.add(tr("Fotobox eingerichtet"), "good")
         self.window().reclaim_preview()
         self.look.stop()
         self.hide()
@@ -497,10 +510,10 @@ class WelcomeScreen(QWidget):
 
     def _eventpics_page(self) -> None:
         self.key_state = StateLine()
-        self.other_event = button("Anderes Event", "quiet", self._choose_event)
+        self.other_event = button(tr("Anderes Event"), "quiet", self._choose_event)
         self._card(listed(KEY_STEPS), 34,
-                   self._buttons(button("QR-Code scannen", "action", self.scan.open),
-                                 button("Schlüssel eintippen", "quiet", self._type_key),
+                   self._buttons(button(tr("QR-Code scannen"), "action", self.scan.open),
+                                 button(tr("Schlüssel eintippen"), "quiet", self._type_key),
                                  self.other_event),
                    30, hairline(), 26, self.key_state)
         self.content.addStretch(1)
@@ -510,18 +523,20 @@ class WelcomeScreen(QWidget):
         gallery = self._gallery()
         if "eventpics" in self.done:
             name = gallery["event_title"] or gallery["link_id"]
-            self.key_state.say(f"Verbunden. Die Fotos kommen in „{name}“.", theme.SAGE)
+            self.key_state.say(tr("Verbunden. Die Fotos kommen in „{name}“.",
+                                  name=name), theme.SAGE)
         elif gallery["api_key_masked"]:
-            self.key_state.say("Der Schlüssel ist da, deine Events werden geladen …", theme.FAINT)
+            self.key_state.say(tr("Der Schlüssel ist da, deine Events werden geladen …"),
+                               theme.FAINT)
             self._load_events()
         else:
-            self.key_state.say("Noch nicht verbunden. Ohne EventPics sind die Fotos nur auf dem "
-                               "USB-Stick.", theme.FAINT)
+            self.key_state.say(tr("Noch nicht verbunden. Ohne EventPics sind die Fotos nur auf dem "
+                                  "USB-Stick."), theme.FAINT)
         self.other_event.setVisible(len(self.events) > 1)
 
     def _type_key(self) -> None:
-        self.keyboard.ask_text("API-Schlüssel", "", self._key_typed,
-                               hint="Aus der EventPics-App", secret=True)
+        self.keyboard.ask_text(tr("API-Schlüssel"), "", self._key_typed,
+                               hint=tr("Aus der EventPics-App"), secret=True)
 
     def _key_typed(self, text: str) -> None:
         if text.strip():
@@ -550,18 +565,18 @@ class WelcomeScreen(QWidget):
         self.events = result.get("events") or []
         self.other_event.setVisible(len(self.events) > 1)
         if not result.get("ok"):
-            self.key_state.say(result.get("error") or "Das hat nicht geklappt", theme.ERR)
+            self.key_state.say(result.get("error") or tr("Das hat nicht geklappt"), theme.ERR)
         elif not self.events:
-            self.key_state.say("Verbunden, aber es gibt noch kein Event. Leg in der App eines an "
-                               "und scanne den Code dann noch einmal.", theme.WARN)
+            self.key_state.say(tr("Verbunden, aber es gibt noch kein Event. Leg in der App eines "
+                                  "an und scanne den Code dann noch einmal."), theme.WARN)
         elif len(self.events) == 1:
             self._event_chosen(self.events[0]["linkId"])
         else:
-            self.key_state.say("Verbunden. Jetzt fehlt noch das Event.", theme.WARN)
+            self.key_state.say(tr("Verbunden. Jetzt fehlt noch das Event."), theme.WARN)
             self._choose_event()
 
     def _choose_event(self) -> None:
-        self.chooser.ask("In welches Event sollen die Fotos?",
+        self.chooser.ask(tr("In welches Event sollen die Fotos?"),
                          [(event["linkId"], event["title"] or event["linkId"])
                           for event in self.events],
                          self._gallery()["link_id"], self._event_chosen)
@@ -586,7 +601,7 @@ class WelcomeScreen(QWidget):
             card = Card()
             card.box.setContentsMargins(36, 12, 36, 12)
             for i, (kind, (name, about, _then)) in enumerate(LAMPS.items()):
-                row = MenuRow(name, about, last=(i == len(LAMPS) - 1), scale=ROWS)
+                row = MenuRow(tr(name), tr(about), last=(i == len(LAMPS) - 1), scale=ROWS)
                 row.clicked.connect(lambda _=False, k=kind: self._lamp_chosen(k))
                 card.box.addWidget(row)
             self.content.addWidget(card)
@@ -594,19 +609,19 @@ class WelcomeScreen(QWidget):
             return
         self.lamp_state = StateLine()
         if self.lamp == "godox":
-            self.pair_btn = button("Leuchte verbinden", "action", self._pair)
-            self._card(label("Zuerst muss die Leuchte vergessen, zu wem sie bisher gehört hat:",
+            self.pair_btn = button(tr("Leuchte verbinden"), "action", self._pair)
+            self._card(label(tr("Zuerst muss die Leuchte vergessen, zu wem sie bisher gehört hat:"),
                              "words", wrap=True), 26,
                        listed(RESET_STEPS), 30, self._buttons(self.pair_btn),
                        30, hairline(), 26, self.lamp_state)
             self.content.addSpacing(20)
             self.content.addWidget(label(
-                "So heißt es an der LP400Bi. Bei einer anderen Godox steht es in ihrer Anleitung "
-                "unter „Bluetooth Reset“. Danach hört sie auf die Fotobox und nicht mehr auf die "
-                "App von Godox.", "sub", wrap=True))
-            self.lamp_state.say("Noch nicht verbunden", theme.FAINT)
+                tr("So heißt es an der LP400Bi. Bei einer anderen Godox steht es in ihrer "
+                   "Anleitung unter „Bluetooth Reset“. Danach hört sie auf die Fotobox und nicht "
+                   "mehr auf die App von Godox."), "sub", wrap=True))
+            self.lamp_state.say(tr("Noch nicht verbunden"), theme.FAINT)
         else:
-            again = button("Noch einmal zeigen", "quiet", lambda: self._use(self.lamp))
+            again = button(tr("Noch einmal zeigen"), "quiet", lambda: self._use(self.lamp))
             self._card(self.lamp_state, *(() if self.lamp == "none"
                                           else (28, self._buttons(again))))
         self.content.addStretch(1)
@@ -621,7 +636,7 @@ class WelcomeScreen(QWidget):
             QTimer.singleShot(0, lambda: self._use(kind))
 
     def _use(self, kind: str) -> None:
-        self.lamp_state.say(LAMPS[kind][2], theme.SAGE)
+        self.lamp_state.say(tr(LAMPS[kind][2]), theme.SAGE)
         self._work(lambda: self.backend.choose_lamp(kind), "lamp")
 
     def _pair(self) -> None:
@@ -641,19 +656,19 @@ class WelcomeScreen(QWidget):
         self.busy = False
         self.pair_btn.setEnabled(True)
         if result.get("ok"):
-            self.lamp_state.say("Verbunden. Als Zeichen ist die Leuchte gerade kurz heller "
-                                "geworden.", theme.SAGE)
+            self.lamp_state.say(tr("Verbunden. Als Zeichen ist die Leuchte gerade kurz heller "
+                                   "geworden."), theme.SAGE)
             self.done.add("lamp")
         else:
-            self.lamp_state.say(result.get("error") or "Das hat nicht geklappt", theme.ERR)
+            self.lamp_state.say(result.get("error") or tr("Das hat nicht geklappt"), theme.ERR)
         self._refresh()
 
     # -- 5: the measuring -------------------------------------------------------------
     def _calibrate_page(self) -> None:
         if self.window().guest.camera_lost():
-            state = StateLine("Die Fotobox findet keine Kamera. Schalte sie aus, trenn den Strom "
-                              "und prüf, ob das Kabel der Kamera an beiden Enden gerade und fest "
-                              "sitzt.", theme.ERR)
+            state = StateLine(tr("Die Fotobox findet keine Kamera. Schalte sie aus, trenn den "
+                                 "Strom und prüf, ob das Kabel der Kamera an beiden Enden gerade "
+                                 "und fest sitzt."), theme.ERR)
             self._card(state)
             self.content.addStretch(1)
             return
@@ -667,12 +682,12 @@ class WelcomeScreen(QWidget):
         beside.addWidget(listed(PLACE_STEPS))
         beside.addSpacing(34)
         measured = "calibrate" in self.done
-        beside.addLayout(self._buttons(button("Noch einmal einmessen" if measured else "Einmessen",
-                                              "quiet" if measured else "action",
-                                              lambda: self.shot.open("calibrate"))))
+        beside.addLayout(self._buttons(button(
+            tr("Noch einmal einmessen") if measured else tr("Einmessen", about="button"),
+            "quiet" if measured else "action", lambda: self.shot.open("calibrate"))))
         if measured:
             beside.addSpacing(30)
-            beside.addWidget(StateLine("Eingemessen", theme.SAGE))
+            beside.addWidget(StateLine(tr("Eingemessen"), theme.SAGE))
         beside.addStretch(1)
         row.addLayout(beside, 1)
         self.content.addLayout(row)
@@ -686,7 +701,7 @@ class WelcomeScreen(QWidget):
 
     # -- the end ----------------------------------------------------------------------
     def _ready_page(self) -> None:
-        self.states = {key: StateLine("Wird geprüft …", theme.FAINT)
+        self.states = {key: StateLine(tr("Wird geprüft …"), theme.FAINT)
                        for key in ("camera", "network", "eventpics", "printer", "usb")}
         lines: list[QWidget | int] = []
         for line in self.states.values():
@@ -715,43 +730,47 @@ class WelcomeScreen(QWidget):
 
     def _camera_in_words(self, _state: dict) -> tuple:
         if self.window().guest.camera_lost():
-            return ("Keine Kamera gefunden. Schalte die Fotobox aus und prüf das Kabel.",
+            return (tr("Keine Kamera gefunden. Schalte die Fotobox aus und prüf das Kabel."),
                     theme.ERR)
         if "calibrate" in self.done:
-            return "Kamera bereit und eingemessen", theme.SAGE
-        return "Kamera bereit, aber noch nicht eingemessen", theme.WARN
+            return tr("Kamera bereit und eingemessen"), theme.SAGE
+        return tr("Kamera bereit, aber noch nicht eingemessen"), theme.WARN
 
     def _network_in_words(self, state: dict) -> tuple:
         network = state.get("network") or {}
         if not network.get("up"):
-            return "Kein Netz. Die Fotos kommen trotzdem auf den USB-Stick.", theme.WARN
+            return tr("Kein Netz. Die Fotos kommen trotzdem auf den USB-Stick."), theme.WARN
         if network.get("kind") == "LAN":
-            return "Netzwerkkabel angesteckt", theme.SAGE
-        return f"Verbunden mit dem WLAN {network.get('ssid') or ''}".strip(), theme.SAGE
+            return tr("Netzwerkkabel angesteckt"), theme.SAGE
+        return tr("Verbunden mit dem WLAN {name}",
+                  name=network.get("ssid") or "").strip(), theme.SAGE
 
     def _eventpics_in_words(self, _state: dict) -> tuple:
         if "eventpics" not in self.done:
-            return "Noch keine Galerie bei EventPics", theme.WARN
+            return tr("Noch keine Galerie bei EventPics"), theme.WARN
         gallery = self._gallery()
-        return f"Galerie: „{gallery['event_title'] or gallery['link_id']}“", theme.SAGE
+        return tr("Galerie: „{name}“",
+                  name=gallery["event_title"] or gallery["link_id"]), theme.SAGE
 
     @staticmethod
     def _printer_in_words(state: dict) -> tuple:
         printer = state.get("printer") or {}
         if printer.get("ready"):
-            return f"Drucker „{printer.get('queue')}“ gefunden", theme.SAGE
-        return ("Noch kein Drucker. Steck ihn an und schalte ihn ein, die Fotobox findet ihn "
-                "von selbst.", theme.WARN)
+            return tr("Drucker „{name}“ gefunden", name=printer.get("queue")), theme.SAGE
+        return (tr("Noch kein Drucker. Steck ihn an und schalte ihn ein, die Fotobox findet ihn "
+                   "von selbst."), theme.WARN)
 
     @staticmethod
     def _usb_in_words(state: dict) -> tuple:
         usb = state.get("usb") or {}
         if usb.get("stuck") or usb.get("full"):
-            return ("Der USB-Stick " + ("nimmt keine Bilder an" if usb.get("stuck") else "ist voll")
-                    + ". Steck einen anderen an.", theme.ERR)
+            return (tr("Der USB-Stick nimmt keine Bilder an. Steck einen anderen an."
+                       if usb.get("stuck") else
+                       "Der USB-Stick ist voll. Steck einen anderen an."), theme.ERR)
         if usb.get("present"):
-            return "USB-Stick bereit", theme.SAGE
-        return "Kein USB-Stick. Steck einen an, ohne ihn macht die Fotobox keine Fotos.", theme.ERR
+            return tr("USB-Stick bereit"), theme.SAGE
+        return (tr("Kein USB-Stick. Steck einen an, ohne ihn macht die Fotobox keine Fotos."),
+                theme.ERR)
 
     # -- in the background, never on the thread that paints ---------------------------
     def _work(self, job: Callable[[], dict[str, Any]], answer: str) -> None:

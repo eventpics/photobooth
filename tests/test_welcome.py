@@ -350,7 +350,8 @@ check("calibrate" in w.done and w.next.label == "Weiter", "und der Schritt ist e
 win.guest.camera_lost = lambda: True
 w.go("calibrate")
 turn()                                      # the page before goes away with this
-check(win.guest.preview.parent() is win.guest and not w.side.findChildren(QPushButton),
+check(win.guest.preview.parent() is win.guest
+      and not any(b.isVisible() for b in w.side.findChildren(QPushButton)),
       "ohne Kamera gibt es nichts einzumessen, nur den Hinweis auf das Kabel")
 del win.guest.camera_lost
 

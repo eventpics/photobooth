@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .language import tr
 from .memory import forget
 
 log = logging.getLogger(__name__)
@@ -189,11 +190,11 @@ class UsbTarget:
             self._refused = False
         if self.events and not first:
             if came:
-                self.events.add("USB-Stick angesteckt", "good")
+                self.events.add(tr("USB-Stick angesteckt"), "good")
             elif before and not stick:
-                self.events.add("USB-Stick entfernt", "warn")
+                self.events.add(tr("USB-Stick entfernt"), "warn")
         if self.events and self.full and not was_full:
-            self.events.add("Der USB-Stick ist voll", "error")
+            self.events.add(tr("Der USB-Stick ist voll"), "error")
         return came
 
     @property
@@ -239,23 +240,23 @@ class UsbTarget:
         picture, taken = source.read_bytes(), source.stat().st_mtime_ns
         stick = self.here()
         if stick is None:
-            raise FileNotFoundError("Kein USB-Stick angesteckt")
+            raise FileNotFoundError(tr("Kein USB-Stick angesteckt"))
         try:
             place = self._put(picture, source.name, kind, stick.mount, taken)
         except OSError as exc:
             if self.here() != stick:
-                raise FileNotFoundError("Kein USB-Stick angesteckt") from exc
+                raise FileNotFoundError(tr("Kein USB-Stick angesteckt")) from exc
             self._refused = True
-            why = "Er ist voll" if exc.errno == errno.ENOSPC else exc.strerror or str(exc)
-            raise OSError("Der Stick nimmt keine Bilder mehr an, die letzten warten auf "
-                          f"einen anderen. {why.rstrip('.')}.") from exc
+            why = tr("Er ist voll") if exc.errno == errno.ENOSPC else exc.strerror or str(exc)
+            raise OSError(tr("Der Stick nimmt keine Bilder mehr an, die letzten warten auf "
+                             "einen anderen. {why}.", why=why.rstrip("."))) from exc
         self._refused = False
         return stick.id, str(place.relative_to(stick.mount))
 
     def _put(self, picture: bytes, name: str, kind: str, mount: Path, taken: int) -> Path:
         folder = mount
         for each in (*Path(self.section().get("folder", "Fotobox")).parts,
-                     "Bilder" if kind == "result" else "Einzelaufnahmen"):
+                     tr("Bilder" if kind == "result" else "Einzelaufnahmen", about="folder")):
             # One by one, so that this fails if the stick is gone by now. In its
             # place there would otherwise be a folder on the memory card.
             folder = folder / each
@@ -278,7 +279,7 @@ class UsbTarget:
                 forget(fh)
             # Looked at once more, because it is the only one from here on.
             if not _holds(tmp, picture):
-                raise OSError("Er speichert die Bilder nicht richtig")
+                raise OSError(tr("Er speichert die Bilder nicht richtig"))
             with suppress(OSError):              # the date a computer shows for it
                 os.utime(tmp, ns=(taken, taken))
             os.replace(tmp, target)
@@ -308,7 +309,7 @@ class UsbTarget:
         else:
             stick = self.here()
             if stick is None or stick.id != picture["stick"]:
-                raise FileNotFoundError("Der USB-Stick mit den Bildern steckt nicht")
+                raise FileNotFoundError(tr("Der USB-Stick mit den Bildern steckt nicht"))
             path = stick.mount / picture["place"]
         return path if path.exists() else None
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .journal import Journal
+from .language import tr
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +108,8 @@ class SinkWorker(threading.Thread):
         except Refused as exc:
             self.journal.failed(item["id"], self.sink, str(exc), alone=True)
             if item["state"] != "failed":
-                self._say(f"{self.label} nimmt {path.name} nicht an: {exc}", "error")
+                self._say(tr("{label} nimmt {name} nicht an: {error}", label=tr(self.label),
+                             name=path.name, error=exc), "error")
             return "refused"
         except Exception as exc:  # noqa: BLE001 - whatever it is, it is tried again
             message = str(exc) or exc.__class__.__name__
@@ -117,15 +119,18 @@ class SinkWorker(threading.Thread):
             sentence = message.endswith(".")
             if not self.stuck or (sentence and message != self.stuck):
                 self.stuck = message
-                self._say(f"{self.label}: " + (message if sentence
-                                               else f"Die Bilder warten ({message})"), "warn")
+                self._say(tr("{label}: {message}", label=tr(self.label),
+                             message=message if sentence
+                             else tr("Die Bilder warten ({reason})", reason=message)), "warn")
             return "failed"
         self.journal.done(item["id"], self.sink)
         if self.stuck:
             self.stuck = ""
-            self._say(f"{self.label}: Es geht weiter, die ältesten Bilder zuerst", "good")
+            self._say(tr("{label}: Es geht weiter, die ältesten Bilder zuerst",
+                         label=tr(self.label)), "good")
         if item["kind"] == "result":
-            self._say(f"{path.name} auf {self.label} gespeichert", "good")
+            self._say(tr("{name} auf {label} gespeichert", name=path.name,
+                         label=tr(self.label)), "good")
         return "sent"
 
     def _say(self, text: str, level: str) -> None:

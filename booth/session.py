@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 from .choices import Choice, resolve as resolve_choices
 from . import memory
+from .language import plural, tr
 from .later import later
 from .layouts import Layout, compose, prepare
 from .overlays import build_background
@@ -60,7 +61,7 @@ def print_background(drawn_dir: Path, design: str) -> Path:
 
 @dataclass
 class BoothSettings:
-    event_title: str = "Fotobox"
+    event_title: str = ""
     event_subtitle: str = ""
     enabled_layouts: list[str] = field(default_factory=lambda: ["single", "strip4"])
     countdown_s: int = 3
@@ -289,11 +290,11 @@ class BoothSession:
             return {"ok": False, "error": trouble}
         with self._lock:
             if self.state not in self.STARTABLE:
-                return {"ok": False, "error": f"Läuft bereits ({self.state})",
+                return {"ok": False, "error": tr("Läuft bereits ({state})", state=self.state),
                         "stale": True}
             layouts = self.available_layouts()
             if not layouts:
-                return {"ok": False, "error": "Kein Layout freigegeben"}
+                return {"ok": False, "error": tr("Kein Layout freigegeben")}
             if layout_id is None:
                 # What the start screen shows is what the button takes.
                 gewaehlt = getattr(self, "chosen_layout", None)
@@ -308,7 +309,8 @@ class BoothSession:
                     return {"ok": True, "state": self.state}
                 layout_id = layouts[0]["id"]
             if layout_id not in {lay["id"] for lay in layouts}:
-                return {"ok": False, "error": f"Layout {layout_id} ist nicht freigegeben"}
+                return {"ok": False, "error": tr("Layout {name} ist nicht freigegeben",
+                                                 name=layout_id)}
 
             self._reset()
             # From here on the entry and its arrangement travel separately:
@@ -329,7 +331,7 @@ class BoothSession:
         """Guests trigger every picture of a series themselves."""
         with self._lock:
             if self.state != AWAIT:
-                return {"ok": False, "error": "Gerade wird kein Bild erwartet", "stale": True}
+                return {"ok": False, "error": tr("Gerade wird kein Bild erwartet"), "stale": True}
         self._advance.set()
         return {"ok": True, "state": COUNTDOWN}
 
@@ -344,9 +346,9 @@ class BoothSession:
         """
         with self._lock:
             if self.state != AWAIT:
-                return {"ok": False, "error": "Gerade wird nicht gewartet", "stale": True}
+                return {"ok": False, "error": tr("Gerade wird nicht gewartet"), "stale": True}
             if not self.shot_paths:
-                return {"ok": False, "error": "Es gibt noch keine Aufnahme", "stale": True}
+                return {"ok": False, "error": tr("Es gibt noch keine Aufnahme"), "stale": True}
             weg = self.shot_paths.pop()
             self.shot = len(self.shot_paths) + 1
             # The waiting period starts over: somebody who retakes should not
@@ -369,17 +371,18 @@ class BoothSession:
         # start again would be a click that says nothing, and the countdown is
         # the preparation time anyway.
         self._advance.set()
-        self._note(f"Aufnahme wiederholt: {Path(weg).name}", "warn")
+        self._note(tr("Aufnahme wiederholt: {name}", name=Path(weg).name), "warn")
         return {"ok": True, "shot": self.shot, "shots": self.shots}
 
     def keep(self) -> dict[str, Any]:
         with self._lock:
             if self.state != REVIEW:
-                return {"ok": False, "error": "Gerade gibt es nichts zu behalten", "stale": True}
+                return {"ok": False, "error": tr("Gerade gibt es nichts zu behalten"),
+                        "stale": True}
             self.state = DONE
             self._arm(self.settings.done_s)
             result, shots, layout_id = self.result_path, list(self.shot_paths), self.layout_id
-        self._note(f"Bild behalten: {result.name if result else '?'}", "good")
+        self._note(tr("Bild behalten: {name}", name=result.name if result else "?"), "good")
         if result:
             self.kept.append(Kept(time.monotonic(), self._party(), result.name,
                                   tuple(path.name for path in shots)))
@@ -444,7 +447,8 @@ class BoothSession:
     def discard(self) -> dict[str, Any]:
         with self._lock:
             if self.state != REVIEW:
-                return {"ok": False, "error": "Gerade gibt es nichts zu verwerfen", "stale": True}
+                return {"ok": False, "error": tr("Gerade gibt es nichts zu verwerfen"),
+                        "stale": True}
             for path in filter(None, [*self.shot_paths, self.result_path]):
                 later(partial(Path(path).unlink, missing_ok=True))
             # Straight back to the start. A separate "Geloescht" screen with
@@ -452,7 +456,7 @@ class BoothSession:
             # Nochmal was the same as START, and Fertig went there anyway.
             self._reset()
         self._set_light(self._idle_duty())
-        self._note("Bild verworfen und gelöscht", "warn")
+        self._note(tr("Bild verworfen und gelöscht"), "warn")
         return {"ok": True, "state": IDLE}
 
     def cancel(self) -> dict[str, Any]:
@@ -491,7 +495,7 @@ class BoothSession:
         if laeuft and state in (COUNTDOWN, CAPTURING):
             self._skip.set()
             return {"ok": True, "state": state, "scope": "shot"}
-        self._note("Durchgang abgebrochen", "warn")
+        self._note(tr("Durchgang abgebrochen"), "warn")
         if laeuft:
             self._abort.set()
             self._cancel.set()
@@ -520,7 +524,7 @@ class BoothSession:
                 Path(pfad).unlink(missing_ok=True)
             except OSError:
                 log.warning("Could not delete %s", pfad)
-        self._note("Aufnahme abgebrochen, die Serie läuft weiter", "warn")
+        self._note(tr("Aufnahme abgebrochen, die Serie läuft weiter"), "warn")
 
     def _abgebrochen(self, nachzuegler: Path | None = None) -> None:
         """Clean up after a cancel. Runs on the session thread."""
@@ -553,7 +557,7 @@ class BoothSession:
         """
         with self._lock:
             if self.state not in self.STARTABLE:
-                return {"ok": False, "error": f"Läuft bereits ({self.state})",
+                return {"ok": False, "error": tr("Läuft bereits ({state})", state=self.state),
                         "stale": True}
             self.state = COUNTDOWN
             self.shot, self.shots = 1, 1
@@ -578,13 +582,13 @@ class BoothSession:
                 ziel = schuss_um - (number - 1)
                 if not licht_an and licht_an_um <= ziel:
                     if self._warten(licht_an_um):
-                        return {"ok": False, "error": "Abgebrochen"}
+                        return {"ok": False, "error": tr("Abgebrochen")}
                     self._set_light(self._capture_duty())
                     licht_an = True
                 if self._warten(ziel):
-                    return {"ok": False, "error": "Abgebrochen"}
+                    return {"ok": False, "error": tr("Abgebrochen")}
             if self._await_light():
-                return {"ok": False, "error": "Abgebrochen"}
+                return {"ok": False, "error": tr("Abgebrochen")}
 
             with self._lock:
                 self.state = CAPTURING
@@ -592,12 +596,12 @@ class BoothSession:
             info = self.camera.capture_still()
             self.camera.wait_for_writes()
             self.test_path = self.work_dir / info["file"]
-            self._note("Testfoto erstellt")
+            self._note(tr("Testfoto erstellt"))
             return {"ok": True, "path": self.test_path}
 
         except Exception as exc:  # noqa: BLE001 - a test must never wedge the booth
             log.exception("Test shot failed")
-            self._note(f"Testfoto fehlgeschlagen: {exc}", "error")
+            self._note(tr("Testfoto fehlgeschlagen: {error}", error=exc), "error")
             return {"ok": False, "error": str(exc) or exc.__class__.__name__}
         finally:
             self._set_light(self._idle_duty())
@@ -630,10 +634,10 @@ class BoothSession:
         if self.usb is None:
             return ""
         if self.usb.missing:
-            return "Ohne USB-Stick keine Aufnahme"
+            return tr("Ohne USB-Stick keine Aufnahme")
         if self.usb.full:
-            return "Der USB-Stick ist voll"
-        return "Der USB-Stick nimmt keine Bilder an" if self.usb.stuck else ""
+            return tr("Der USB-Stick ist voll")
+        return tr("Der USB-Stick nimmt keine Bilder an") if self.usb.stuck else ""
 
     def _aufloesung_setzen(self) -> None:
         """Take the capture size from the camera configuration.
@@ -795,7 +799,7 @@ class BoothSession:
                             return self._abgebrochen()
                         waited += 0.1
                         if waited >= settings.await_s:
-                            self._note("Sitzung abgebrochen, niemand hat ausgelöst", "warn")
+                            self._note(tr("Sitzung abgebrochen, niemand hat ausgelöst"), "warn")
                             self._drop_partial()
                             return
                 erste = False
@@ -871,7 +875,9 @@ class BoothSession:
             # picked up here.
             if self._cancel.is_set():
                 return self._abgebrochen()
-            self._note(f"Bild erstellt: {self.result_path.name} ({self.shots} Aufnahmen)")
+            self._note(plural(self.shots, "Bild erstellt: {name} ({n} Aufnahme)",
+                              "Bild erstellt: {name} ({n} Aufnahmen)",
+                              name=self.result_path.name))
 
             with self._lock:
                 self.state = REVIEW
@@ -884,7 +890,7 @@ class BoothSession:
                 self.error = str(exc) or exc.__class__.__name__
                 self.state = FAILED
                 self._arm(8)
-            self._note(f"Sitzung fehlgeschlagen: {self.error}", "error")
+            self._note(tr("Sitzung fehlgeschlagen: {error}", error=self.error), "error")
 
     def _drop_partial(self) -> None:
         """Delete the shots of a session nobody finished."""
@@ -914,7 +920,7 @@ class BoothSession:
         choice = self.choice_for(self.choice_id) or self.bare_choice(self.layout_id)
         layout = choice.template(self.settings)
         if layout is None:
-            raise ValueError(f"Die Vorlage {self.layout_id} gibt es nicht mehr")
+            raise ValueError(tr("Die Vorlage {name} gibt es nicht mehr", name=self.layout_id))
         background = None
         if not choice.scene and not layout.full_bleed and choice.design:
             background = build_background(

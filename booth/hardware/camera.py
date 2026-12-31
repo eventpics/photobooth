@@ -23,6 +23,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from ..language import mark, tr
+
 log = logging.getLogger(__name__)
 
 class FrameBuffer:
@@ -362,7 +364,7 @@ def _lores_size(voll: tuple[int, int], wunsch: tuple[int, int]) -> tuple[int, in
 class CameraStalled(RuntimeError):
     """The sensor stopped delivering frames. The text is for the guests."""
 
-    TEXT = "Die Kamera setzt gerade aus. Versucht es gleich noch einmal."
+    TEXT = mark("Die Kamera setzt gerade aus. Versucht es gleich noch einmal.")
 
 
 #: Longest wait for the next frame. The sensor delivers a dozen a second. When
@@ -420,7 +422,7 @@ class PiCamera(CameraBase):
         """
         with self.lock:
             if self.picam2 is None:
-                raise RuntimeError("Kamera ist nicht vorbereitet")
+                raise RuntimeError(tr("Kamera ist nicht vorbereitet"))
             self.picam2.start()
             self.running = True
         self.apply_controls(self.config.section("camera").get("controls", {}))
@@ -558,16 +560,16 @@ class PiCamera(CameraBase):
                 return self.picam2.wait(job, timeout=timeout)
             except CancelledError:
                 if not self.running:
-                    raise CameraStalled("Die Kamera ist aus") from None
+                    raise CameraStalled(tr("Die Kamera ist aus")) from None
                 # The sensor has been started again, see revive(). The frames
                 # come from now on, so ask for one again.
                 log.info("Asking the camera again (%s)", was)
             except Exception as exc:  # noqa: BLE001 - TimeoutError and whatever else
                 log.error("Die Kamera antwortet nicht (%s, %.0f s gewartet)", was, timeout)
-                raise CameraStalled(CameraStalled.TEXT) from exc
+                raise CameraStalled(tr(CameraStalled.TEXT)) from exc
 
     def _metadata(self, timeout: float = FRAME_TIMEOUT_S) -> dict:
-        return self._job(lambda: self.picam2.capture_metadata(wait=False), timeout, "Messwerte")
+        return self._job(lambda: self.picam2.capture_metadata(wait=False), timeout, "metadata")
 
     def _array(self, name: str = "main", timeout: float = FRAME_TIMEOUT_S):
         return self._frame(name, timeout)[0]
@@ -575,7 +577,7 @@ class PiCamera(CameraBase):
     def _frame(self, name: str = "main", timeout: float = FRAME_TIMEOUT_S):
         """One frame, and what the camera has to say about this very one."""
         arrays, seen = self._job(lambda: self.picam2.capture_arrays([name], wait=False),
-                                 timeout, "Bild")
+                                 timeout, "a frame")
         return arrays[0], seen
 
     @property
@@ -607,16 +609,15 @@ class PiCamera(CameraBase):
 
     #: What to tell the host when the sharp position was not found: what
     #: happened, and what helps. The old value stays in every case.
-    FOCUS_HELP = ("Die bisherige Schärfe bleibt. Stell dich an den Platz der Gäste, "
-                  "halt ein Blatt mit Text vor dich und miss noch einmal ein.")
+    FOCUS_HELP = mark("Die bisherige Schärfe bleibt. Stell dich an den Platz der Gäste, "
+                      "halt ein Blatt mit Text vor dich und miss noch einmal ein.")
     FOCUS_NOTES = {
         # The housing is here for a reason: the lens of the first booth could
         # not move because the module touched it, and every picture was soft.
-        "blank": ("Die Box hat nichts gefunden, worauf sie scharf stellen kann. "
-                  f"{FOCUS_HELP} Bleibt es dabei, steht vielleicht die Kamera am "
-                  "Gehäuse an."),
-        "near": f"Da war jemand zu nah an der Box. {FOCUS_HELP}",
-        "moved": f"Beim Scharfstellen hat sich im Bild etwas bewegt. {FOCUS_HELP}",
+        "blank": mark("Die Box hat nichts gefunden, worauf sie scharf stellen kann. {help} "
+                      "Bleibt es dabei, steht vielleicht die Kamera am Gehäuse an."),
+        "near": mark("Da war jemand zu nah an der Box. {help}"),
+        "moved": mark("Beim Scharfstellen hat sich im Bild etwas bewegt. {help}"),
     }
 
     def autofocus(self) -> dict[str, Any]:
@@ -630,9 +631,9 @@ class PiCamera(CameraBase):
         """
         with self.lock:
             if self.picam2 is None:
-                raise RuntimeError("Kamera ist nicht gestartet")
+                raise RuntimeError(tr("Kamera ist nicht gestartet"))
             if not self.has_autofocus:
-                raise RuntimeError("Diese Kamera hat keinen Fokusmotor (z. B. HQ Camera).")
+                raise RuntimeError(tr("Diese Kamera hat keinen Fokusmotor (z. B. HQ Camera)."))
         controls = self.config.section("camera").setdefault("controls", {})
         self._let_controls_land()
         # Twice, because one person walking past must not cost a calibration.
@@ -648,7 +649,7 @@ class PiCamera(CameraBase):
         if found is None:
             return {"ok": False, "settled": False, "reason": why,
                     "lens_position": controls.get("lens_position", LENS_DEFAULT),
-                    "note": self.FOCUS_NOTES[why]}
+                    "note": tr(self.FOCUS_NOTES[why], help=tr(self.FOCUS_HELP))}
         return {"ok": True, "settled": True, "lens_position": found.lens,
                 "tiles": int(found.tiles.sum())}
 
@@ -691,7 +692,7 @@ class PiCamera(CameraBase):
         """
         with self.lock:
             if self.picam2 is None:
-                raise RuntimeError("Kamera ist nicht gestartet")
+                raise RuntimeError(tr("Kamera ist nicht gestartet"))
         self._let_controls_land()
         with self.lock:
             self.picam2.set_controls({"AwbEnable": True})
@@ -712,7 +713,7 @@ class PiCamera(CameraBase):
 
         if gains is None:
             self.apply_controls(controls)
-            raise RuntimeError("Die Kamera hat keine ColourGains gemeldet")
+            raise RuntimeError(tr("Die Kamera hat keine ColourGains gemeldet"))
 
         if not settled:
             # Half converged is worse than not measured at all: gains caught in
@@ -726,8 +727,8 @@ class PiCamera(CameraBase):
                 "colour_temperature_k": int(temperature) if temperature else None,
                 "settled": False,
                 "samples": samples,
-                "note": ("Der Weißabgleich kam nicht zur Ruhe. Die bisherigen Werte "
-                         "bleiben erhalten."),
+                "note": tr("Der Weißabgleich kam nicht zur Ruhe. Die bisherigen Werte bleiben "
+                           "erhalten."),
             }
 
         controls["colour_gain_red"] = round(gains[0], 3)
@@ -808,7 +809,7 @@ class PiCamera(CameraBase):
         """
         with self.lock:
             if self.picam2 is None:
-                raise RuntimeError("Kamera ist nicht gestartet")
+                raise RuntimeError(tr("Kamera ist nicht gestartet"))
         self._let_controls_land()
         with self.lock:
             self.picam2.set_controls({"AeEnable": True})
@@ -830,7 +831,7 @@ class PiCamera(CameraBase):
 
         if current is None:
             self.apply_controls(controls)
-            raise RuntimeError("Die Kamera hat keine Belichtungswerte gemeldet")
+            raise RuntimeError(tr("Die Kamera hat keine Belichtungswerte gemeldet"))
 
         if not settled:
             self.apply_controls(controls)
@@ -841,8 +842,8 @@ class PiCamera(CameraBase):
                 "lux": round(lux, 1) if lux else None,
                 "settled": False,
                 "samples": samples,
-                "note": ("Die Belichtung kam nicht zur Ruhe, meist weil sich im Bild "
-                         "etwas bewegt hat. Die bisherigen Werte bleiben erhalten."),
+                "note": tr("Die Belichtung kam nicht zur Ruhe, meist weil sich im Bild etwas "
+                           "bewegt hat. Die bisherigen Werte bleiben erhalten."),
             }
 
         bias = exposure_bias(controls)
@@ -879,7 +880,7 @@ class PiCamera(CameraBase):
     def preview_array(self):
         with self.lock:
             if self.picam2 is None:
-                raise RuntimeError("Kamera ist nicht gestartet")
+                raise RuntimeError(tr("Kamera ist nicht gestartet"))
             return self._array("main")
 
     def look(self) -> dict[str, Any] | None:
@@ -927,7 +928,7 @@ class PiCamera(CameraBase):
         started = time.monotonic()
         with self.lock:
             if self.picam2 is None:
-                raise RuntimeError("Kamera ist nicht gestartet")
+                raise RuntimeError(tr("Kamera ist nicht gestartet"))
             pixels, seen = self._frame("main")
         fertig = time.monotonic()
         info = {
@@ -976,10 +977,10 @@ class PiCamera(CameraBase):
             writer.join(max(0.0, deadline - time.monotonic()))
         self._writes = [t for t in self._writes if t.is_alive()]
         if self._writes:
-            raise RuntimeError("Aufnahme ließ sich nicht rechtzeitig speichern")
+            raise RuntimeError(tr("Aufnahme ließ sich nicht rechtzeitig speichern"))
         if self._write_errors:
             errors, self._write_errors = self._write_errors, []
-            raise RuntimeError("Aufnahme nicht gespeichert: " + "; ".join(errors))
+            raise RuntimeError(tr("Aufnahme nicht gespeichert: ") + "; ".join(errors))
 
 
 class MockCamera(CameraBase):
@@ -1074,11 +1075,11 @@ class MockCamera(CameraBase):
             draw.ellipse([x, height * 0.65, x + 60, height * 0.65 + 60], fill=(255, 140, 0))
 
         lines = [
-            "MOCK-KAMERA - keine Hardware erkannt",
-            f"{width}x{height}  Belichtung {settings.get('exposure_time_us')} us  "
+            "STAND-IN CAMERA - no hardware found",
+            f"{width}x{height}  exposure {settings.get('exposure_time_us')} us  "
             f"Gain {settings.get('analogue_gain')}",
             f"AWB {'auto' if settings.get('awb_enable') else f'fix R{r_gain} B{b_gain}'}",
-            f"Fokus {'manuell' if int(settings.get('af_mode', 0)) == 0 else 'auto'} "
+            f"Focus {'manual' if int(settings.get('af_mode', 0)) == 0 else 'auto'} "
             f"LensPosition {settings.get('lens_position', LENS_DEFAULT)}",
             datetime.now().strftime("%H:%M:%S.%f")[:-3],
         ]
@@ -1112,7 +1113,7 @@ class MockCamera(CameraBase):
             "colour_temperature_k": None,
             "settled": True,
             "samples": 0,
-            "note": "Mock: kein echter Sensor",
+            "note": "Mock: no real sensor",
         }
 
     def measure_exposure(self, timeout: float = 14.0) -> dict[str, Any]:
@@ -1125,12 +1126,12 @@ class MockCamera(CameraBase):
             "lux": None,
             "settled": True,
             "samples": 0,
-            "note": "Mock: kein echter Sensor",
+            "note": "Mock: no real sensor",
         }
 
     def preview_array(self):
         """The stand-in camera draws a test pattern; there is no code in it."""
-        raise RuntimeError("Die Ersatzkamera liefert kein Bild zum Scannen")
+        raise RuntimeError(tr("Die Ersatzkamera liefert kein Bild zum Scannen"))
 
     def capture_still(self) -> dict[str, Any]:
         cam = self.config.section("camera")
@@ -1145,7 +1146,7 @@ class MockCamera(CameraBase):
             "bytes": path.stat().st_size,
             "duration_ms": round((time.monotonic() - started) * 1000),
             "size": list(size),
-            "note": "Mock: Datei hat Vorschaugröße, nicht die konfigurierte Aufnahmegröße",
+            "note": "Mock: the size of the preview, not the one in the configuration",
             "look": self.look(),
         }
         self.on_look(info["look"])

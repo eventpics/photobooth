@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import NoReturn
 
 from booth.health import health
+from booth import language
+from booth.language import tr
 from booth.later import wait_for_writes
 
 log = logging.getLogger(__name__)
@@ -66,14 +68,16 @@ def main(argv: list[str] | None = None) -> NoReturn:
     from .window import MainWindow  # noqa: PLC0415
 
     heartbeat()
-    # The palette before anything is drawn - the splash screen is already
-    # painted in it, and a screen that starts cream and turns dark a second
-    # later looks like a fault.
+    # The palette and the language before anything is drawn - the splash screen
+    # is already painted in it, and a screen that starts cream and turns dark a
+    # second later looks like a fault.
     from booth.hardware.config import Config  # noqa: PLC0415
 
     from . import theme  # noqa: PLC0415
 
-    theme.apply(Config(args.config))
+    config = Config(args.config)
+    language.use(str(config.get("app", "language", language.SOURCE)))
+    theme.apply(config)
 
     # Start screen first, camera second. Bringing the camera up takes about
     # ten seconds on a Pi 4, and the console used to sit there for all of it.
@@ -87,13 +91,13 @@ def main(argv: list[str] | None = None) -> NoReturn:
     else:
         splash.showFullScreen()
     splash.present(app)
-    splash.set_note("Kamera und Leuchte werden gestartet …")
+    splash.set_note(tr("Kamera und Leuchte werden gestartet …"))
 
     backend = build_backend(args.config)
     for note in backend.notes:
         log.warning(note)
 
-    splash.set_note("Oberfläche wird aufgebaut …")
+    splash.set_note(tr("Oberfläche wird aufgebaut …"))
     window = MainWindow(backend)
     if args.window:
         window.show()

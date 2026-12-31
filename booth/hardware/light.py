@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..language import tr
 from ..later import later, wait_for_writes
 
 log = logging.getLogger(__name__)
@@ -348,9 +349,10 @@ class GodoxLight(LightBase):
     # -- Start and end ---------------------------------------------------------
     def start(self) -> None:
         if not self.address:
-            raise ValueError("keine Bluetooth-Adresse eingetragen (light.address)")
+            raise ValueError(tr("keine Bluetooth-Adresse eingetragen"))
         if not self.state_path.exists():
-            raise FileNotFoundError(f"{self.state_path} fehlt - Leuchte noch nicht eingerichtet")
+            raise FileNotFoundError(tr("Die Leuchte ist noch nicht eingerichtet, {name} fehlt",
+                                       name=self.state_path.name))
         find_library(self.base_dir)
         self._thread = threading.Thread(target=self._faden, name="godox", daemon=True)
         self._thread.start()
@@ -360,8 +362,8 @@ class GodoxLight(LightBase):
             # Not an error yet: connecting simply takes longer than the booth
             # is willing to stand still for. The thread clears this the
             # moment the lamp answers.
-            self.note = ("Godox-Leuchte wird verbunden, das dauert einen Moment. "
-                         "Bleibt es dabei: ist sie eingeschaltet?")
+            self.note = tr("Godox-Leuchte wird verbunden, das dauert einen Moment. Bleibt es "
+                           "dabei: ist sie eingeschaltet?")
 
     def cct(self) -> int:
         """The colour temperature, read fresh from the configuration.
@@ -501,7 +503,7 @@ class GodoxLight(LightBase):
 
         gefunden = await BleakScanner.find_device_by_address(self.address, timeout=12.0)
         if gefunden is None:
-            raise ConnectionError(f"{self.address} nicht in Reichweite")
+            raise ConnectionError(tr("{address} nicht in Reichweite", address=self.address))
 
     async def _arbeiten(self) -> None:
         import asyncio  # noqa: PLC0415
@@ -548,7 +550,7 @@ class GodoxLight(LightBase):
                             pass
                         # Heartbeat. The cheap question to BlueZ first.
                         if not leuchte.is_connected:
-                            raise ConnectionError("Bluetooth-Verbindung ist weg")
+                            raise ConnectionError(tr("Bluetooth-Verbindung ist weg"))
                         runde += 1
                         if runde % self.PROBE_EVERY or (runde > self.PROBE_EVERY
                                                         and not self._antwortet):
@@ -571,7 +573,8 @@ class GodoxLight(LightBase):
                                       verpasst, self.PROBE_MISSES, still)
                             if verpasst >= self.PROBE_MISSES:
                                 raise ConnectionError(
-                                    f"keine Antwort mehr ({verpasst} Versuche)") from still
+                                    tr("keine Antwort mehr ({n} Versuche)", n=verpasst)
+                                ) from still
                         else:
                             self._antwortet = True
                             verpasst = 0
@@ -579,7 +582,7 @@ class GodoxLight(LightBase):
                     await leuchte.set_params(brightness=0)
             except Exception as fehler:  # noqa: BLE001 - a lamp switched off is normal
                 self._verbindung(False)
-                self.note = f"Godox-Leuchte nicht erreichbar: {fehler}"
+                self.note = tr("Godox-Leuchte nicht erreichbar: {error}", error=fehler)
                 log.warning("Godox light unreachable (%s), retrying", fehler)
                 self._ready.set()         # do not hold up the start any longer
                 try:
@@ -610,9 +613,10 @@ def create_light(config, gpio=None) -> LightBase:
         light.start()
     except Exception as fehler:  # noqa: BLE001 - better without light than not at all
         log.warning("Light %s did not start (%s)", kind, fehler)
-        light.note = light.note or f"Licht {kind} liess sich nicht starten: {fehler}"
+        light.note = light.note or tr("Licht {kind} ließ sich nicht starten: {error}", kind=kind,
+                                      error=fehler)
         light.dimmable = False
-    log.info("Light: %s%s", kind, "" if light.dimmable else " (nicht dimmbar)")
+    log.info("Light: %s%s", kind, "" if light.dimmable else " (cannot be dimmed)")
     return light
 
 

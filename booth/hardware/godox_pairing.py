@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from ..language import tr
 from .light import find_library
 
 log = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ def _library(base_dir: Path) -> SimpleNamespace:
         from godox_mesh_bt.scanner import MESH_PROVISIONING_SERVICE_UUID, scan  # noqa: PLC0415
     except ImportError as exc:
         log.warning("The Godox library is missing: %s", exc)
-        raise PairingError("Auf dieser Box fehlt das Programm für Godox-Leuchten.") from exc
+        raise PairingError(tr("Auf dieser Box fehlt das Programm für Godox-Leuchten.")) from exc
     return SimpleNamespace(BleakScanner=BleakScanner, ConfigSession=ConfigSession,
                            ProvisioningSession=ProvisioningSession, scan=scan,
                            UNOWNED=MESH_PROVISIONING_SERVICE_UUID)
@@ -73,35 +74,35 @@ def pair(base_dir: Path, state_path: Path, say: Callable[[str], None]) -> str:
         raise
     except (asyncio.TimeoutError, TimeoutError) as exc:
         log.warning("Pairing the lamp took too long")
-        raise PairingError("Die Leuchte antwortet nicht. Setz sie zurück und versuch es "
-                           "noch einmal.") from exc
+        raise PairingError(tr("Die Leuchte antwortet nicht. Setz sie zurück und versuch es noch "
+                              "einmal.")) from exc
     except Exception as exc:  # noqa: BLE001 - whatever Bluetooth comes up with
         log.warning("Pairing the lamp failed", exc_info=True)
-        raise PairingError("Das Verbinden hat nicht geklappt. Setz die Leuchte zurück und "
-                           "versuch es noch einmal.") from exc
+        raise PairingError(tr("Das Verbinden hat nicht geklappt. Setz die Leuchte zurück und "
+                              "versuch es noch einmal.")) from exc
     _keep(state_path, state.to_json())
     log.info("Paired with a Godox lamp (%s)", address)
     return address
 
 
 async def _pair(library: SimpleNamespace, say: Callable[[str], None]) -> tuple[str, Any]:
-    say("Die Leuchte wird gesucht …")
+    say(tr("Die Leuchte wird gesucht …"))
     found = await library.scan(timeout=SEARCH_S, discover=functools.partial(
         library.BleakScanner.discover, service_uuids=[library.UNOWNED]))
     # Only what is certainly a Godox. A bulb that the neighbour is setting up
     # right now says the same thing over Bluetooth, and is not ours to take.
     lamps = [device for device in found if device.likely_godox]
     if not lamps:
-        raise PairingError("Keine Leuchte gefunden. Ist sie eingeschaltet und zurückgesetzt?")
+        raise PairingError(tr("Keine Leuchte gefunden. Ist sie eingeschaltet und zurückgesetzt?"))
     address = max(lamps, key=lambda lamp: lamp.rssi if lamp.rssi is not None else -999).address
 
-    say("Gefunden, die Leuchte wird übernommen …")
+    say(tr("Gefunden, die Leuchte wird übernommen …"))
     fresh = await library.ProvisioningSession(
         address=address, net_key=os.urandom(16), key_index=0, iv_index=0,
         unicast_address=LAMP_ADDRESS, provisioner_address=BOOTH_ADDRESS).run()
     state = dataclasses.replace(fresh, app_key=os.urandom(16).hex(), device_address=address)
 
-    say("Gleich fertig …")
+    say(tr("Gleich fertig …"))
     for attempt in range(1, TRIES + 1):
         session = library.ConfigSession(address, state)
         try:
@@ -114,8 +115,8 @@ async def _pair(library: SimpleNamespace, say: Callable[[str], None]) -> tuple[s
             # The lamp ignores a number it has heard before, so go on counting.
             state = session.final_state
             _forget(address)
-    raise PairingError("Die Leuchte hat sich nicht zurückgemeldet. Setz sie noch einmal zurück "
-                       "und versuch es dann erneut.")
+    raise PairingError(tr("Die Leuchte hat sich nicht zurückgemeldet. Setz sie noch einmal zurück "
+                          "und versuch es dann erneut."))
 
 
 def _forget(address: str) -> None:

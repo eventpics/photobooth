@@ -155,7 +155,7 @@ class TemplateGrid(QWidget):
         self.at: dict[Any, QPointF] = {}
         #: The tiles and their badges as finished pictures.
         self.tiles: dict[Any, tuple[Any, QPixmap]] = {}
-        self.badges: dict[str, QPixmap] = {}
+        self.badges: dict[tuple[str, float], QPixmap] = {}
         self.pressed: Any = None
         self.pressed_at = QPointF()
         self.lifted: Any = None
@@ -365,9 +365,17 @@ class TemplateGrid(QWidget):
 
     def _badge(self, text: str) -> QPixmap:
         """The place in the row, or a word about the template, for the corner."""
-        if text not in self.badges:
-            face = theme.font(13, bold=True)
-            width = max(26.0, QFontMetricsF(face).horizontalAdvance(text) + 16)
+        key = (text, self.tile_w)
+        if key not in self.badges:
+            # "propio" is longer than "eigen", and with all templates on one page
+            # the tiles are small. The badge must not reach over the next tile.
+            room = self.tile_w - 12
+            for size in (13, 12, 11):
+                face = theme.font(size, bold=True)
+                word = QFontMetricsF(face).horizontalAdvance(text)
+                if word + 12 <= room:
+                    break
+            width = max(26.0, min(word + 16, room))
             badge = self._blank(width, 26)
             p = QPainter(badge)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -379,5 +387,5 @@ class TemplateGrid(QWidget):
             p.setFont(face)
             p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), text)
             p.end()
-            self.badges[text] = badge
-        return self.badges[text]
+            self.badges[key] = badge
+        return self.badges[key]

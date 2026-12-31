@@ -14,6 +14,8 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
+from booth.language import decimal, mark, plural, tr
+
 from . import theme
 from .notice import WORDS, what_is_wrong
 from .widgets import Button, Panel, Picture, QrCode, Label, place, put
@@ -76,8 +78,10 @@ class NoteOverlay(Overlay):
                           Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.close_btn = Button(self.panel, shape="rect", radius=14,
                                 bg=theme.INK, fg=theme.BONE, border=theme.LINE,
-                                font=theme.font(17, bold=True), text="Schließen",
-                                on_click=self.close_overlay)
+                                font=theme.font(17, bold=True), on_click=self.close_overlay)
+
+    def speak(self) -> None:
+        self.close_btn.set_text(tr("Schließen"))
 
     def show_note(self, title: str, text: str) -> None:
         breite = 720
@@ -156,8 +160,9 @@ def clock_text(system: dict[str, Any]) -> str:
     if not mhz:
         return ""
     if not top:
-        return f"Takt {mhz} MHz"
-    return f"Takt {mhz} von {top} MHz" + (", gedrosselt" if mhz < top * 0.9 else "")
+        return tr("Takt {mhz} MHz", mhz=mhz)
+    return tr("Takt {mhz} von {top} MHz, gedrosselt" if mhz < top * 0.9
+              else "Takt {mhz} von {top} MHz", mhz=mhz, top=top)
 
 
 def seit_text(stempel: Any) -> str:
@@ -169,10 +174,10 @@ def seit_text(stempel: Any) -> str:
     if not stempel or seit < 0:
         return ""
     if seit < 90:
-        return f"seit {round(seit)} s"
+        return tr("seit {time}", time=f"{round(seit)} s")
     if seit < 5400:
-        return f"seit {round(seit / 60)} min"
-    return f"seit {round(seit / 3600, 1)} h".replace(".", ",")
+        return tr("seit {time}", time=f"{round(seit / 60)} min")
+    return tr("seit {time}", time=f"{decimal(round(seit / 3600, 1))} h")
 
 
 def status_rows(status: dict[str, Any]) -> dict[str, Any]:
@@ -183,11 +188,11 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
     ok = bool(status.get("camera_ok"))
     wrong = what_is_wrong(status) if ok else ""
     if wrong:
-        cards.append(("Kamera", "warn", WORDS[wrong].short,
-                      "Leuchte einschalten" if wrong == "lamp" else "neu einmessen"))
+        cards.append((tr("Kamera"), "warn", tr(WORDS[wrong].short),
+                      tr("Leuchte einschalten") if wrong == "lamp" else tr("neu einmessen")))
     else:
-        cards.append(("Kamera", "ok" if ok else "bad", "bereit" if ok else "fehlt",
-                      "Livebild läuft" if ok else "kein Bild"))
+        cards.append((tr("Kamera"), "ok" if ok else "bad", tr("bereit") if ok else tr("fehlt"),
+                      tr("Livebild läuft") if ok else tr("kein Bild")))
     present, pending = bool(usb.get("present")), usb.get("pending") or 0
     angesteckt = bool(usb.get("attached"))
     # Red, not amber, when nothing is there or nothing goes onto it: the box
@@ -196,44 +201,44 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
     # mounted is a fourth of a minute of patience, not a fault - at power-on
     # the udev rule needs its time, and saying "missing" there is a lie.
     if usb.get("stuck"):
-        stufe, wert, klein = "bad", "nimmt nichts an", "anderen Stick anstecken"
+        stufe, wert, klein = "bad", tr("nimmt nichts an"), tr("anderen Stick anstecken")
     elif usb.get("full"):
-        stufe, wert, klein = "bad", "voll", "leeren Stick anstecken"
+        stufe, wert, klein = "bad", tr("voll"), tr("leeren Stick anstecken")
     elif present:
         stufe = "warn" if pending else "ok"
-        wert = f"{pending} warten" if pending else "bereit"
-        klein = (f"{usb.get('free_gb')} GB frei" if usb.get("free_gb") is not None
-                 else "eingebunden")
+        wert = plural(pending, "{n} wartet", "{n} warten") if pending else tr("bereit")
+        klein = (tr("{n} GB frei", n=decimal(usb["free_gb"])) if usb.get("free_gb") is not None
+                 else tr("eingebunden"))
     elif angesteckt:
-        stufe, wert, klein = "warn", "wird eingebunden", "steckt, noch nicht bereit"
+        stufe, wert, klein = "warn", tr("wird eingebunden"), tr("steckt, noch nicht bereit")
     else:
-        stufe, wert, klein = "bad", "fehlt", "nicht angesteckt"
-    cards.append(("USB-Stick", stufe, wert, klein))
+        stufe, wert, klein = "bad", tr("fehlt"), tr("nicht angesteckt")
+    cards.append((tr("USB-Stick"), stufe, wert, klein))
     # The printer. CUPS keeps a queue forever, so "configured" says nothing
     # about whether a device is on the end of the cable. Both are shown apart.
     drucker = status.get("printer") or {}
     meldung = str(drucker.get("message") or "")
     if not drucker.get("queue"):
-        cards.append(("Drucker", "warn", "keiner", "nicht eingerichtet"))
+        cards.append((tr("Drucker"), "warn", tr("keiner"), tr("nicht eingerichtet")))
     elif meldung:
         # What the device itself reports, word for word. A tile that said
         # "ready" while the error lamp on the printer was blinking sent the
         # host hunting through menus for something the printer had already
         # said out loud.
-        cards.append(("Drucker", "bad", "Fehler", meldung))
+        cards.append((tr("Drucker"), "bad", tr("Fehler"), meldung))
     elif drucker.get("stopped"):
-        cards.append(("Drucker", "bad", "angehalten", "Warteschlange starten"))
+        cards.append((tr("Drucker"), "bad", tr("angehalten"), tr("Warteschlange starten")))
     elif drucker.get("attached") is False:
-        cards.append(("Drucker", "warn", "kein Gerät", "Kabel prüfen"))
+        cards.append((tr("Drucker"), "warn", tr("kein Gerät"), tr("Kabel prüfen")))
     elif drucker.get("busy"):
         # The printer holding its hand up, not the printer in trouble: it
         # takes a couple of pictures at a time and says so when they come in
         # faster. Green, because nothing has gone wrong and nothing is lost.
-        cards.append(("Drucker", "ok", "druckt", "nimmt gerade keine weiteren an"))
+        cards.append((tr("Drucker"), "ok", tr("druckt"), tr("nimmt gerade keine weiteren an")))
     elif drucker.get("attached") is None:
-        cards.append(("Drucker", "ok", "bereit", "über Netzwerk"))
+        cards.append((tr("Drucker"), "ok", tr("bereit"), tr("über Netzwerk")))
     else:
-        cards.append(("Drucker", "ok", "bereit", "angesteckt"))
+        cards.append((tr("Drucker"), "ok", tr("bereit"), tr("angesteckt")))
 
     # What is left on the roll. The printer counts this itself, so it is
     # right after a restart, after a roll change and on a different machine.
@@ -244,13 +249,15 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
         stufe = "bad" if blatt <= 10 else "warn" if blatt <= 30 else "ok"
         art = str(papier.get("media") or "").strip()
         anteil = papier.get("percent")
-        klein = " · ".join(x for x in (art, f"{anteil} % voll" if anteil is not None else "") if x)
-        cards.append(("Papier", stufe, f"{blatt} Blatt", klein or "laut Drucker"))
+        klein = " · ".join(x for x in (art, tr("{n} % voll", n=anteil)
+                                       if anteil is not None else "") if x)
+        cards.append((tr("Papier"), stufe, plural(blatt, "{n} Blatt", "{n} Blatt"),
+                      klein or tr("laut Drucker")))
     elif papier.get("percent") is not None:
         anteil = int(papier["percent"])
         stufe = "bad" if anteil <= 10 else "warn" if anteil <= 25 else "ok"
-        cards.append(("Papier", stufe, f"{anteil} %",
-                      str(papier.get("media") or "laut Drucker")))
+        cards.append((tr("Papier"), stufe, tr("{n} %", n=anteil),
+                      str(papier.get("media") or tr("laut Drucker"))))
 
     # The queue next to the printer, not inside it. A printer can be perfectly
     # fine and still have a pile in front of it, and during an evening that is
@@ -259,11 +266,10 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
         auftraege = list(drucker.get("jobs") or [])
         anzahl = len(auftraege)
         if not anzahl:
-            cards.append(("Warteschlange", "ok", "leer", "nichts zu drucken"))
+            cards.append((tr("Warteschlange"), "ok", tr("leer"), tr("nichts zu drucken")))
         else:
             stufe = "bad" if anzahl >= 10 else "warn" if anzahl >= 4 else "ok"
-            wort = "Auftrag" if anzahl == 1 else "Aufträge"
-            cards.append(("Warteschlange", stufe, f"{anzahl} {wort}",
+            cards.append((tr("Warteschlange"), stufe, plural(anzahl, "{n} Auftrag", "{n} Aufträge"),
                           "\n".join(auftraege)))
 
     # The lamp, but only when it hangs off a link that can actually drop. A
@@ -273,21 +279,21 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
     if lampe.get("monitored"):
         seit = seit_text(lampe.get("since"))
         if lampe.get("connected"):
-            cards.append(("Leuchte", "ok", "verbunden", seit))
+            cards.append((tr("Leuchte"), "ok", tr("verbunden"), seit))
         else:
-            cards.append(("Leuchte", "warn", "getrennt", seit))
+            cards.append((tr("Leuchte"), "warn", tr("getrennt"), seit))
 
     # The network. The box shoots, prints and writes to the stick without it;
     # only the uploading waits. Hence amber, never red.
     netz = status.get("network") or {}
+    art = tr(netz["kind"]) if netz.get("kind") else tr("verbunden", about="network")
     if not netz.get("up"):
-        cards.append(("Netz", "warn", "getrennt", "kein Kabel, kein WLAN"))
+        cards.append((tr("Netz"), "warn", tr("getrennt", about="network"),
+                      tr("kein Kabel, kein WLAN")))
     elif netz.get("online") is False:
-        cards.append(("Netz", "warn", netz.get("kind") or "verbunden",
-                      "ohne Weg nach draußen"))
+        cards.append((tr("Netz"), "warn", art, tr("ohne Weg nach draußen")))
     else:
-        art = netz.get("kind") or "verbunden"
-        cards.append(("Netz", "ok", art,
+        cards.append((tr("Netz"), "ok", art,
                       netz.get("ssid") or netz.get("device") or ""))
 
     # The way into the gallery. With no key nothing uploads, but the pictures
@@ -296,31 +302,32 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
     warteschlange = (ep.get("queue") or {})
     offen = (warteschlange.get("pending") or 0) + (warteschlange.get("failed") or 0)
     if not ep.get("configured"):
-        cards.append(("EventPics", "warn", "kein Schlüssel", "nicht eingerichtet"))
+        cards.append(("EventPics", "warn", tr("kein Schlüssel"), tr("nicht eingerichtet")))
     elif not ep.get("enabled"):
-        cards.append(("EventPics", "warn", "aus", "Hochladen abgeschaltet"))
+        cards.append(("EventPics", "warn", tr("aus"), tr("Hochladen abgeschaltet")))
     elif offen and ep.get("full"):
-        cards.append(("EventPics", "warn", "Speicher voll",
-                      "1 Bild wartet" if offen == 1 else f"{offen} Bilder warten"))
+        cards.append(("EventPics", "warn", tr("Speicher voll"),
+                      plural(offen, "{n} Bild wartet", "{n} Bilder warten")))
     elif offen:
-        cards.append(("EventPics", "warn", f"{offen} warten",
-                      ep.get("event_title") or "noch nicht hochgeladen"))
+        cards.append(("EventPics", "warn", plural(offen, "{n} wartet", "{n} warten"),
+                      ep.get("event_title") or tr("noch nicht hochgeladen")))
     else:
-        cards.append(("EventPics", "ok", "verbunden",
-                      ep.get("event_title") or "bereit"))
+        cards.append(("EventPics", "ok", tr("verbunden", about="gallery"),
+                      ep.get("event_title") or tr("bereit", about="gallery")))
 
     rings = []
     t = system.get("temperature_c")
-    rings.append(("Temperatur", None if t is None else (t - 30) / 55,
+    rings.append((tr("Temperatur"), None if t is None else (t - 30) / 55,
                   "-" if t is None else f"{round(t)}°", level(t, 78, 84),
-                  "Drosselt ab 80 °C"))
+                  tr("Drosselt ab 80 °C")))
     ram = system.get("memory_used_percent")
-    rings.append(("Arbeitsspeicher", None if ram is None else ram / 100,
+    rings.append((tr("Arbeitsspeicher"), None if ram is None else ram / 100,
                   "-" if ram is None else f"{round(ram)}%", level(ram, 90, 96),
-                  f"{system.get('memory_used_mb')} von {system.get('memory_total_mb')} MB"
+                  tr("{n} von {total} MB", n=system["memory_used_mb"],
+                     total=system.get("memory_total_mb"))
                   if system.get("memory_used_mb") is not None else ""))
     cpu = system.get("cpu_percent")
-    rings.append(("Prozessor", None if cpu is None else cpu / 100,
+    rings.append((tr("Prozessor"), None if cpu is None else cpu / 100,
                   "-" if cpu is None else f"{round(cpu)}%", level(cpu, 85, 96), clock_text(system)))
 
     def used(free, total):
@@ -330,27 +337,32 @@ def status_rows(status: dict[str, Any]) -> dict[str, Any]:
 
     bars = []
     free, total = system.get("disk_free_gb"), system.get("disk_total_gb")
-    bars.append(("Speicherkarte", used(free, total), "-" if free is None else f"{free} GB frei",
+    bars.append((tr("Speicherkarte"), used(free, total),
+                 "-" if free is None else tr("{n} GB frei", n=decimal(free)),
                  "" if free is None else "bad" if free < 0.5 else "warn" if free < 2 else "ok"))
-    bars.append(("USB-Stick", used(usb.get("free_gb"), usb.get("total_gb")),
-                 (f"{usb.get('free_gb')} von {usb.get('total_gb')} GB frei"
-                  if usb.get("free_gb") is not None else "angesteckt") if present
-                 else "nicht angesteckt",
+    bars.append((tr("USB-Stick"), used(usb.get("free_gb"), usb.get("total_gb")),
+                 (tr("{free} von {total} GB frei", free=decimal(usb["free_gb"]),
+                     total=decimal(usb.get("total_gb")))
+                  if usb.get("free_gb") is not None else tr("angesteckt")) if present
+                 else tr("nicht angesteckt"),
                  "bad" if usb.get("full") else "ok" if present else "warn"))
 
     levels = [c[1] for c in cards] + [r[3] for r in rings] + [b[3] for b in bars]
     worst = "bad" if "bad" in levels else "warn" if "warn" in levels else "ok"
     swap = system.get("swap_used_mb")
     return {"cards": cards, "rings": rings, "bars": bars, "overall": worst,
-            "footer": f"Läuft seit {uptime_text(system.get('uptime_s'))}"
-                      + (f" · Auslagerung {swap} MB" if swap else "")}
+            "footer": tr("Läuft seit {time}", time=uptime_text(system.get("uptime_s")))
+                      + (" · " + tr("Auslagerung {n} MB", n=swap) if swap else "")}
 
 
 def overall(status: dict[str, Any]) -> str:
     return status_rows(status)["overall"] if status else "warn"
 
 
-OVERALL_TEXT = {"ok": "Alles in Ordnung", "warn": "Etwas beachten", "bad": "Störung"}
+OVERALL_TEXT = {"ok": mark("Alles in Ordnung"), "warn": mark("Etwas beachten"),
+                "bad": mark("Störung")}
+
+
 def overall_style(level: str) -> tuple[QColor, QColor]:
     """Fill and lettering of the verdict pill, derived from the palette.
 
@@ -426,9 +438,9 @@ class StatusCard(Card):
         # Head: title and overall verdict
         p.setPen(theme.BONE)
         p.setFont(theme.font(19, weight=QFont.Weight.DemiBold))
-        p.drawText(QRectF(x0, y, 300, 34), Qt.AlignmentFlag.AlignVCenter, "Zustand")
+        p.drawText(QRectF(x0, y, 300, 34), Qt.AlignmentFlag.AlignVCenter, tr("Zustand"))
         worst = rows["overall"]
-        text = OVERALL_TEXT[worst]
+        text = tr(OVERALL_TEXT[worst])
         f = theme.font(13.5, weight=QFont.Weight.DemiBold)
         pill_w = QFontMetricsF(f).horizontalAdvance(text) + 28 + 18
         pill = QRectF(x0 + inner - pill_w, y + 2, pill_w, 30)
@@ -616,39 +628,42 @@ class LightCard(Card):
     """
 
     W = 420
-    HINT = ("Das Licht zwischen den Aufnahmen. Für die Aufnahme selbst schaltet die Box "
-            "auf das Aufnahmelicht aus den Einstellungen um.")
+    HINT = mark("Das Licht zwischen den Aufnahmen. Für die Aufnahme selbst schaltet die Box auf "
+                "das Aufnahmelicht aus den Einstellungen um.")
 
     def __init__(self, parent: QWidget, on_change: Callable[[int], None]) -> None:
         super().__init__(parent)
-        inner = self.W - 36
         self.title = Label(self, theme.font(16, weight=QFont.Weight.DemiBold), theme.BONE,
                            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.title.set_text("Einstelllicht")
-        place(self.title, 18, 16, inner, 24)
-        hint_font = theme.font(13.5)
-        hint_h = QFontMetricsF(hint_font).boundingRect(
-            QRectF(0, 0, inner, 400), int(Qt.TextFlag.TextWordWrap), self.HINT).height()
-        self.hint = Label(self, hint_font, theme.DIM,
+        self.hint = Label(self, theme.font(13.5), theme.DIM,
                           Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.hint.set_text(self.HINT)
-        place(self.hint, 18, 50, inner, hint_h + 2)
-        y = 50 + hint_h + 14
         self.big = Label(self, theme.font(34, weight=QFont.Weight.DemiBold), theme.BONE)
-        place(self.big, 18, y, inner, 46)
-        y += 46 + 8
         self.slider = Slider(self)
-        place(self.slider, 18 - 6, y, inner + 12, 56)
         self.slider.moved.connect(self._moved)
         self.on_change = on_change
+        self.speak()
+
+    def speak(self) -> None:
+        """The words, and everything below them: how tall they are depends on the language."""
+        inner = self.W - 36
+        self.title.set_text(tr("Einstelllicht"))
+        place(self.title, 18, 16, inner, 24)
+        hint_h = QFontMetricsF(self.hint.font_).boundingRect(
+            QRectF(0, 0, inner, 400), int(Qt.TextFlag.TextWordWrap), tr(self.HINT)).height()
+        self.hint.set_text(tr(self.HINT))
+        place(self.hint, 18, 50, inner, hint_h + 2)
+        y = 50 + hint_h + 14
+        place(self.big, 18, y, inner, 46)
+        y += 46 + 8
+        place(self.slider, 18 - 6, y, inner + 12, 56)
         self.resize(self.W, round(y + 56 + 14))
 
     def set_value(self, percent: int) -> None:
-        self.big.set_text(f"{percent} %")
+        self.big.set_text(tr("{n} %", n=percent))
         self.slider.set_value(percent)
 
     def _moved(self, value: int) -> None:
-        self.big.set_text(f"{value} %")
+        self.big.set_text(tr("{n} %", n=value))
         self.on_change(value)
 
 
@@ -677,15 +692,18 @@ class PictureCard(Card):
         self.qr = QrCode(self.qr_panel)
         place(self.qr, 14, 14, 190, 190)
         self.qr_text = Label(self.qr_panel, theme.font(16), theme.DIM)
-        self.qr_text.set_text("Scannen und\naufs Handy holen")
         place(self.qr_text, 0, 212, 218, 46)
         # The same button as every answer on the guest screen: light ground,
         # fine border, the word carries the meaning.
         self.print_btn = Button(self, shape="pill", bg=theme.INK_3, fg=theme.BONE,
                                 border=theme.LINE, border_w=2,
-                                font=theme.font(34, bold=True), text="Drucken",
+                                font=theme.font(34, bold=True),
                                 subfont=theme.font(15, weight=QFont.Weight.DemiBold),
                                 shadow=None, on_click=lambda: self.path and on_print(self.path))
+
+    def speak(self) -> None:
+        self.qr_text.set_text(tr("Scannen und\naufs Handy holen"))
+        self.print_btn.set_text(tr("Drucken"))
 
     def show_picture(self, path: Path, aspect: float, link: str | None,
                      can_print: bool, reason: str) -> None:
@@ -696,7 +714,7 @@ class PictureCard(Card):
             img_w, img_h = self.MAX_W, self.MAX_W / aspect
         qr_w = 218 + 16 if link and self.qr.possible else 0
 
-        self.print_btn.set_text("Drucken", "" if can_print else reason)
+        self.print_btn.set_text(tr("Drucken"), "" if can_print else reason)
         self.print_btn.setEnabled(can_print)
         self.print_btn.fg = theme.BONE if can_print else theme.FAINT
         pb = self.print_btn.natural_size(60, 22 if can_print else 14)

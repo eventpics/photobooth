@@ -22,6 +22,7 @@ from booth import captions, palette
 from booth.admin import CAPTION_MM_MAX, CAPTION_MM_MIN, apply_settings, read_settings
 from booth.choices import Choice, from_config
 from booth.eventpics import StorageFull
+from booth.language import LANGUAGES, current, decimal, mark, plural, tr
 from booth.later import later
 from booth.memory import give_back
 
@@ -39,6 +40,7 @@ from .notice import WORDS, explained
 from .pictures import load
 from .scan import ScanScreen
 from .figures import StepArrow, StepScreen, UploadFigure
+from .log import MONTHS
 from .shot import ShotScreen, fraction
 from .templates import BARE_PLACE, Item, TemplateGrid
 
@@ -55,34 +57,35 @@ CONTENT_W = 1644          # 1700 wide with a 28 inset - as on the web page
 MENU_W = 920
 #: The usual caption colours, one tap away. They go with the sheet backgrounds
 #: the box offers, everything else is in the picker behind the last dot.
-CAPTION_COLOURS = [("#1E1B18", "Schwarz"), ("#3C3129", "Dunkelbraun"), ("#4A5568", "Schiefer"),
-                   ("#8A6A2F", "Gold"), ("#5E7A5A", "Salbei"), ("#9C5B63", "Altrosa"),
-                   ("#2F4A6B", "Nachtblau"), ("#EBCB86", "Hellgold"), ("#FFFFFF", "Weiß")]
+CAPTION_COLOURS = [("#1E1B18", "black"), ("#3C3129", "dark brown"), ("#4A5568", "slate"),
+                   ("#8A6A2F", "gold"), ("#5E7A5A", "sage"), ("#9C5B63", "dusty pink"),
+                   ("#2F4A6B", "midnight blue"), ("#EBCB86", "light gold"), ("#FFFFFF", "white")]
 
 
 #: The sub-pages, in the order they are listed on the start page. Key, title,
 #: and the one line underneath it.
 #:
 #: One long scrolling page had everything on it, which meant finding anything
-#: required reading past everything else. A list of eight entries is read in a
+#: required reading past everything else. A list of nine entries is read in a
 #: glance, and each page is then short enough to need no scrolling at all.
 PAGES: list[tuple[str, str, str]] = [
-    ("picture", "Bild und Druck",
-     "Vorlagen, ihre Reihenfolge, Text und Drucken"),
-    ("capture", "Kamera und Licht",
-     "Licht stellen, einmessen und die Helligkeit der Fotos"),
-    ("eventpics", "EventPics-Galerie",
-     "Zugang, Event und was hochgeladen wird"),
+    ("picture", mark("Bild und Druck"),
+     mark("Vorlagen, ihre Reihenfolge, Text und Drucken")),
+    ("capture", mark("Kamera und Licht"),
+     mark("Licht stellen, einmessen und die Helligkeit der Fotos")),
+    ("eventpics", mark("EventPics-Galerie"),
+     mark("Zugang, Event und was hochgeladen wird")),
     ("wlan", "WLAN",
-     "Netz suchen und verbinden, ohne Kabel und ohne Tastatur"),
-    ("flow", "Ablauf",
-     "Countdown und wie lange die Box auf etwas wartet"),
-    ("colours", "Farben",
-     "Farbschema und einzelne Farben der Oberfläche"),
-    ("log", "Meldungen",
-     "Was die Box gemeldet hat, mit Uhrzeit"),
-    ("advanced", "Erweitert",
-     "Anschlüsse, DMX, Bluetooth und USB-Stick"),
+     mark("Netz suchen und verbinden, ohne Kabel und ohne Tastatur")),
+    ("flow", mark("Ablauf"),
+     mark("Countdown und wie lange die Box auf etwas wartet")),
+    ("colours", mark("Farben"),
+     mark("Farbschema und einzelne Farben der Oberfläche")),
+    ("language", mark("Sprache"), ""),
+    ("log", mark("Meldungen"),
+     mark("Was die Box gemeldet hat, mit Uhrzeit")),
+    ("advanced", mark("Erweitert"),
+     mark("Anschlüsse, DMX, Bluetooth und USB-Stick")),
 ]
 
 #: Letters on a scene may be smaller than on the plain sheets: some of them
@@ -90,6 +93,9 @@ PAGES: list[tuple[str, str, str]] = [
 SCENE_MM_MIN = 1.0
 
 PAGE_TITLES = {key: title for key, title, _ in PAGES}
+
+#: The line under "Sprache", so that everybody finds it who cannot read the rest.
+WORDS_FOR_LANGUAGE = ("Sprache", "Language", "Idioma", "Langue", "Lingua")
 
 
 #: An event with less room than this is running out of it, in bytes.
@@ -99,15 +105,21 @@ LITTLE_ROOM = 500 * 1024 ** 2
 def amount(size: int) -> str:
     """Bytes the way the EventPics account puts them: "3,2 GB", "312 MB"."""
     if size >= 1024 ** 3:
-        return f"{size / 1024 ** 3:.1f} GB".replace(".", ",")
-    return f"{size / 1024 ** 2:.0f} MB"
+        return tr("{n} GB", n=decimal(f"{size / 1024 ** 3:.1f}"))
+    return tr("{n} MB", n=f"{size / 1024 ** 2:.0f}")
 
 
 def clock(at: float) -> str:
     """A moment in words: "heute um 22:05 Uhr", "am 24.12. um 18:30 Uhr"."""
     moment = time.localtime(at)
-    day = "heute" if moment[:3] == time.localtime()[:3] else time.strftime("am %d.%m.", moment)
-    return f"{day} um {time.strftime('%H:%M', moment)} Uhr"
+    hour = time.strftime("%H:%M", moment)
+    if moment[:3] == time.localtime()[:3]:
+        return tr("heute um {time} Uhr", time=hour)
+    # Two figures are the 24th of December here and the 12th of some 24th month
+    # elsewhere, so a language may take the name of the month instead.
+    return tr("am {day}.{month}. um {time} Uhr", day=time.strftime("%d", moment),
+              month=time.strftime("%m", moment), time=hour, date=moment.tm_mday,
+              name=tr(MONTHS[moment.tm_mon - 1]))
 
 
 class _Bridge(QObject):
@@ -138,9 +150,9 @@ class Header(QFrame):
         row.setContentsMargins(theme.SAFE_MARGIN_PX, theme.SAFE_MARGIN_PX,
                                theme.SAFE_MARGIN_PX, 14)
         row.setSpacing(16)
-        self.back = button("‹  Zurück", "back", on_back)
+        self.back = button(tr("‹  Zurück"), "back", on_back)
         row.addWidget(self.back)
-        self.title = label("Einstellungen")
+        self.title = label(tr("Einstellungen"))
         self.title.setStyleSheet("font-size: 21px; font-weight: 600;")
         row.addWidget(self.title)
         self.saved = label("")
@@ -150,7 +162,7 @@ class Header(QFrame):
         # Only on the start page. On a sub-page nobody is looking for it, and
         # a filled button next to the settings they are changing invites the
         # one press that cannot be taken back.
-        self.power = button("Box herunterfahren", "power", on_power)
+        self.power = button(tr("Box herunterfahren"), "power", on_power)
         row.addWidget(self.power)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -158,11 +170,11 @@ class Header(QFrame):
 
     def show_page(self, title: str, start: bool) -> None:
         self.title.setText(title)
-        self.back.setText("‹  Zurück" if start else "‹  Einstellungen")
+        self.back.setText(tr("‹  Zurück") if start else tr("‹  Einstellungen"))
         self.power.setVisible(start)
 
-    def flash(self, text: str = "Gespeichert", bad: bool = False) -> None:
-        self.saved.setText(text)
+    def flash(self, text: str = "", bad: bool = False) -> None:
+        self.saved.setText(text or tr("Gespeichert"))
         self.saved.setStyleSheet("font-size: 16px; color: "
                                  f"{(theme.ERR_INK if bad else theme.OK_INK).name()};")
         self.timer.start(1800)
@@ -188,7 +200,7 @@ class PreviewImage(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        self.message = "Vorschau wird erzeugt …"
+        self.message = tr("Vorschau wird erzeugt …")
         self.sheet: QPixmap | None = None
         self.bare: QPixmap | None = None
         self.letters: QPixmap | None = None
@@ -226,7 +238,7 @@ class PreviewImage(QWidget):
         self.box = QRectF()
         if preview is None:
             self.sheet = None
-            self.message = "Für diese Vorlage gibt es keine Vorschau."
+            self.message = tr("Für diese Vorlage gibt es keine Vorschau.")
         else:
             self.sheet, *parts = map(QPixmap.fromImage, pictures)
             if parts:
@@ -478,10 +490,10 @@ class SettingsScreen(QWidget):
         self.go("capture")
         found = self.backend.measured() or {}
         self.confirm.ask(
-            WORDS[what].title,
+            tr(WORDS[what].title),
             explained(what, self.backend.drift.state()["stops"], clock(found.get("at", 0))),
-            "Jetzt einmessen", lambda: self._open_shot("calibrate"),
-            cancel="So lassen", on_cancel=self._leave_it, danger=False)
+            tr("Jetzt einmessen"), lambda: self._open_shot("calibrate"),
+            cancel=tr("So lassen"), on_cancel=self._leave_it, danger=False)
 
     def _leave_it(self) -> None:
         self.backend.drift.accept()
@@ -494,11 +506,11 @@ class SettingsScreen(QWidget):
             # and not again until the light is moved the next time.
             self.light_moved = False
             self.confirm.ask(
-                "Das Licht ist verstellt",
-                "Du hast das Licht beim Foto geändert. Damit die Fotos wieder die richtige "
-                "Helligkeit haben, sollte die Box neu einmessen.",
-                "Jetzt einmessen", lambda: self._open_shot("calibrate"),
-                cancel="Später", on_cancel=lambda: self.go(""), danger=False)
+                tr("Das Licht ist verstellt"),
+                tr("Du hast das Licht beim Foto geändert. Damit die Fotos wieder die richtige "
+                   "Helligkeit haben, sollte die Box neu einmessen."),
+                tr("Jetzt einmessen"), lambda: self._open_shot("calibrate"),
+                cancel=tr("Später"), on_cancel=lambda: self.go(""), danger=False)
         elif self.page:
             self.go("")
         else:
@@ -586,6 +598,8 @@ class SettingsScreen(QWidget):
             column.addWidget(self._flow_page(schema.get("Ablauf", [])))
         elif self.page == "colours":
             column.addWidget(self._colours_card())
+        elif self.page == "language":
+            column.addWidget(self._language_card())
         elif self.page == "log":
             column.addWidget(self._log_card())
         elif self.page == "advanced":
@@ -595,7 +609,8 @@ class SettingsScreen(QWidget):
         column.addStretch(1)
         self.scroll.setWidget(content)
         self.scroll.verticalScrollBar().setValue(0)
-        self.header.show_page(PAGE_TITLES.get(self.page, "Einstellungen"), not self.page)
+        self.header.show_page(tr(PAGE_TITLES[self.page]) if self.page in PAGE_TITLES
+                              else tr("Einstellungen"), not self.page)
         if self.page == "eventpics":
             self._show_eventpics()
         # Only the camera page gets the live image, and only once its slot
@@ -614,9 +629,29 @@ class SettingsScreen(QWidget):
         card = Card()
         card.box.setContentsMargins(28, 10, 28, 14)
         for i, (key, title, note) in enumerate(PAGES):
-            row = MenuRow(title, note, last=(i == len(PAGES) - 1))
+            if key == "language":
+                note = " · ".join(word for word in WORDS_FOR_LANGUAGE if word != tr(title))
+            else:
+                note = tr(note)
+            row = MenuRow(tr(title), note, last=(i == len(PAGES) - 1))
             row.clicked.connect(lambda _=False, k=key: self.go(k))
             card.box.addWidget(row)
+        return card
+
+    def _language_card(self) -> Card:
+        """Every language under its own name. A tap, and the whole booth speaks it."""
+        card = Card()
+        card.box.setContentsMargins(0, 14, 0, 24)
+        card.box.setSpacing(0)
+        for key, name in LANGUAGES.items():
+            row = button(name, "row", lambda key=key: self.window().speak(key))
+            row.setFixedHeight(ChooserOverlay.ROW_H)
+            set_on(row, key == current())
+            card.box.addWidget(row)
+        note = label(tr("Gilt für die ganze Fotobox, auch für das, was die Gäste sehen."),
+                     "sub", wrap=True)
+        note.setContentsMargins(28, 18, 28, 0)
+        card.box.addWidget(note)
         return card
 
     def _log_card(self) -> QWidget:
@@ -681,7 +716,7 @@ class SettingsScreen(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(22)
 
-        left = Card("So sieht das Blatt aus")
+        left = Card(tr("So sieht das Blatt aus"))
         left.box.addWidget(self._sheet_head())
         left.box.addSpacing(10)
         self.preview_image = PreviewImage()
@@ -698,7 +733,7 @@ class SettingsScreen(QWidget):
 
         rechts = QVBoxLayout()
         rechts.setSpacing(14)
-        self.tabs = TabStrip(self.TABS)
+        self.tabs = TabStrip([tr(name) for name in self.TABS])
         self.tabs.picked.connect(self._pick_tab)
         rechts.addWidget(self.tabs)
         self.tab_stack = QStackedWidget()
@@ -720,7 +755,7 @@ class SettingsScreen(QWidget):
             return self._entry_key(chosen.to_dict())
         return keys[0] if keys else ("", "grid4")
 
-    TABS = ("Vorlagen", "Reihenfolge", "Text", "Druck")
+    TABS = (mark("Vorlagen"), mark("Reihenfolge"), mark("Text"), mark("Druck"))
     TAB_TEMPLATES, TAB_ORDER, TAB_TEXT, TAB_PRINT = range(4)
 
     def _pick_tab(self, index: int) -> None:
@@ -732,7 +767,7 @@ class SettingsScreen(QWidget):
         self._fill_grids()
 
     # -- the catalogue ---------------------------------------------------------------
-    ALL = "Alle"
+    ALL = mark("Alle")
 
     def _template_tab(self) -> QWidget:
         """Templates by how many pictures they take, then by occasion.
@@ -747,17 +782,16 @@ class SettingsScreen(QWidget):
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(10)
-        box.addWidget(label("Antippen zeigt eine Vorlage links und gibt sie frei, noch "
-                            "einmal antippen nimmt sie wieder weg. Die Gäste sehen alle, "
-                            "die einen Haken haben.", "help", wrap=True))
+        box.addWidget(label(tr("Antippen zeigt eine Vorlage links und gibt sie frei, noch einmal "
+                               "antippen nimmt sie wieder weg. Die Gäste sehen alle, die einen "
+                               "Haken haben."), "help", wrap=True))
 
         zahlen = sorted({int(lay.get("shots", 1)) for lay in self.data["layouts"]})
         self.count_buttons = {}
         reihe = QHBoxLayout()
         reihe.setSpacing(10)
         for n in zahlen:
-            text = "1 Bild" if n == 1 else f"{n} Bilder"
-            b = button(text, "quiet")
+            b = button(plural(n, "{n} Bild", "{n} Bilder"), "quiet")
             b.setFixedHeight(52)
             b.clicked.connect(lambda _=False, k=n: self._pick_count(k))
             self.count_buttons[n] = b
@@ -770,7 +804,7 @@ class SettingsScreen(QWidget):
         anlass = QHBoxLayout()
         anlass.setSpacing(7)
         for name in (self.ALL, *self.data["groups"]):
-            b = button(name, "chip")
+            b = button(tr(name, about="template"), "chip")
             b.setFixedHeight(48)
             b.clicked.connect(lambda _=False, g=name: self._pick_group(g))
             self.group_buttons[name] = b
@@ -883,14 +917,14 @@ class SettingsScreen(QWidget):
                 tiles = [t for t in self.choice_tiles if groups[t.key][0] == name]
                 if tiles:
                     column.addSpacing(8)
-                    column.addWidget(label(name.upper(), "h3"))
+                    column.addWidget(label(tr(name).upper(), "h3"))
                     column.addWidget(tile_rows(tiles))
         else:
             column.addSpacing(8)
             if self.choice_tiles:
                 column.addWidget(tile_rows(self.choice_tiles))
             else:
-                column.addWidget(label("Dafür gibt es mit dieser Bilderzahl keine Vorlage.",
+                column.addWidget(label(tr("Dafür gibt es mit dieser Bilderzahl keine Vorlage."),
                                        "help", wrap=True))
         column.addStretch(1)
         content.setObjectName("scrollContent")    # the page colour, not Qt's grey
@@ -916,7 +950,7 @@ class SettingsScreen(QWidget):
             if bleed.get("full_bleed"):
                 # The picture covers the whole sheet, so there is no sheet
                 # left to design. It is one template, and plain.
-                found.append((ChoiceTile({"id": "", "name": "Randlos", "base": "#E9E4DA"},
+                found.append((ChoiceTile({"id": "", "name": tr("Randlos"), "base": "#E9E4DA"},
                                          bleed), ["Schlicht"]))
         for bg in self.data["backgrounds"]:
             tile = ChoiceTile(bg, lay)
@@ -1025,7 +1059,7 @@ class SettingsScreen(QWidget):
             self._save_entries()
         elif gezeigt:
             if len(self.entries) == 1:
-                self.header.flash("Eine Vorlage muss den Gästen bleiben", bad=True)
+                self.header.flash(tr("Eine Vorlage muss den Gästen bleiben"), bad=True)
             else:
                 self.entries = [e for e in self.entries if e not in drin]
                 self._save_entries()
@@ -1039,9 +1073,9 @@ class SettingsScreen(QWidget):
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(12)
-        box.addWidget(label("In dieser Reihenfolge stehen die Vorlagen bei den Gästen. "
-                            "Zieh eine mit dem Finger an ihren Platz, die anderen rücken "
-                            "nach.", "help", wrap=True))
+        box.addWidget(label(tr("In dieser Reihenfolge stehen die Vorlagen bei den Gästen. Zieh "
+                               "eine mit dem Finger an ihren Platz, die "
+                               "anderen rücken nach."), "help", wrap=True))
         self.order_grid = TemplateGrid(movable=True)
         self.order_grid.tapped.connect(self._show_template)
         self.order_grid.arranged.connect(self._arranged)
@@ -1079,7 +1113,7 @@ class SettingsScreen(QWidget):
             bild, platz, darueber = fertig or (None, BARE_PLACE, False)
             eigen = tab == self.TAB_TEXT and self._is_own(eintraege.get(key) or {})
             items.append(Item(key, self._describe(key)[0], lay, bild, platz, darueber,
-                              "eigen" if eigen else ""))
+                              tr("eigen") if eigen else ""))
         kacheln.set_items(items)
         kacheln.set_shown(self.shown_key)
         if fehlt:
@@ -1143,7 +1177,7 @@ class SettingsScreen(QWidget):
         self.sheet_name = label("", "label")
         self.sheet_shots = label("", "sub")
         self.sheet_state = label("", "help")
-        self.sheet_release = button("Freigeben", "quiet", self._release_shown)
+        self.sheet_release = button(tr("Freigeben"), "quiet", self._release_shown)
         row.addWidget(self.sheet_name)
         row.addWidget(self.sheet_shots)
         row.addStretch(1)
@@ -1162,18 +1196,18 @@ class SettingsScreen(QWidget):
         for bg in self.data["backgrounds"]:
             if bg["id"] == design_id:
                 return str(bg.get("name") or design_id)
-        return design_id or "Ohne Hintergrund"
+        return design_id or tr("Ohne Hintergrund")
 
     def _describe(self, key: tuple[str, str]) -> tuple[str, str]:
         """A template in words: its name, and how many pictures it takes."""
         shots = self._shots_of(key)
-        zahl = "1 Bild" if shots == 1 else f"{shots} Bilder"
+        zahl = plural(shots, "{n} Bild", "{n} Bilder")
         if key[0] == "scene":
             szene = next((s for s in (self.data.get("scenes") or [])
                           if s["id"] == key[1]), {})
             return str(szene.get("name") or key[1]), zahl
         if self._layout_of(key[1]).get("full_bleed"):
-            return "Randlos", zahl
+            return tr("Randlos"), zahl
         # The arrangement is only worth naming where there is more than one
         # for this count: "4 Bilder, Vier Bilder" says the same thing twice.
         if len(self._arrangements(shots)) > 1:
@@ -1196,8 +1230,8 @@ class SettingsScreen(QWidget):
         self.sheet_name.setText(name)
         self.sheet_shots.setText(zahl)
         offen = self._entry_of(self.shown_key) is not None
-        self.sheet_state.setText("Freigegeben" if offen
-                                 else "Für die Gäste nicht freigegeben")
+        self.sheet_state.setText(tr("Freigegeben") if offen
+                                 else tr("Für die Gäste nicht freigegeben"))
         self.sheet_release.setVisible(not offen)
         self._show_caption()
         self._fill_grids()
@@ -1213,12 +1247,12 @@ class SettingsScreen(QWidget):
         # onto every sheet at once, and nothing on the page said so.
         reihe = QHBoxLayout()
         reihe.setSpacing(8)
-        self.scope_ctl = Segments([("all", "Alle Vorlagen"), ("one", "Nur diese Vorlage")],
+        self.scope_ctl = Segments([("all", tr("Alle Vorlagen")), ("one", tr("Nur diese Vorlage"))],
                                   "all")
         self.scope_ctl.changed.connect(self._pick_scope)
         reihe.addWidget(self.scope_ctl)
         reihe.addStretch(1)
-        self.scope_back = button("Wieder wie alle anderen", "quiet", self._drop_own)
+        self.scope_back = button(tr("Wieder wie alle anderen"), "quiet", self._drop_own)
         self.scope_back.setFixedHeight(50)
         reihe.addWidget(self.scope_back)
         card.box.addLayout(reihe)
@@ -1228,30 +1262,31 @@ class SettingsScreen(QWidget):
         card.box.addSpacing(14)
 
         # Both may have several lines. The first is set large, the second small.
-        hint = "Mit „Neue Zeile“ beginnt eine weitere Zeile"
-        self.title_ctl = TextControl(self.keyboard, "Titel", "", "Anna & Michael",
+        hint = tr("Mit „Neue Zeile“ beginnt eine weitere Zeile")
+        self.title_ctl = TextControl(self.keyboard, tr("Titel"), "", tr("Anna & Michael"),
                                      hint=hint, lines=captions.MOST_LINES)
         self.title_ctl.changed.connect(lambda v: self._caption_changed("title", v))
-        self.subtitle_ctl = TextControl(self.keyboard, "Untertitel", "", "12.07.2026",
+        self.subtitle_ctl = TextControl(self.keyboard, tr("Untertitel"), "", tr("12.07.2026"),
                                         hint=hint, lines=captions.MOST_LINES)
         self.subtitle_ctl.changed.connect(lambda v: self._caption_changed("subtitle", v))
-        card.box.addWidget(grid([field("Titel", "", self.title_ctl),
-                                 field("Untertitel", "", self.subtitle_ctl)], 2))
+        card.box.addWidget(grid([field(tr("Titel"), "", self.title_ctl),
+                                 field(tr("Untertitel"), "", self.subtitle_ctl)], 2))
         card.box.addSpacing(12)
 
         self.font_ctl = FontControl(self.font_chooser,
                                     [(f["id"], f["name"]) for f in self.data["fonts"]],
                                     self._sample_words)
         self.font_ctl.changed.connect(lambda v: self._caption_changed("font", v))
-        self.size_ctl = NumberControl(self.keyboard, "Größe", 4.5, CAPTION_MM_MIN,
+        self.size_ctl = NumberControl(self.keyboard, tr("Größe"), 4.5, CAPTION_MM_MIN,
                                       CAPTION_MM_MAX, step=0.5, unit="mm", decimals=1)
         self.size_ctl.changed.connect(lambda v: self._caption_changed("size_mm", v))
         self.align_ctl = AlignControl()
         self.align_ctl.changed.connect(lambda v: self._caption_changed("align", v))
         look = QHBoxLayout()
         look.setSpacing(24)
-        for name, ctl in (("Schrift", self.font_ctl), ("Größe", self.size_ctl),
-                          ("Ausrichtung", self.align_ctl)):
+        for name, ctl in ((tr("Schrift", about="font"), self.font_ctl),
+                          (tr("Größe"), self.size_ctl),
+                          (tr("Ausrichtung"), self.align_ctl)):
             look.addWidget(field(name, "", ctl))
         look.addStretch(1)
         card.box.addLayout(look)
@@ -1265,7 +1300,7 @@ class SettingsScreen(QWidget):
         card.box.addSpacing(6)
         colour_row = QHBoxLayout()
         colour_row.setSpacing(6)
-        self.auto_colour = button("Automatisch", "quiet",
+        self.auto_colour = button(tr("Automatisch"), "quiet",
                                   lambda: self._caption_changed("colour", ""))
         colour_row.addWidget(self.auto_colour)
         self.colour_dots: list[ColourDot] = []
@@ -1284,10 +1319,10 @@ class SettingsScreen(QWidget):
         # Two things that are always about the one template in the preview.
         here = QHBoxLayout()
         here.setSpacing(28)
-        self.text_on = Toggle("Text auf dieser Vorlage", "", True)
+        self.text_on = Toggle(tr("Text auf dieser Vorlage"), "", True)
         self.text_on.clicked.connect(self._switch_text)
         here.addWidget(self.text_on, 1)
-        self.place_back = button("Zurück an seinen Platz", "quiet", lambda: self._place_back())
+        self.place_back = button(tr("Zurück an seinen Platz"), "quiet", lambda: self._place_back())
         self.place_back.setFixedHeight(50)
         keeps = self.place_back.sizePolicy()
         keeps.setRetainSizeWhenHidden(True)
@@ -1299,12 +1334,12 @@ class SettingsScreen(QWidget):
     def _sample_words(self) -> str:
         """The host's own words, to choose a face by."""
         return next((row.strip() for text in (self.title_ctl.value, self.subtitle_ctl.value)
-                     for row in text.split("\n") if row.strip()), "Anna & Michael")
+                     for row in text.split("\n") if row.strip()), tr("Anna & Michael"))
 
     def _pick_colour(self) -> None:
-        self.colour_picker.ask("Farbe der Schrift", self._shown_words().style.colour,
+        self.colour_picker.ask(tr("Farbe der Schrift"), self._shown_words().style.colour,
                                lambda c: self._caption_changed("colour", c or ""),
-                               none="Automatisch")
+                               none=tr("Automatisch"))
 
     # What a scene brings along itself. The rest it takes from the event.
     OWN_LOOK = ("font", "colour", "size_mm", "align")
@@ -1476,7 +1511,7 @@ class SettingsScreen(QWidget):
         on = (self.tab_stack.currentIndex() == self.TAB_TEXT
               and self._entry_of(self.shown_key) is not None and not words.empty)
         self.preview_image.set_movable(
-            on, "Zieh den Text mit dem Finger, wohin du willst. Antippen ändert ihn."
+            on, tr("Zieh den Text mit dem Finger, wohin du willst. Antippen ändert ihn.")
             if on else "")
 
     def _show_caption(self) -> None:
@@ -1489,27 +1524,26 @@ class SettingsScreen(QWidget):
         there = words.area is not None
         self.scope_ctl.set_value(scope)
         self.scope_ctl.buttons["one"].setEnabled(possible and entry is not None)
-        self.scope_back.setText("Zurück zum Original" if scene else "Wieder wie alle anderen")
+        self.scope_back.setText(tr("Zurück zum Original") if scene
+                                else tr("Wieder wie alle anderen"))
         self.scope_back.setVisible(bool((entry or {}).get("caption")))
-        alle = "Gilt für alle Vorlagen"
-        if own:
-            alle += (", auch für die eine mit eigenem Text" if len(own) == 1
-                     else f", auch für die {len(own)} mit eigenem Text")
+        note = tr("Gilt für alle Vorlagen.") if not own else plural(
+            len(own), "Gilt für alle Vorlagen, auch für die eine mit eigenem Text.",
+            "Gilt für alle Vorlagen, auch für die {n} mit eigenem Text.")
         if entry is None and possible:
-            note = f"{alle}. Ein eigener Text geht, sobald „{name}“ freigegeben ist."
+            note += " " + tr("Ein eigener Text geht, sobald „{name}“ freigegeben ist.", name=name)
         elif scope == "one":
-            note = f"Gilt nur für „{name}“, die anderen Vorlagen bleiben, wie sie sind."
+            note = tr("Gilt nur für „{name}“, die anderen Vorlagen bleiben, wie sie sind.",
+                      name=name)
         elif not there:
-            note = f"Auf „{name}“ steht kein Text. {alle}."
+            note = tr("Auf „{name}“ steht kein Text.", name=name) + " " + note
         elif scene:
-            note = (f"{alle}. Nur die Größe gehört zu „{name}“, "
-                    "weil der Platz für den Text auf jedem Motiv anders ist.")
-        else:
-            note = f"{alle}."
+            note += " " + tr("Nur die Größe gehört zu „{name}“, weil der Platz für den Text auf "
+                             "jedem Motiv anders ist.", name=name)
         self.caption_note.setText(note)
-        self.pick_help.setText("Hier wählst du die Vorlage für die Vorschau. „eigen“ heißt: "
-                               "Sie hat einen eigenen Text." if own
-                               else "Hier wählst du die Vorlage für die Vorschau.")
+        self.pick_help.setText(
+            tr("Hier wählst du die Vorlage für die Vorschau. „eigen“ heißt: Sie hat einen "
+               "eigenen Text.") if own else tr("Hier wählst du die Vorlage für die Vorschau."))
         self.title_ctl.set_value(words.title)
         self.subtitle_ctl.set_value(words.subtitle)
         # On a scene nobody has released there is no entry that could keep a
@@ -1539,11 +1573,14 @@ class SettingsScreen(QWidget):
             asked, small = round(became, 1), False
         self.size_ctl.minimum = SCENE_MM_MIN if scene else CAPTION_MM_MIN
         self.size_ctl.set_value(asked)
-        real = f"{became:.1f}".replace(".", ",")
-        self.size_note.setText(
-            f"So groß passt der Text nicht hin, er wird {real} mm groß. Kürzere Zeilen helfen."
-            if small else "Die Größe ist die Höhe der Großbuchstaben auf dem Abzug."
-            + ("" if scene else " Mehr Text macht die Bilder etwas kleiner."))
+        if small:
+            note = tr("So groß passt der Text nicht hin, er wird {size} mm groß. Kürzere Zeilen "
+                      "helfen.", size=decimal(f"{became:.1f}"))
+        else:
+            note = tr("Die Größe ist die Höhe der Großbuchstaben auf dem Abzug.")
+            if not scene:
+                note += " " + tr("Mehr Text macht die Bilder etwas kleiner.")
+        self.size_note.setText(note)
 
     def _show_colour(self, colour: str, scene: bool) -> None:
         entry = (self._entry_of(self.shown_key) or {}).get("caption") or {}
@@ -1554,9 +1591,9 @@ class SettingsScreen(QWidget):
         for dot in self.colour_dots:
             dot.set_selected(not automatic and dot.colour.lower() == colour.lower())
         self.more_colours.set_colour("" if automatic or colour.lower() in usual else colour)
-        self.colour_hint.setText("Farbe" if not automatic
-                                 else "Farbe, passend zum Motiv" if scene
-                                 else "Farbe, passt sich dem Hintergrund an")
+        self.colour_hint.setText(tr("Farbe") if not automatic
+                                 else tr("Farbe, passend zum Motiv") if scene
+                                 else tr("Farbe, passt sich dem Hintergrund an"))
 
     def _load_swatches(self) -> None:
         """The small pictures of the catalogue, those on the page first.
@@ -1632,7 +1669,7 @@ class SettingsScreen(QWidget):
 
         rechts = QVBoxLayout()
         rechts.setSpacing(14)
-        self.camera_tabs = TabStrip(("Einstellen", "Feineinstellung"))
+        self.camera_tabs = TabStrip((tr("Einstellen"), tr("Feineinstellung")))
         rechts.addWidget(self.camera_tabs)
         self.camera_stack = QStackedWidget()
         self.camera_stack.addWidget(self._steps_tab())
@@ -1647,7 +1684,7 @@ class SettingsScreen(QWidget):
 
     def _live_card(self) -> Card:
         """What the camera sees, in the light the host wants to judge."""
-        card = Card("Livebild")
+        card = Card(tr("Livebild"))
         self.camera_slot = QWidget()
         # Exactly 3:2, like the preview on the guest screen. Anything else and
         # the widget letterboxes the sensor's frame, which shows up as a bright
@@ -1659,13 +1696,13 @@ class SettingsScreen(QWidget):
         reihe.setSpacing(16)
         # The photograph is a frame of this very stream. In the light of the
         # photograph, what stands here is what comes out of the printer.
-        self.light_ctl = Segments([("idle", "Vor dem Foto"), ("capture", "Beim Foto")],
+        self.light_ctl = Segments([("idle", tr("Vor dem Foto")), ("capture", tr("Beim Foto"))],
                                   "idle")
         self.light_ctl.changed.connect(self._use_light)
         reihe.addWidget(self.light_ctl)
         self.light_says = label("", "sub", wrap=True)
         reihe.addWidget(self.light_says, 1)
-        reihe.addWidget(button("Testfoto", "quiet", lambda: self._open_shot("photo")))
+        reihe.addWidget(button(tr("Testfoto"), "quiet", lambda: self._open_shot("photo")))
         card.box.addLayout(reihe)
         return card
 
@@ -1676,7 +1713,7 @@ class SettingsScreen(QWidget):
         box.setSpacing(14)
 
         licht = Card()
-        licht.box.addWidget(step_head(1, "Licht"))
+        licht.box.addWidget(step_head(1, tr("Licht")))
         licht.box.addSpacing(14)
         self.light_body = QVBoxLayout()
         self.light_body.setSpacing(12)
@@ -1685,14 +1722,14 @@ class SettingsScreen(QWidget):
         box.addWidget(licht)
 
         messen = Card()
-        messen.box.addWidget(step_head(2, "Einmessen"))
+        messen.box.addWidget(step_head(2, tr("Einmessen")))
         messen.box.addSpacing(10)
         reihe = QHBoxLayout()
         reihe.setSpacing(28)
-        reihe.addWidget(label("Stell jemanden mit einem Blatt Text dorthin, wo später die Gäste "
-                              "stehen. Die Box stellt Belichtung, Farben und Schärfe ein, das "
-                              "gilt für den ganzen Abend.", "sub", wrap=True), 1)
-        reihe.addWidget(button("Automatisch einmessen", "action",
+        reihe.addWidget(label(tr("Stell jemanden mit einem Blatt Text dorthin, wo später die Gäste "
+                                 "stehen. Die Box stellt Belichtung, Farben und Schärfe ein, das "
+                                 "gilt für den ganzen Abend."), "sub", wrap=True), 1)
+        reihe.addWidget(button(tr("Automatisch einmessen"), "action",
                                lambda: self._open_shot("calibrate")))
         messen.box.addLayout(reihe)
         messen.box.addSpacing(14)
@@ -1701,7 +1738,7 @@ class SettingsScreen(QWidget):
         box.addWidget(messen)
 
         geschmack = Card()
-        geschmack.box.addWidget(step_head(3, "Nach Geschmack"))
+        geschmack.box.addWidget(step_head(3, tr("Nach Geschmack")))
         geschmack.box.addSpacing(14)
         geschmack.box.addWidget(self._level("exposure_bias_ev", self._steps_in_words))
         box.addWidget(geschmack)
@@ -1713,10 +1750,10 @@ class SettingsScreen(QWidget):
         card = Card()
         kopf = QHBoxLayout()
         kopf.setSpacing(28)
-        kopf.addWidget(label("Hier musst du normalerweise nichts tun, das Einmessen stellt "
-                             "alles ein. Die grüne Marke zeigt, was normal ist oder was "
-                             "gemessen wurde.", "sub", wrap=True), 1)
-        self.back_to_measured = button("Zurück zum Gemessenen", "quiet", self._restore_measured)
+        kopf.addWidget(label(tr("Hier musst du normalerweise nichts tun, das Einmessen stellt "
+                                "alles ein. Die grüne Marke zeigt, was normal ist oder was "
+                                "gemessen wurde."), "sub", wrap=True), 1)
+        self.back_to_measured = button(tr("Zurück zum Gemessenen"), "quiet", self._restore_measured)
         kopf.addWidget(self.back_to_measured)
         card.box.addLayout(kopf)
         card.box.addSpacing(18)
@@ -1751,19 +1788,21 @@ class SettingsScreen(QWidget):
         spec = self.specs["exposure_bias_ev"]
         stufen = round((value - spec["normal"][0]) / spec["step"])
         if not stufen:
-            return "normal"
-        wort = "Stufe" if abs(stufen) == 1 else "Stufen"
-        return f"{abs(stufen)} {wort} {'heller' if stufen > 0 else 'dunkler'}"
+            return tr("normal")
+        if stufen > 0:
+            return plural(stufen, "{n} Stufe heller", "{n} Stufen heller")
+        return plural(-stufen, "{n} Stufe dunkler", "{n} Stufen dunkler")
 
     def _focus_in_words(self, value: float) -> str:
         """The lens as steps from where it belongs. The number means nothing."""
         ctl = self.controls.get("camera.lens_position")
-        mark, _, name = ctl.hint if ctl is not None else (value, value, "normal")
-        stufen = round((value - mark) / self.specs["lens_position"]["nudge"])
+        usual, _, name = ctl.hint if ctl is not None else (value, value, tr("normal"))
+        stufen = round((value - usual) / self.specs["lens_position"]["nudge"])
         if not stufen:
             return name
-        wort = "Stufe" if abs(stufen) == 1 else "Stufen"
-        return f"{abs(stufen)} {wort} {'näher' if stufen > 0 else 'weiter weg'}"
+        if stufen > 0:
+            return plural(stufen, "{n} Stufe näher", "{n} Stufen näher")
+        return plural(-stufen, "{n} Stufe weiter weg", "{n} Stufen weiter weg")
 
     #: How strong the lamp of the first booth is when its pictures come out
     #: right. The other kinds are too different from each other for a figure.
@@ -1783,15 +1822,15 @@ class SettingsScreen(QWidget):
             self.light_body.addWidget(hinweis)
         if not getattr(lampe, "dimmable", True):
             self.light_body.addWidget(label(
-                "Diese Leuchte regelt die Box nicht. Sie brennt den ganzen Abend mit der "
-                "Helligkeit, die du an ihr eingestellt hast, auch die drei Lichtknöpfe "
-                "auf der Gästeseite sind dann weg.", "sub", wrap=True))
+                tr("Diese Leuchte regelt die Box nicht. Sie brennt den ganzen Abend mit der "
+                   "Helligkeit, die du an ihr eingestellt hast, auch die drei Lichtknöpfe auf der "
+                   "Gästeseite sind dann weg."), "sub", wrap=True))
             return
         self.light_body.addWidget(self._level("light_idle_duty"))
         foto = self._level("light_capture_duty")
         art = str(self.backend.config.section("light").get("kind", ""))
         if art in self.NORMAL_PHOTO_LIGHT:
-            foto.set_hint(*self.NORMAL_PHOTO_LIGHT[art], "normal")
+            foto.set_hint(*self.NORMAL_PHOTO_LIGHT[art], tr("normal"))
         self.light_body.addWidget(foto)
         # A home-built panel on a MOSFET is the white it was bought as. A
         # kelvin field for it would be a setting without an effect.
@@ -1809,8 +1848,8 @@ class SettingsScreen(QWidget):
         self.light_ctl.set_value(which)
         # A lamp the booth cannot dim burns the same before and during.
         gleich = not getattr(self.backend.light, "dimmable", True)
-        self.light_says.setText("So wird das Foto." if self.capture_light or gleich
-                                else "So sehen sich die Gäste, bevor es losgeht.")
+        self.light_says.setText(tr("So wird das Foto.") if self.capture_light or gleich
+                                else tr("So sehen sich die Gäste, bevor es losgeht."))
 
     def _show_camera(self) -> None:
         """Bring the page in line with what is set and with what was measured."""
@@ -1827,9 +1866,9 @@ class SettingsScreen(QWidget):
             if ctl is None:
                 continue
             if wert:
-                ctl.set_hint(wert, wert, "gemessen")
+                ctl.set_hint(wert, wert, tr("gemessen"))
             elif ctl.spec.get("normal"):
-                ctl.set_hint(*ctl.spec["normal"], "normal")
+                ctl.set_hint(*ctl.spec["normal"], tr("normal"))
         self.back_to_measured.setEnabled(self.backend.by_hand())
         such = self.controls.get("gpio.light_auto_search")
         if such is not None:
@@ -1843,22 +1882,22 @@ class SettingsScreen(QWidget):
                            wrong: str = "") -> tuple[str, QColor]:
         if found is None:
             if controls.get("calibrated_lux") is None:
-                return "Noch nicht eingemessen.", theme.WARN
-            return ("Eingemessen, aber die Box weiß nicht mehr, wann. Im Zweifel neu "
-                    "einmessen.", theme.FAINT)
-        wann = clock(found["at"])
+                return tr("Noch nicht eingemessen."), theme.WARN
+            return (tr("Eingemessen, aber die Box weiß nicht mehr, wann. Im Zweifel neu "
+                       "einmessen."), theme.FAINT)
+        when = clock(found["at"])
         if found["changed"]:
-            return (f"Eingemessen {wann}, seitdem ist das Licht beim Foto verstellt. "
-                    "Bitte neu einmessen.", theme.WARN)
+            return (tr("Eingemessen {when}, seitdem ist das Licht beim Foto verstellt. "
+                       "Bitte neu einmessen.", when=when), theme.WARN)
         if wrong:
-            return f"Eingemessen {wann}, seitdem {WORDS[wrong].since}", theme.WARN
+            return tr(WORDS[wrong].since, when=when), theme.WARN
         if not found.get("lamp", True):
-            return (f"Eingemessen {wann}, aber ohne die Leuchte. Bitte noch einmal, sobald "
-                    "sie an ist.", theme.WARN)
+            return (tr("Eingemessen {when}, aber ohne die Leuchte. Bitte noch einmal, sobald "
+                       "sie an ist.", when=when), theme.WARN)
         if not found.get("sharp", True):
-            return (f"Eingemessen {wann}, aber ohne die Schärfe. Bitte noch einmal, mit "
-                    "einem Blatt Text am Platz der Gäste.", theme.WARN)
-        return f"Passt. Eingemessen {wann}.", theme.SAGE
+            return (tr("Eingemessen {when}, aber ohne die Schärfe. Bitte noch einmal, mit "
+                       "einem Blatt Text am Platz der Gäste.", when=when), theme.WARN)
+        return tr("Passt. Eingemessen {when}.", when=when), theme.SAGE
 
     def _restore_measured(self) -> None:
         self.backend.restore_measured()
@@ -1878,7 +1917,7 @@ class SettingsScreen(QWidget):
         """The measured values are in the configuration now, so show them."""
         self.light_moved = False
         self._show_camera()
-        self.header.flash("Eingemessen")
+        self.header.flash(tr("Eingemessen"))
 
     # -- EventPics -------------------------------------------------------------------
     def _eventpics_page(self, fields: list[dict[str, Any]]) -> QWidget:
@@ -1920,20 +1959,21 @@ class SettingsScreen(QWidget):
         reihe = QHBoxLayout(knoepfe)
         reihe.setContentsMargins(0, 0, 0, 0)
         reihe.setSpacing(12)
-        self.qr_btn = button("QR-Code scannen", "action", self._open_scan)
+        self.qr_btn = button(tr("QR-Code scannen"), "action", self._open_scan)
         reihe.addWidget(self.qr_btn)
-        reihe.addWidget(button("Eintippen", "quiet", self._type_key))
-        schluessel = setting_row("API-Schlüssel", "Aus deinem EventPics-Konto", knoepfe)
+        reihe.addWidget(button(tr("Eintippen"), "quiet", self._type_key))
+        schluessel = setting_row(tr("API-Schlüssel"), tr("Aus deinem EventPics-Konto"), knoepfe)
         self.key_help = schluessel.findChild(QLabel, "rowHelp")
-        self.event_ctl = ChoiceControl(self.chooser, "Event",
+        self.event_ctl = ChoiceControl(self.chooser, tr("Event"),
                                        [(ep["link_id"], ep["event_title"] or ep["link_id"])]
                                        if ep["link_id"] else [], ep["link_id"])
         self.event_ctl.changed.connect(self._event_chosen)
-        self.album_ctl = ChoiceControl(self.chooser, "Album", [("", "Kein Album")], ep["album_id"])
+        self.album_ctl = ChoiceControl(self.chooser, tr("Album"), [("", tr("Kein Album"))],
+                                       ep["album_id"])
         self.album_ctl.changed.connect(lambda _v: self._save_event())
         self.room = StateLine()
         self.room.words.setWordWrap(False)
-        speicher = setting_row("Freier Speicher", " ", self.room)
+        speicher = setting_row(tr("Freier Speicher"), " ", self.room)
         self.room_help = speicher.findChild(QLabel, "rowHelp")
         #: Only there while the server says how much room is left.
         self.room_row = QWidget()
@@ -1944,10 +1984,10 @@ class SettingsScreen(QWidget):
         zeilen.addWidget(speicher)
         self.ep_access.box.addWidget(stacked([
             schluessel,
-            setting_row("Event", "Hierhin kommen die Bilder.", self.event_ctl)]))
+            setting_row(tr("Event"), tr("Hierhin kommen die Bilder."), self.event_ctl)]))
         self.ep_access.box.addWidget(self.room_row)
         self.ep_access.box.addWidget(hairline())
-        self.ep_access.box.addWidget(setting_row("Album", "", self.album_ctl))
+        self.ep_access.box.addWidget(setting_row(tr("Album"), "", self.album_ctl))
         self._show_room()
         self.ep_access.box.addWidget(hairline())
         self.ep_access.box.addSpacing(16)
@@ -1955,7 +1995,7 @@ class SettingsScreen(QWidget):
         stand.setSpacing(20)
         self.ep_status = StateLine()
         stand.addWidget(self.ep_status, 1)
-        stand.addWidget(button("Neu laden", "quiet", lambda: self._eventpics_task("events")))
+        stand.addWidget(button(tr("Neu laden"), "quiet", lambda: self._eventpics_task("events")))
         self.ep_access.box.addLayout(stand)
         self.qr_hint = label("", "help", wrap=True)
         self.ep_access.box.addWidget(self.qr_hint)
@@ -2004,14 +2044,14 @@ class SettingsScreen(QWidget):
         self.room_row.setVisible(full or free is not None)
         said = ""
         if full:
-            self.room.say("voll", theme.WARN)
-            said = ("Lösch Bilder im Event oder erweitere den Speicher, dann gehen die "
-                    "übrigen von selbst hoch.")
+            self.room.say(tr("voll", about="event"), theme.WARN)
+            said = tr("Lösch Bilder im Event oder erweitere den Speicher, dann gehen die übrigen "
+                      "von selbst hoch.")
         elif free is not None:
             little = free < LITTLE_ROOM
             self.room.say(amount(free), theme.WARN if little else theme.SAGE)
             if little:
-                said = "Wird knapp. Ist er voll, warten die Bilder auf dem USB-Stick."
+                said = tr("Wird knapp. Ist er voll, warten die Bilder auf dem USB-Stick.")
         self.room_help.setText(said)
         self.room_help.setVisible(bool(said))
 
@@ -2019,35 +2059,38 @@ class SettingsScreen(QWidget):
     def _uploads_in_words(stats: dict[str, Any]) -> tuple[str, QColor]:
         if stats.get("pending"):
             if not stats.get("configured", True):
-                return ("Die Bilder warten, bis Schlüssel und Event eingetragen sind.",
+                return (tr("Die Bilder warten, bis Schlüssel und Event eingetragen sind."),
                         theme.WARN)
             if not stats.get("online", True):
-                return ("Keine Verbindung zu event.pics. Sobald das Netz wieder da ist, gehen "
-                        "die Bilder vom USB-Stick von selbst hoch, die ältesten zuerst. Lass "
-                        "ihn so lange stecken.", theme.WARN)
+                return (tr("Keine Verbindung zu event.pics. Sobald das Netz wieder da ist, gehen "
+                           "die Bilder vom USB-Stick von selbst hoch, die ältesten zuerst. Lass "
+                           "ihn so lange stecken."), theme.WARN)
             if stats.get("full"):
-                return StorageFull.TEXT, theme.WARN
+                return tr(StorageFull.TEXT), theme.WARN
             if stats.get("waiting_for"):
-                return (f"Die Bilder warten und werden immer wieder versucht. "
-                        f"{stats['waiting_for']}", theme.WARN)
-            return "Wird gerade hochgeladen.", theme.WARN
+                return (tr("Die Bilder warten und werden immer wieder versucht.")
+                        + f" {stats['waiting_for']}", theme.WARN)
+            return tr("Wird gerade hochgeladen."), theme.WARN
         if stats.get("failed"):
-            wer = ("1 Bild wird" if stats["failed"] == 1 else f"{stats['failed']} Bilder werden")
-            return (f"{wer} nicht angenommen, die Box versucht es weiter. "
-                    f"{stats.get('last_error') or ''}".strip(), theme.ERR)
+            return (plural(stats["failed"],
+                           "{n} Bild wird nicht angenommen, die Box versucht es weiter.",
+                           "{n} Bilder werden nicht angenommen, die Box versucht es weiter.")
+                    + f" {stats.get('last_error') or ''}".rstrip(), theme.ERR)
         if stats.get("elsewhere"):
-            wer = ("1 Bild ist" if stats["elsewhere"] == 1 else f"{stats['elsewhere']} Bilder sind")
-            return (f"{wer} noch nicht oben, sondern auf einem anderen USB-Stick. Steck ihn an, "
-                    "dann geht es weiter.", theme.WARN)
+            return (plural(stats["elsewhere"],
+                           "{n} Bild ist noch nicht oben, sondern auf einem anderen USB-Stick. "
+                           "Steck ihn an, dann geht es weiter.",
+                           "{n} Bilder sind noch nicht oben, sondern auf einem anderen USB-Stick. "
+                           "Steck ihn an, dann geht es weiter."), theme.WARN)
         if stats.get("done"):
-            return (f"Alles oben. Das letzte Bild ging {clock(stats['last_done_at'])} hoch.",
-                    theme.SAGE)
-        return "Noch nichts hochgeladen.", theme.FAINT
+            return (tr("Alles oben. Das letzte Bild ging {when} hoch.",
+                       when=clock(stats["last_done_at"])), theme.SAGE)
+        return tr("Noch nichts hochgeladen."), theme.FAINT
 
     # -- the way into the account ----------------------------------------------------
     def _type_key(self) -> None:
-        self.keyboard.ask_text("API-Schlüssel", "", self._key_typed,
-                               hint="Aus deinem EventPics-Konto", secret=True)
+        self.keyboard.ask_text(tr("API-Schlüssel"), "", self._key_typed,
+                               hint=tr("Aus deinem EventPics-Konto"), secret=True)
 
     def _key_typed(self, text: str) -> None:
         text = text.strip()
@@ -2079,8 +2122,8 @@ class SettingsScreen(QWidget):
             self._eventpics_task("status")
 
     def _eventpics_task(self, what: str) -> None:
-        self.ep_status.say("Events werden geladen …" if what == "events"
-                           else "Wird geprüft …", theme.FAINT)
+        self.ep_status.say(tr("Events werden geladen …") if what == "events"
+                           else tr("Wird geprüft …"), theme.FAINT)
         backend = self.backend
 
         def work() -> None:
@@ -2099,19 +2142,19 @@ class SettingsScreen(QWidget):
         if self.page != "eventpics":
             return
         if not result.get("ok"):
-            self.ep_status.say(result.get("error") or "Fehlgeschlagen", theme.ERR)
+            self.ep_status.say(result.get("error") or tr("Fehlgeschlagen"), theme.ERR)
             return
         if what == "events":
             self._events_loaded(result.get("events") or [])
             return
         self.qr_btn.setVisible(bool(result.get("qr_possible")))
         self.qr_hint.setVisible(not result.get("qr_possible"))
-        self.qr_hint.setText("QR-Erkennung fehlt. Mit „sudo apt install zbar-tools“ nachrüsten "
-                             "oder den Schlüssel eintippen.")
+        self.qr_hint.setText(tr("QR-Erkennung fehlt. Mit „sudo apt install zbar-tools“ nachrüsten "
+                                "oder den Schlüssel eintippen."))
         maske = result.get("api_key_masked")
-        self.key_help.setText(maske or "Aus deinem EventPics-Konto")
+        self.key_help.setText(maske or tr("Aus deinem EventPics-Konto"))
         if not maske:
-            self.ep_status.say("Es fehlt noch der Schlüssel.", theme.WARN)
+            self.ep_status.say(tr("Es fehlt noch der Schlüssel."), theme.WARN)
             return
         # Straight on to the events. A key is never the goal, the event is,
         # and only the account itself can say whether the way there is open.
@@ -2120,7 +2163,7 @@ class SettingsScreen(QWidget):
     def _events_loaded(self, events: list[dict[str, Any]]) -> None:
         self.epevents = events
         if not events:
-            self.ep_status.say("Verbunden, aber im Konto gibt es noch kein Event.", theme.WARN)
+            self.ep_status.say(tr("Verbunden, aber im Konto gibt es noch kein Event."), theme.WARN)
             return
         active = self.backend.config.section("eventpics").get("link_id", "")
         known = any(e["linkId"] == active for e in events)
@@ -2137,13 +2180,14 @@ class SettingsScreen(QWidget):
         event = self._selected_event()
         active = self.backend.config.section("eventpics").get("link_id", "")
         if event is not None:
-            self.ep_status.say(f"Verbunden mit „{event['title'] or event['linkId']}“.",
+            self.ep_status.say(tr("Verbunden mit „{name}“.",
+                                  name=event["title"] or event["linkId"]),
                                theme.SAGE)
         elif active:
-            self.ep_status.say(f"Das gespeicherte Event ({active}) ist im Konto nicht mehr da. "
-                               "Bitte neu wählen.", theme.ERR)
+            self.ep_status.say(tr("Das gespeicherte Event ({name}) ist im Konto nicht mehr da. "
+                                  "Bitte neu wählen.", name=active), theme.ERR)
         else:
-            self.ep_status.say("Verbunden. Jetzt noch ein Event wählen.", theme.WARN)
+            self.ep_status.say(tr("Verbunden. Jetzt noch ein Event wählen."), theme.WARN)
         self._show_room()
 
     def _selected_event(self) -> dict[str, Any] | None:
@@ -2155,7 +2199,7 @@ class SettingsScreen(QWidget):
     def _fill_albums(self) -> None:
         ev = self._selected_event() or {}
         active = self.backend.config.section("eventpics").get("album_id", "")
-        options = [("", "Kein Album")] + [(a["id"], a["title"] or a["id"])
+        options = [("", tr("Kein Album"))] + [(a["id"], a["title"] or a["id"])
                                           for a in ev.get("albums") or []]
         self.album_ctl.set_options(options, active if any(o[0] == active for o in options) else "")
 
@@ -2166,7 +2210,7 @@ class SettingsScreen(QWidget):
     def _save_event(self) -> None:
         ev = self._selected_event()
         if ev is None:
-            self.ep_status.say("Bitte zuerst ein Event wählen.", theme.WARN)
+            self.ep_status.say(tr("Bitte zuerst ein Event wählen."), theme.WARN)
             return
         self._save({"eventpics": {"link_id": ev["linkId"], "album_id": self.album_ctl.current,
                                   "event_title": ev.get("title", "")}})
@@ -2185,7 +2229,7 @@ class SettingsScreen(QWidget):
         reihe = QHBoxLayout()
         reihe.setSpacing(14)
         for key in theme.SCHEMES:
-            tile = SchemeTile(key, theme.SCHEME_NAMES.get(key, key))
+            tile = SchemeTile(key, tr(theme.SCHEME_NAMES[key]))
             tile.clicked.connect(lambda _=False, k=key: self._pick_scheme(k))
             self.scheme_tiles.append(tile)
             reihe.addWidget(tile)
@@ -2193,7 +2237,7 @@ class SettingsScreen(QWidget):
         card.box.addLayout(reihe)
 
         card.box.addSpacing(22)
-        card.box.addWidget(label("EINZELNE FARBEN", "h3"))
+        card.box.addWidget(label(tr("Einzelne Farben").upper(), "h3"))
         card.box.addSpacing(12)
         self.role_dots: dict[str, ColourDot] = {}
         self.role_marks: dict[str, QLabel] = {}
@@ -2206,7 +2250,7 @@ class SettingsScreen(QWidget):
             self.role_dots[role] = dot
             beschriftung = QVBoxLayout()
             beschriftung.setSpacing(0)
-            beschriftung.addWidget(label(theme.ROLE_NAMES.get(role, role), "label"))
+            beschriftung.addWidget(label(tr(theme.ROLE_NAMES[role]), "label"))
             marke = label("", "help")
             self.role_marks[role] = marke
             beschriftung.addWidget(marke)
@@ -2223,9 +2267,9 @@ class SettingsScreen(QWidget):
         card.box.addWidget(host)
         card.box.addSpacing(14)
         card.box.addWidget(label(
-            "Die übrigen Töne werden daraus gerechnet: Kacheln, Linien, graue "
-            "Schrift und die lesbaren Varianten von Grün, Orange und Rot. "
-            "Deshalb bleibt Text lesbar, auch auf dunklem Grund.", "help", wrap=True))
+            tr("Die übrigen Töne werden daraus gerechnet: Kacheln, Linien, graue Schrift und die "
+               "lesbaren Varianten von Grün, Orange und Rot. Deshalb bleibt Text lesbar, auch auf "
+               "dunklem Grund."), "help", wrap=True))
         self._show_colours()
         return card
 
@@ -2239,7 +2283,7 @@ class SettingsScreen(QWidget):
             dot.colour = gewaehlt[role]
             dot.update()
             eigen = bool(str(cfg.get(role) or "").strip())
-            self.role_marks[role].setText("eigene Farbe" if eigen else gewaehlt[role])
+            self.role_marks[role].setText(tr("eigene Farbe") if eigen else gewaehlt[role])
 
     def _pick_scheme(self, scheme: str) -> None:
         # A new scheme discards the individual colours. Otherwise a red from
@@ -2252,7 +2296,7 @@ class SettingsScreen(QWidget):
 
     def _pick_role(self, role: str) -> None:
         jetzt = palette.chosen(self.backend.config)[role]
-        self.colour_picker.ask(theme.ROLE_NAMES.get(role, role), jetzt,
+        self.colour_picker.ask(tr(theme.ROLE_NAMES[role]), jetzt,
                                lambda value, r=role: self._role_chosen(r, value))
 
     def _role_chosen(self, role: str, value: str) -> None:
@@ -2294,29 +2338,30 @@ class SettingsScreen(QWidget):
         do anything about it. Both are here now: the queue can be thrown away,
         and the printer can be woken without pulling its power.
         """
-        card = Card("Drucker")
-        self.printer_state = label("wird geprüft …", "help", wrap=True)
+        card = Card(tr("Drucker"))
+        self.printer_state = label(tr("wird geprüft …"), "help", wrap=True)
         card.box.addWidget(self.printer_state)
         card.box.addSpacing(14)
         row = QHBoxLayout()
         row.setSpacing(12)
-        row.addWidget(button("Warteschlange leeren", "quiet", lambda: self._printer_task("clear")))
-        row.addWidget(button("Drucker aufwecken", "action", lambda: self._printer_task("wake")))
+        row.addWidget(button(tr("Warteschlange leeren"), "quiet",
+                             lambda: self._printer_task("clear")))
+        row.addWidget(button(tr("Drucker aufwecken"), "action", lambda: self._printer_task("wake")))
         row.addStretch(1)
         card.box.addLayout(row)
         card.box.addSpacing(10)
-        hinweis = label("„Aufwecken“ ist der Weg für einen Drucker, der nichts mehr tut und "
-                        "dessen Menü nicht mehr reagiert: Die Box leert die Warteschlange, "
-                        "setzt die USB-Verbindung zurück und startet den Druckdienst neu. "
-                        "Das ersetzt das Stromtrennen und dauert ein paar Sekunden.", "help",
+        hinweis = label(tr("„Aufwecken“ ist der Weg für einen Drucker, der nichts mehr tut und "
+                           "dessen Menü nicht mehr reagiert: Die Box leert die Warteschlange, "
+                           "setzt die USB-Verbindung zurück und startet den Druckdienst neu. Das "
+                           "ersetzt das Stromtrennen und dauert ein paar Sekunden."), "help",
                         wrap=True)
         card.box.addWidget(hinweis)
         self._printer_task("status")
         return card
 
     def _printer_task(self, what: str) -> None:
-        texte = {"status": "wird geprüft …", "clear": "Warteschlange wird geleert …",
-                 "wake": "Drucker wird aufgeweckt, einen Moment …"}
+        texte = {"status": tr("wird geprüft …"), "clear": tr("Warteschlange wird geleert …"),
+                 "wake": tr("Drucker wird aufgeweckt, einen Moment …")}
         self.printer_state.setText(texte[what])
 
         def work() -> None:
@@ -2344,8 +2389,8 @@ class SettingsScreen(QWidget):
         box = QVBoxLayout(wrap)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(18)
-        box.addWidget(label("So läuft ein Foto ab, von links nach rechts. Wenn die Gäste "
-                            "selbst tippen, geht es schneller.", "sub", wrap=True))
+        box.addWidget(label(tr("So läuft ein Foto ab, von links nach rechts. Wenn die Gäste selbst "
+                               "tippen, geht es schneller."), "sub", wrap=True))
         row = QHBoxLayout()
         row.setSpacing(9)
         for i, spec in enumerate(fields):
@@ -2362,7 +2407,8 @@ class SettingsScreen(QWidget):
             card.box.addSpacing(18)
             card.box.addWidget(self._control(spec), 0, Qt.AlignmentFlag.AlignHCenter)
             card.box.addSpacing(8)
-            normal = label(f"normal sind {spec['normal']} {spec['unit']}", "help")
+            normal = label(tr("normal sind {n} {unit}", n=spec["normal"], unit=spec["unit"]),
+                           "help")
             normal.setStyleSheet(f"color: {theme.OK_INK.name()};")
             card.box.addWidget(normal, 0, Qt.AlignmentFlag.AlignHCenter)
             row.addWidget(card, 1)
@@ -2371,7 +2417,7 @@ class SettingsScreen(QWidget):
 
     def _group_card(self, name: str, fields: list[dict[str, Any]], title: bool = True,
                     columns: int = 4) -> QWidget:
-        card = Card(name if title else "")
+        card = Card(tr(name) if title else "")
         widgets = [self._field(spec) for spec in fields]
         card.box.addWidget(grid(widgets, max(1, min(len(widgets), columns))))
         return card
@@ -2385,7 +2431,7 @@ class SettingsScreen(QWidget):
             self.backend.shutdown()
         except Exception as fehler:  # noqa: BLE001
             log.exception("Shutdown failed")
-            self.header.flash(f"Herunterfahren fehlgeschlagen: {fehler}", bad=True)
+            self.header.flash(tr("Herunterfahren fehlgeschlagen: {error}", error=fehler), bad=True)
 
     def _field(self, spec: dict[str, Any]) -> QWidget:
         """One setting in a column: name, note, and the control under them."""
@@ -2430,7 +2476,7 @@ class SettingsScreen(QWidget):
                                 str(value or ""))
             ctl.changed.connect(lambda v, p=path: self._value_changed(p, v))
         elif kind == "secret":
-            ctl = TextControl(self.keyboard, spec["label"], value or "", "nicht eingetragen",
+            ctl = TextControl(self.keyboard, spec["label"], value or "", tr("nicht eingetragen"),
                               secret=True, hint=spec.get("help", ""))
             ctl.changed.connect(lambda v, p=path: self._value_changed(p, v))
         else:
@@ -2481,7 +2527,7 @@ class SettingsScreen(QWidget):
                 self.backend.reload_light()
             except Exception as fehler:  # noqa: BLE001
                 log.exception("Switching the light failed")
-                self.header.flash(f"Leuchte nicht umgestellt: {fehler}", bad=True)
+                self.header.flash(tr("Leuchte nicht umgestellt: {error}", error=fehler), bad=True)
             self._fill_light()
             self._show_camera()
 
@@ -2490,13 +2536,13 @@ class SettingsScreen(QWidget):
             result = apply_settings(self.backend.config, self.backend.camera, payload)
         except Exception as exc:  # noqa: BLE001 - a failure must not take the screen down
             log.exception("Saving settings failed")
-            self.header.flash(f"Nicht gespeichert: {exc}", bad=True)
+            self.header.flash(tr("Nicht gespeichert: {error}", error=exc), bad=True)
             return
         if any(name.startswith("eventpics.") for name in result.get("changed") or []):
             # Another key or another event may be just what they waited for.
             later(lambda: self.backend.journal.wake("eventpics"))
         if result.get("rejected"):
-            self.header.flash("Ein Wert war ungültig", bad=True)
+            self.header.flash(tr("Ein Wert war ungültig"), bad=True)
         else:
             self.header.flash()
         if preview:

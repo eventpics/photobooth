@@ -12,20 +12,22 @@ from __future__ import annotations
 
 import re
 
+from .language import mark
+
 #: What the settings screen offers. The order is the order shown there.
 ROLES = ("background", "surface", "text", "primary", "confirm", "good", "warn", "bad")
 
 #: Names for those roles on screen. English keys, German labels - the same
 #: split as everywhere else in this project.
 ROLE_NAMES = {
-    "background": "Hintergrund",
-    "surface": "Karten",
-    "text": "Schrift",
-    "primary": "Hauptknopf",
-    "confirm": "Bestätigen",
-    "good": "Gut",
-    "warn": "Achtung",
-    "bad": "Störung",
+    "background": mark("Hintergrund"),
+    "surface": mark("Karten"),
+    "text": mark("Schrift"),
+    "primary": mark("Hauptknopf"),
+    "confirm": mark("Bestätigen"),
+    "good": mark("Gut"),
+    "warn": mark("Achtung"),
+    "bad": mark("Störung"),
 }
 
 SCHEMES: dict[str, dict[str, str]] = {
@@ -79,9 +81,9 @@ SCHEMES: dict[str, dict[str, str]] = {
     },
 }
 
-SCHEME_NAMES = {"warm": "Warm", "warmer": "Warm kräftig", "paper": "Papier",
-                "night": "Nacht", "ocean": "Kühl", "star4": "Stern 4",
-                "star10": "Stern 10", "mono": "Schwarzweiß"}
+SCHEME_NAMES = {"warm": mark("Warm"), "warmer": mark("Warm kräftig"), "paper": mark("Papier"),
+                "night": mark("Nacht"), "ocean": mark("Kühl"), "star4": mark("Stern 4"),
+                "star10": mark("Stern 10"), "mono": mark("Schwarzweiß")}
 
 DEFAULT_SCHEME = "warm"
 

@@ -24,6 +24,8 @@ import subprocess
 import time
 from typing import Any
 
+from ..language import mark, tr
+
 log = logging.getLogger(__name__)
 
 #: Scanning takes a moment, connecting can take a good deal longer: DHCP has to
@@ -35,12 +37,12 @@ SHORT_TIMEOUT = 8.0
 #: What nmcli says when the password was wrong. It does not say so plainly -
 #: from outside, a wrong key and a lamp out of range look much the same.
 _FEHLER_TEXTE = [
-    ("secrets were required", "Passwort fehlt"),
-    ("no network with ssid", "Netz nicht gefunden"),
-    ("not authorized", "Keine Berechtigung"),
-    ("system policy prevents", "Keine Berechtigung"),
-    ("802-11-wireless-security.psk", "Passwort zu kurz (mindestens 8 Zeichen)"),
-    ("timeout", "Zeitüberschreitung"),
+    ("secrets were required", mark("Passwort fehlt")),
+    ("no network with ssid", mark("Netz nicht gefunden")),
+    ("not authorized", mark("Keine Berechtigung")),
+    ("system policy prevents", mark("Keine Berechtigung")),
+    ("802-11-wireless-security.psk", mark("Passwort zu kurz (mindestens 8 Zeichen)")),
+    ("timeout", mark("Zeitüberschreitung")),
 ]
 
 
@@ -104,7 +106,7 @@ def _lauf(args: list[str], eingabe: str | None = None,
           timeout: float = SHORT_TIMEOUT) -> tuple[int, str]:
     """One nmcli call. Returns the exit code and output, never raises."""
     if not shutil.which("nmcli"):
-        return 127, "nmcli ist nicht installiert"
+        return 127, tr("nmcli ist nicht installiert")
     try:
         fertig = subprocess.run(["nmcli", *args], input=eingabe, capture_output=True,
                                 text=True, timeout=timeout)
@@ -142,11 +144,11 @@ def _klartext(ausgabe: str) -> str:
     klein = ausgabe.lower()
     for muster, text in _FEHLER_TEXTE:
         if muster in klein:
-            return text
+            return tr(text)
     # The last line is usually the actual complaint; the ones before it are
     # progress notes.
     zeilen = [z.strip() for z in ausgabe.splitlines() if z.strip()]
-    return zeilen[-1] if zeilen else "Verbinden fehlgeschlagen"
+    return zeilen[-1] if zeilen else tr("Verbinden fehlgeschlagen")
 
 
 def device() -> str:
@@ -214,16 +216,16 @@ def status() -> dict[str, Any]:
 #: What NetworkManager calls a failure, in words a host can act on. The
 #: codes come straight out of its log; the sentences say what to do.
 _GRUENDE = {
-    "no-secrets": "Für dieses Netz ist kein Passwort hinterlegt. "
-                  "Einmal von Hand verbinden, dann merkt die Box es sich.",
-    "ssid-not-found": "Das Netz war nicht in Reichweite.",
-    "no-supplicant": "Der WLAN-Dienst läuft nicht.",
-    "supplicant-timeout": "Der Zugangspunkt hat nicht geantwortet.",
-    "supplicant-disconnect": "Der Zugangspunkt hat die Verbindung abgewiesen.",
-    "auth-failed": "Das Passwort wurde nicht angenommen.",
-    "config-failed": "Die Verbindung ließ sich nicht aufbauen.",
-    "ip-config-unavailable": "Verbunden, aber ohne Adresse vom Router.",
-    "dhcp-error": "Der Router hat keine Adresse vergeben.",
+    "no-secrets": mark("Für dieses Netz ist kein Passwort hinterlegt. Einmal von Hand verbinden, "
+                       "dann merkt die Box es sich."),
+    "ssid-not-found": mark("Das Netz war nicht in Reichweite."),
+    "no-supplicant": mark("Der WLAN-Dienst läuft nicht."),
+    "supplicant-timeout": mark("Der Zugangspunkt hat nicht geantwortet."),
+    "supplicant-disconnect": mark("Der Zugangspunkt hat die Verbindung abgewiesen."),
+    "auth-failed": mark("Das Passwort wurde nicht angenommen."),
+    "config-failed": mark("Die Verbindung ließ sich nicht aufbauen."),
+    "ip-config-unavailable": mark("Verbunden, aber ohne Adresse vom Router."),
+    "dhcp-error": mark("Der Router hat keine Adresse vergeben."),
 }
 
 
@@ -259,7 +261,8 @@ def last_failure() -> dict[str, str]:
     if not code or code == "none":
         return {}
     return {"ssid": netz, "code": code,
-            "text": _GRUENDE.get(code, f"NetworkManager meldet „{code}“.")}
+            "text": tr(_GRUENDE[code]) if code in _GRUENDE
+            else tr("NetworkManager meldet „{code}“.", code=code)}
 
 
 def saved() -> set[str]:
@@ -321,7 +324,7 @@ def connect(ssid: str, password: str | None = None) -> dict[str, Any]:
     network the box has been on before.
     """
     if not ssid:
-        return {"ok": False, "error": "Kein Netz gewählt"}
+        return {"ok": False, "error": tr("Kein Netz gewählt")}
     if not radio_on():
         set_radio(True)
         time.sleep(1.5)

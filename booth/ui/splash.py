@@ -18,6 +18,8 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
+from booth.language import tr
+
 from . import theme
 
 ICON = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
@@ -40,7 +42,7 @@ class SplashScreen(QWidget):
         super().__init__(parent)
         self.setObjectName("splash")
         self.setFixedSize(theme.STAGE_W, theme.STAGE_H)
-        self.note = "startet …"
+        self.note = tr("startet …")
         self.icon = self._symbol()
 
     @staticmethod
@@ -119,7 +121,7 @@ class SplashScreen(QWidget):
                              families=theme.WORDMARK))
         p.drawText(QRectF(0, oben, theme.STAGE_W, 86),
                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-                   "EventPics Fotobox")
+                   tr("EventPics Fotobox"))
         oben += 86 + 18
 
         p.setPen(MARK_DIM)

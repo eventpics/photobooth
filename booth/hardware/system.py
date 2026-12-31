@@ -21,19 +21,21 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from ..language import mark
+
 log = logging.getLogger(__name__)
 
 # Bit meanings of vcgencmd get_throttled. The low bits are "right now",
 # the high bits are "has happened at some point since boot".
 _THROTTLE_BITS = {
-    0: ("under_voltage_now", "Unterspannung: Netzteil oder Kabel zu schwach"),
-    1: ("freq_capped_now", "Taktfrequenz begrenzt"),
-    2: ("throttled_now", "Drosselung aktiv: zu heiß oder zu wenig Spannung"),
-    3: ("soft_temp_limit_now", "Temperaturgrenze erreicht, Takt wird gesenkt"),
-    16: ("under_voltage_seen", "Unterspannung war seit dem Start schon einmal aufgetreten"),
-    17: ("freq_capped_seen", "Taktbegrenzung war seit dem Start schon einmal aktiv"),
-    18: ("throttled_seen", "Drosselung war seit dem Start schon einmal aktiv"),
-    19: ("soft_temp_limit_seen", "Temperaturgrenze war seit dem Start schon einmal erreicht"),
+    0: ("under_voltage_now", "Not enough voltage: power supply or cable too weak"),
+    1: ("freq_capped_now", "Clock limited"),
+    2: ("throttled_now", "Throttled: too hot, or not enough voltage"),
+    3: ("soft_temp_limit_now", "Temperature limit reached, the clock goes down"),
+    16: ("under_voltage_seen", "There has not been enough voltage at some time since the start"),
+    17: ("freq_capped_seen", "The clock has been limited at some time since the start"),
+    18: ("throttled_seen", "It has been throttled at some time since the start"),
+    19: ("soft_temp_limit_seen", "The temperature limit has been reached since the start"),
 }
 
 _TEMP_WARN = 70.0
@@ -160,7 +162,7 @@ def network_status(probe_host: str | None = None) -> dict[str, Any]:
     up = carrier == "1" or _read(f"/sys/class/net/{gerät}/operstate") == "up"
     return {
         "up": bool(up),
-        "kind": "WLAN" if drahtlos else "LAN",
+        "kind": mark("WLAN") if drahtlos else mark("LAN"),
         "device": gerät,
         "ssid": _ssid(gerät) if drahtlos else "",
         "online": _erreichbar(probe_host) if (up and probe_host) else None,
@@ -342,18 +344,18 @@ class SystemMonitor:
         warnings: list[str] = []
         if temperature is not None:
             if temperature >= _TEMP_CRIT:
-                warnings.append(f"Temperatur {temperature} °C, der Pi drosselt gleich. Kühlung prüfen.")
+                warnings.append(f"{temperature} °C, about to be throttled. Check the cooling.")
             elif temperature >= _TEMP_WARN:
-                warnings.append(f"Temperatur {temperature} °C, wird warm, Belüftung im Auge behalten.")
+                warnings.append(f"{temperature} °C, getting warm. Keep an eye on the airflow.")
         for bit, (name, text) in _THROTTLE_BITS.items():
             if throttled.get(name):
                 warnings.append(text)
         if memory.get("used_percent") is not None and memory["used_percent"] >= 85:
-            warnings.append(f"Arbeitsspeicher zu {memory['used_percent']} % belegt.")
+            warnings.append(f"{memory['used_percent']} % of the memory in use.")
         if memory.get("swap_used_mb", 0) > 50:
-            warnings.append(f"Auslagerung aktiv ({memory['swap_used_mb']} MB), der Speicher wird knapp.")
+            warnings.append(f"Swapping ({memory['swap_used_mb']} MB), memory is getting short.")
         if disk.get("available") and disk.get("free_gb", 99) < 1.0:
-            warnings.append(f"Nur noch {disk['free_gb']} GB frei.")
+            warnings.append(f"Only {disk['free_gb']} GB left.")
 
         return {
             "temperature_c": temperature,

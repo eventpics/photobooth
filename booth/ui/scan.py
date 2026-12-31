@@ -28,6 +28,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from booth.language import mark, plural, tr
+
 from . import theme
 
 log = logging.getLogger(__name__)
@@ -68,19 +70,19 @@ WRAP_W = 1100
 TEXTS = {
     "eventpics": {
         "tick": "eventpics_scan_tick",
-        "title": "QR-Code scannen",
-        "hint": "Halte den Code mit dem Schlüssel etwa eine Handbreit bis "
-                "einen Arm weit vor die Kamera. Die Box stellt dabei selbst "
-                "scharf. Ein Code auf dem Telefon geht genauso gut wie einer "
-                "auf Papier.",
+        "title": mark("QR-Code scannen"),
+        "hint": mark("Halte den Code mit dem Schlüssel etwa eine Handbreit bis "
+                     "einen Arm weit vor die Kamera. Die Box stellt dabei selbst "
+                     "scharf. Ein Code auf dem Telefon geht genauso gut wie einer "
+                     "auf Papier."),
     },
     "wifi": {
         "tick": "wifi_scan_tick",
-        "title": "WLAN-Code scannen",
-        "hint": "Halte den Code deines Netzes etwa eine Handbreit bis einen Arm "
-                "weit vor die Kamera. Am Telefon steht er in den WLAN-Einstellungen "
-                "unter Teilen, sonst auf der Karte, die beim Router lag. Die Box "
-                "liest Name und Passwort und verbindet sich dann selbst.",
+        "title": mark("WLAN-Code scannen"),
+        "hint": mark("Halte den Code deines Netzes etwa eine Handbreit bis einen Arm "
+                     "weit vor die Kamera. Am Telefon steht er in den WLAN-Einstellungen "
+                     "unter Teilen, sonst auf der Karte, die beim Router lag. Die Box "
+                     "liest Name und Passwort und verbindet sich dann selbst."),
     },
 }
 
@@ -110,7 +112,7 @@ class ScanScreen(QWidget):
         column.addStretch(1)
 
         self.purpose = "eventpics"
-        self.title = self._label("title", TEXTS["eventpics"]["title"])
+        self.title = self._label("title", tr(TEXTS["eventpics"]["title"]))
         self.hint = self._label("hint", "", wrap=True)
         self.slot = QWidget(self)
         self.slot.setFixedSize(*SLOT)
@@ -124,7 +126,7 @@ class ScanScreen(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(14)
         buttons.addStretch(1)
-        self.close_btn = QPushButton("Abbrechen", self)
+        self.close_btn = QPushButton(tr("Abbrechen"), self)
         self.close_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.close_btn.clicked.connect(lambda _=False: self.close_screen())
         buttons.addWidget(self.close_btn)
@@ -169,12 +171,12 @@ class ScanScreen(QWidget):
     def open(self, purpose: str = "eventpics") -> None:
         self.purpose = purpose if purpose in TEXTS else "eventpics"
         texts = TEXTS[self.purpose]
-        self.title.setText(texts["title"])
-        self._say(self.hint, texts["hint"])
+        self.title.setText(tr(texts["title"]))
+        self._say(self.hint, tr(texts["hint"]))
         self.versuche = 0
-        self._say(self.status, "Die Kamera stellt scharf …")
+        self._say(self.status, tr("Die Kamera stellt scharf …"))
         self.status.setStyleSheet("")
-        self.close_btn.setText("Abbrechen")
+        self.close_btn.setText(tr("Abbrechen"))
         self.raise_()
         self.show()
         # The live image is lent, as it is to the camera page. There is only
@@ -241,12 +243,12 @@ class ScanScreen(QWidget):
         if result.get("ok"):
             self._stop()
             if self.purpose == "wifi":
-                gelesen = f"{result.get('ssid')} erkannt, wird verbunden …"
+                gelesen = tr("{name} erkannt, wird verbunden …", name=result.get("ssid"))
             else:
-                gelesen = "Schlüssel übernommen."
+                gelesen = tr("Schlüssel übernommen.")
             self._say(self.status, gelesen)
             self.status.setStyleSheet("color:#86EFAC;")
-            self.close_btn.setText("Fertig")
+            self.close_btn.setText(tr("Fertig"))
             self.on_found({**result, "purpose": self.purpose})
             # And out again on its own. The job is done the moment the code is
             # read; standing in front of a camera picture that says "taken"
@@ -261,23 +263,24 @@ class ScanScreen(QWidget):
             self._stop()
             self._say(self.status, str(fehler))
             self.status.setStyleSheet("color:#FCA5A5;")
-            self.close_btn.setText("Schließen")
+            self.close_btn.setText(tr("Schließen"))
             return
         if fehler:
             self._stop()
             self._say(self.status, str(fehler))
             self.status.setStyleSheet("color:#FCA5A5;")
-            self.close_btn.setText("Schließen")
+            self.close_btn.setText(tr("Schließen"))
             return
-        self._say(self.status, "Es wird gesucht … %d Versuche" % self.versuche)
+        self._say(self.status, plural(self.versuche, "Es wird gesucht … {n} Versuch",
+                                      "Es wird gesucht … {n} Versuche"))
 
     def _timed_out(self) -> None:
         self._stop()
         self._say(self.status,
-                  "Kein Code gefunden. Halte ihn ruhig und etwas näher, und achte "
-                  "darauf, dass er im Livebild ganz zu sehen ist.")
+                  tr("Kein Code gefunden. Halte ihn ruhig und etwas näher, und achte darauf, dass "
+                     "er im Livebild ganz zu sehen ist."))
         self.status.setStyleSheet("color:#FCA5A5;")
-        self.close_btn.setText("Schließen")
+        self.close_btn.setText(tr("Schließen"))
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)

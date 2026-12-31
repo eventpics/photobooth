@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any
 
 from .captions import Style, Words, capitals_tall
+from .language import tr
 from .layouts import Layout, build_layouts
 from .overlays import BACKGROUNDS
 from .scenes import build_scenes
@@ -144,7 +145,7 @@ class Choice:
             szene = build_scenes().get(self.scene)
             return szene.name if szene else self.scene
         entry = BACKGROUNDS.get(self.design) or {}
-        return str(entry.get("name") or self.design)
+        return tr(str(entry["name"])) if entry.get("name") else self.design
 
     def groups(self) -> list[str]:
         """The occasions this one is meant for."""

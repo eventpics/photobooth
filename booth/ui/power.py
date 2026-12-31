@@ -11,26 +11,29 @@ from typing import Callable
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
+from booth.language import plural, tr
+
 from . import theme
 from .controls import ConfirmOverlay, label
 
 
 def ask(confirm: ConfirmOverlay, switch_off: Callable[[], None], unsaved: int = 0) -> None:
     """`unsaved` is how many pictures are not on the stick, and no stick to put them on."""
-    title, warning, yes = "Box ausschalten", "", "Herunterfahren"
+    title, yes = tr("Box ausschalten"), tr("Herunterfahren")
+    text = tr("Fährt das System sauber herunter. Das dauert etwa 30 Sekunden. Erst wenn der "
+              "Bildschirm dunkel ist, darfst du den Strom trennen, vorher nicht. Zum "
+              "Einschalten steckst du die Box einfach wieder an, einen Einschaltknopf hat "
+              "sie nicht.")
     if unsaved:
-        title = ("Ein Bild ist" if unsaved == 1 else f"{unsaved} Bilder sind") \
-            + " noch nicht auf dem USB-Stick"
-        warning = ("Schaltest du jetzt aus, " + ("ist es" if unsaved == 1 else "sind sie")
-                   + " verloren. Steck zuerst einen Stick an.\n\n")
-        yes = "Trotzdem ausschalten"
-    confirm.ask(
-        title,
-        f"{warning}Fährt das System sauber herunter. Das dauert etwa 30 Sekunden. Erst wenn der "
-        "Bildschirm dunkel ist, darfst du den Strom trennen, vorher nicht. Zum "
-        "Einschalten steckst du die Box einfach wieder an, einen Einschaltknopf hat "
-        "sie nicht.",
-        yes, switch_off)
+        title = plural(unsaved, "Ein Bild ist noch nicht auf dem USB-Stick",
+                       "{n} Bilder sind noch nicht auf dem USB-Stick")
+        text = plural(
+            unsaved,
+            "Schaltest du jetzt aus, ist es verloren. Steck zuerst einen Stick an.",
+            "Schaltest du jetzt aus, sind sie verloren. Steck zuerst einen Stick an.",
+        ) + "\n\n" + text
+        yes = tr("Trotzdem ausschalten")
+    confirm.ask(title, text, yes, switch_off)
 
 
 def goodbye(parent: QWidget) -> None:
@@ -40,12 +43,12 @@ def goodbye(parent: QWidget) -> None:
     screen.setStyleSheet(f"background: {theme.INK.name()};")
     box = QVBoxLayout(screen)
     box.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    large = label("Die Box fährt herunter", "h1")
+    large = label(tr("Die Box fährt herunter"), "h1")
     large.setStyleSheet(f"font-size: 64px; font-weight: 700; color: {theme.BONE.name()};")
     large.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    small = label("Das dauert etwa 30 Sekunden. Erst wenn der Bildschirm dunkel ist, "
-                  "den Strom trennen, vorher nicht.\n"
-                  "Zum Einschalten einfach wieder anstecken.", "sub", wrap=True)
+    small = label(tr("Das dauert etwa 30 Sekunden. Erst wenn der Bildschirm dunkel ist, den Strom "
+                     "trennen, vorher nicht.\nZum Einschalten einfach wieder "
+                     "anstecken."), "sub", wrap=True)
     small.setStyleSheet(f"font-size: 30px; color: {theme.DIM.name()};")
     small.setAlignment(Qt.AlignmentFlag.AlignCenter)
     box.addWidget(large)

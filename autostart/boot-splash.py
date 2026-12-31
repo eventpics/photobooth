@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import json
 import math
 import os
 import sys
@@ -78,9 +79,14 @@ ICON = HIER / "booth" / "assets" / "icon.png"
 #: is only ever copied to the screen, never rebuilt.
 CACHE = HIER / ".splash-cache"
 
-NOTE_START = "wird gestartet"
-NOTE_ENDE = ("wird heruntergefahren\n"
-             "Noch etwa 30 Sekunden, erst wenn der Bildschirm dunkel ist, den Strom trennen")
+sys.path.insert(0, str(HIER))
+from booth import language                       # noqa: E402 - nothing but text, so it is quick
+from booth.language import mark, tr              # noqa: E402
+
+NAME = mark("EventPics Fotobox")
+NOTE_START = mark("wird gestartet")
+NOTE_ENDE = mark("wird heruntergefahren\n"
+                 "Noch etwa 30 Sekunden, erst wenn der Bildschirm dunkel ist, den Strom trennen")
 
 #: Give up after this long. A splash that outlived the boot would sit on top
 #: of a working booth if the unit were ever started by hand.
@@ -89,6 +95,15 @@ FRAME_S = 0.08
 #: How often the whole picture is written again. Four seconds into the boot
 #: the display mode may not be set yet, and setting it clears the framebuffer.
 VOLLBILD_S = 1.0
+
+
+def booth_language() -> str:
+    """The language of the booth, from its settings."""
+    try:
+        settings = json.loads((HIER / "config.json").read_text(encoding="utf-8"))
+        return str(settings["app"]["language"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return language.SOURCE
 
 
 def seit_start() -> str:
@@ -120,7 +135,7 @@ def name(rolle: str, geo: tuple[int, int, int, int]) -> Path:
 
 
 def stempel() -> int:
-    """Changes whenever the picture would: this script, the mark, the faces.
+    """Changes whenever the picture would: this script, the mark, the faces, the words.
 
     The cache file is named after the screen alone, because boot-splash.sh
     has to find it with shell arithmetic. A new logo would therefore keep
@@ -128,13 +143,16 @@ def stempel() -> int:
     calls, written into the measurements file, settle it. The shell never
     reads that file, so there is nothing on the fast path to keep in step.
     """
-    jung = 0
-    for datei in (Path(__file__).resolve(), ICON, WORDMARK[0], NOTE_FACE[0]):
+    jung, sprache = 0, booth_language()
+    for datei in (Path(__file__).resolve(), ICON, WORDMARK[0], NOTE_FACE[0],
+                  language.FILES / f"{sprache}.json"):
         try:
             jung = max(jung, int(datei.stat().st_mtime))
         except OSError:
             pass
-    return jung
+    # One number for both: when the newest file is from, and which language it is.
+    return 10 * jung + (list(language.LANGUAGES).index(sprache)
+                        if sprache in language.LANGUAGES else 0)
 
 
 # -- the slow path: Pillow, numpy, fonts ---------------------------------------
@@ -149,6 +167,7 @@ def rendern(geo: tuple[int, int, int, int], note: str,
     import numpy as np                                     # noqa: PLC0415
     from PIL import Image, ImageDraw, ImageFont  # noqa: PLC0415
 
+    language.use(booth_language())
     breite, hoehe, tiefe, schritt = geo
     skala = min(breite / STAGE_W, hoehe / STAGE_H)
     bild = Image.new("RGB", (breite, hoehe), PAPER)
@@ -188,11 +207,10 @@ def rendern(geo: tuple[int, int, int, int], note: str,
         bild.paste(marke, (round(breite / 2 - marke.width / 2), round(oben)), marke)
         oben += marke.height + 54 * skala
 
-    mittig("EventPics Fotobox", schrift(round(64 * skala), WORDMARK),
-           oben, 86 * skala, MARK)
+    mittig(tr(NAME), schrift(round(64 * skala), WORDMARK), oben, 86 * skala, MARK)
     oben += (86 + 18) * skala
 
-    for zeile in note.split("\n"):
+    for zeile in tr(note).split("\n"):
         mittig(zeile, schrift(round(28 * skala), NOTE_FACE), oben, 44 * skala,
                MARK_DIM)
         oben += 44 * skala
@@ -272,7 +290,7 @@ def holen(geo: tuple[int, int, int, int], rolle: str, note: str,
         ablegen(roh_datei, roh)
         ablegen(masse_datei, " ".join(str(n) for n in (*masse, jetzt)).encode())
     except OSError as fehler:
-        print("Startbild nicht zwischengespeichert: %s" % fehler, file=sys.stderr)
+        print("Start picture not kept: %s" % fehler, file=sys.stderr)
     return roh, masse
 
 
@@ -291,7 +309,7 @@ def zeichnen(note: str, once: bool, schluss: float) -> bool:
         # The display is being reconfigured; even sysfs can refuse for a
         # moment. Worth one line, never a stack trace: this runs on a screen
         # a host is watching, and the journal is read by whoever fixes it.
-        print("Startbild noch nicht lesbar: %s" % fehler, file=sys.stderr)
+        print("Start picture not readable yet: %s" % fehler, file=sys.stderr)
         return True
     je_pixel = 2 if tiefe == 16 else 4
     schwarz = b"\0\0" if tiefe == 16 else b"\0\0\0\xff"
@@ -305,7 +323,7 @@ def zeichnen(note: str, once: bool, schluss: float) -> bool:
             # One line in the journal saying when the screen actually had
             # something on it. Without it there is no way to tell whether the
             # picture was late or never drawn at all.
-            print("Startbildschirm steht nach %s s Laufzeit" % seit_start(),
+            print("Start picture on the screen %s s after power-on" % seit_start(),
                   file=sys.stderr, flush=True)
             if once:
                 # The picture stays until something paints over it, and at
@@ -339,7 +357,7 @@ def zeichnen(note: str, once: bool, schluss: float) -> bool:
     except (OSError, ValueError) as fehler:
         # Worth a line in the journal. Swallowed in silence once, and the
         # screen stayed black with nothing to say why.
-        print("Startbildschirm nicht gezeichnet: %s" % fehler, file=sys.stderr)
+        print("Start picture not drawn: %s" % fehler, file=sys.stderr)
         # Usually the display mode changed under us and the picture no
         # longer fits. Saying so is the caller's cue to build it again.
         try:
@@ -382,7 +400,7 @@ def main() -> int:
             for rolle, text, balken in (("boot", NOTE_START, True),
                                         ("shutdown", NOTE_ENDE, False)):
                 holen(geo, rolle, text, balken)
-                print("vorgerechnet: %s" % name(rolle, geo).with_suffix(".raw"))
+                print("drawn: %s" % name(rolle, geo).with_suffix(".raw"))
         return 0
 
     for _ in range(50):                      # udev may not be there yet

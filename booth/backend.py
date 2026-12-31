@@ -10,12 +10,15 @@ from __future__ import annotations
 import contextlib
 import logging
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from booth import language
 from booth.hardware import printer as printer_mod
 from booth.hardware import printer_setup
 from booth.hardware.camera import SHARP_US, create_camera, exposure_bias
@@ -37,6 +40,7 @@ from booth.later import wait_for_writes
 from booth.usb import UsbTarget
 from booth.eventpics import EventPicsTarget
 from booth.eventlog import EventLog
+from booth.language import decimal, mark, plural, tr
 from booth.workers import SinkWorker
 
 log = logging.getLogger(__name__)
@@ -327,8 +331,40 @@ class Backend:
     _spare: dict = field(default_factory=dict)
     #: Set while guests may operate the box - not while the settings are open.
     guests_allowed: threading.Event = field(default_factory=threading.Event)
+    #: One change of the language at a time.
+    _language: threading.Lock = field(default_factory=threading.Lock)
+
+    #: What a new booth comes with, in the language it speaks. As long as nobody
+    #: has put something else there, it changes along with it.
+    IN_WORDS = (("booth", "event_title", mark("Unsere Feier"), ""),
+                ("usb", "folder", mark("Fotobox"), "folder"))
 
     # -- The actions every front end needs -------------------------------------
+    def set_language(self, key: str) -> None:
+        """Speak this language from now on. Reads a file: not on the interface's thread."""
+        with self._language:
+            untouched = [entry for entry in self.IN_WORDS
+                         if self.config.get(*entry[:2]) == tr(entry[2], about=entry[3])]
+            language.use(key)
+            self.config.section("app")["language"] = language.current()
+            for section, name, text, about in untouched:
+                self.config.section(section)[name] = tr(text, about=about)
+            self.config.save()
+        threading.Thread(target=self._draw_start_picture, name="start-picture",
+                         daemon=True).start()
+
+    def _draw_start_picture(self) -> None:
+        """What the screen says while the booth starts and stops lies there drawn already."""
+        if self.mock or not Path("/dev/fb0").exists():
+            return
+        wait_for_writes()                       # it reads the language from the settings
+        script = Path(__file__).resolve().parent.parent / "autostart" / "boot-splash.py"
+        try:
+            subprocess.run(["nice", sys.executable, str(script), "--render"], check=True,
+                           capture_output=True, timeout=180)
+        except (OSError, subprocess.SubprocessError):
+            log.warning("The start picture keeps its old words", exc_info=True)
+
     def set_idle_light(self, value: float) -> float:
         """The modelling light, which anyone at the box may change.
 
@@ -340,7 +376,7 @@ class Backend:
         self.config.save()
         if self.session.state in ("idle", "await", "choose"):
             self.session._set_light(value)
-        self.events.add(f"Einstelllicht auf {round(value * 100)} % gestellt")
+        self.events.add(tr("Einstelllicht auf {n} % gestellt", n=round(value * 100)))
         return value
 
     def idle_light(self) -> float:
@@ -421,9 +457,9 @@ class Backend:
     def print_picture(self, name: str, copies: int = 1) -> dict[str, Any]:
         path = self.picture(name)
         if path is None:
-            return {"ok": False, "error": "Bild nicht gefunden"}
+            return {"ok": False, "error": tr("Bild nicht gefunden")}
         if not self.printer_ok():
-            return {"ok": False, "error": "Kein Drucker eingerichtet"}
+            return {"ok": False, "error": tr("Kein Drucker eingerichtet")}
         cfg = self.config.section("printer")
         # A Selphy needs the better part of a minute per picture. At the first
         # party four jobs of the same picture went out inside three minutes,
@@ -437,18 +473,21 @@ class Backend:
         grenze = max(1, int(cfg.get("queue_limit", 3)))
         if wartet >= grenze:
             return {"ok": False,
-                    "error": f"Der Drucker hat noch {wartet} Bilder vor sich. "
-                             "Gleich wieder, er braucht pro Bild etwa eine Minute."}
+                    "error": plural(wartet, "Der Drucker hat noch {n} Bild vor sich. Gleich "
+                                            "wieder, er braucht pro Bild etwa eine Minute.",
+                                    "Der Drucker hat noch {n} Bilder vor sich. Gleich wieder, er "
+                                    "braucht pro Bild etwa eine Minute.")}
         try:
             result = printer_mod.print_file(
                 path, printer=str(cfg.get("name", "")), media=str(cfg.get("media", "")),
                 extra=list(cfg.get("extra_options", [])), copies=copies)
         except Exception as exc:  # noqa: BLE001 - a printer problem must not stop the box
             log.exception("Printing %s failed", path.name)
-            self.events.add(f"Druck fehlgeschlagen: {path.name}: {exc}", "error")
-            return {"ok": False, "error": str(exc) or "Druck fehlgeschlagen"}
-        wieviel = "" if copies <= 1 else f" ({copies}\u00d7)"
-        self.events.add(f"Gedruckt: {path.name}{wieviel}", "good")
+            self.events.add(tr("Druck fehlgeschlagen: {name}: {error}",
+                               name=path.name, error=exc), "error")
+            return {"ok": False, "error": str(exc) or tr("Druck fehlgeschlagen")}
+        self.events.add(tr("Gedruckt: {name}", name=path.name) if copies <= 1
+                        else tr("Gedruckt: {name} ({n}×)", name=path.name, n=copies), "good")
         return {"ok": True, **(result or {})}
 
     def printer_task(self, what: str) -> dict[str, Any]:
@@ -461,17 +500,21 @@ class Backend:
         try:
             if what == "clear":
                 weg = printer_mod.cancel_all(name)
-                self.events.add(f"Warteschlange geleert: {weg} Auftr\u00e4ge", "warn" if weg else "")
-                return {"ok": True, "text": self._printer_text(f"{weg} Auftr\u00e4ge verworfen.", name)}
+                self.events.add(plural(weg, "Warteschlange geleert: {n} Auftrag",
+                                       "Warteschlange geleert: {n} Aufträge"),
+                                "warn" if weg else "")
+                return {"ok": True, "text": self._printer_text(
+                    plural(weg, "{n} Auftrag verworfen.", "{n} Aufträge verworfen."), name)}
             if what == "wake":
                 printer_mod.wake(name)
-                self.events.add("Drucker aufgeweckt: Warteschlange leer, USB neu, "
-                                "Druckdienst neu gestartet", "good")
-                return {"ok": True, "text": self._printer_text("Drucker wurde aufgeweckt.", name)}
+                self.events.add(tr("Drucker aufgeweckt: Warteschlange leer, USB neu, Druckdienst "
+                                   "neu gestartet"), "good")
+                return {"ok": True,
+                        "text": self._printer_text(tr("Drucker wurde aufgeweckt."), name)}
             return {"ok": True, "text": self._printer_text("", name)}
         except Exception as fehler:  # noqa: BLE001 - belongs on the screen, not in a crash
             log.exception("Printer task %s failed", what)
-            return {"ok": False, "text": str(fehler) or "Hat nicht geklappt"}
+            return {"ok": False, "text": str(fehler) or tr("Hat nicht geklappt")}
 
     def _printer_text(self, vorne: str, name: str = "") -> str:
         """What the printer is, what it has left, and what it is complaining about.
@@ -490,45 +533,47 @@ class Backend:
         try:
             zustand = printer_mod.presence(name)
         except Exception as fehler:  # noqa: BLE001
-            return "\n".join(zeilen + [f"Drucker nicht erreichbar: {fehler}"]).strip()
+            return "\n".join(zeilen + [tr("Drucker nicht erreichbar: {error}",
+                                          error=fehler)]).strip()
         if not zustand.get("queue"):
-            zeilen.append("Kein Drucker eingerichtet.")
+            zeilen.append(tr("Kein Drucker eingerichtet."))
             return "\n".join(zeilen).strip()
 
         if zustand.get("stopped"):
-            lage = "ist angehalten"
+            lage = mark("Drucker „{name}“ ist angehalten.")
         elif zustand.get("attached") is False:
-            lage = "ist nicht angesteckt"
+            lage = mark("Drucker „{name}“ ist nicht angesteckt.")
         elif zustand.get("busy"):
-            lage = "druckt gerade"
+            lage = mark("Drucker „{name}“ druckt gerade.")
         else:
-            lage = "ist bereit"
-        zeilen.append(f"Drucker „{zustand['queue']}“ {lage}.")
+            lage = mark("Drucker „{name}“ ist bereit.")
+        zeilen.append(tr(lage, name=zustand["queue"]))
 
         medien = zustand.get("media") or {}
         if medien.get("sheets") is not None:
-            rest = f"noch {medien['sheets']} Blatt"
-            if medien.get("percent") is not None:
-                rest += f" ({medien['percent']} %)"
-            zeilen.append(f"Medium: {medien.get('media') or 'unbekannt'}, {rest}.")
+            rest = (mark("Medium: {media}, noch {n} Blatt.") if medien.get("percent") is None
+                    else mark("Medium: {media}, noch {n} Blatt ({percent} %)."))
+            zeilen.append(plural(medien["sheets"], rest, rest,
+                                 media=medien.get("media") or tr("unbekannt"),
+                                 percent=medien.get("percent")))
         elif medien.get("note"):
-            zeilen.append(f"Medium: {medien['note']}")
+            zeilen.append(tr("Medium: {media}", media=medien["note"]))
 
         meldung = zustand.get("message") or ""
         grund = zustand.get("reason") or ""
         if meldung:
-            zeilen.append(f"Meldung: {meldung}")
+            zeilen.append(tr("Meldung: {message}", message=meldung))
         if grund and grund not in ("none", meldung):
-            zeilen.append(f"Hinweis: {grund}")
+            zeilen.append(tr("Hinweis: {message}", message=grund))
 
         try:
             wartet = len(printer_mod.queue())
         except Exception:  # noqa: BLE001
             wartet = -1
         if wartet > 0:
-            zeilen.append(f"{wartet} Auftr\u00e4ge warten.")
+            zeilen.append(plural(wartet, "{n} Auftrag wartet.", "{n} Aufträge warten."))
         elif wartet == 0:
-            zeilen.append("Warteschlange ist leer.")
+            zeilen.append(tr("Warteschlange ist leer."))
         return "\n".join(zeilen).strip()
 
     def upload_state(self, name: str) -> dict[str, Any]:
@@ -606,7 +651,7 @@ class Backend:
         if not getattr(light, "monitored", False):
             return True
         if not light.connected:
-            self._calibrate_step("Leuchte wird verbunden")
+            self._calibrate_step(tr("Leuchte wird verbunden"))
             until = time.monotonic() + self.LAMP_WAIT_S
             while not light.connected and time.monotonic() < until:
                 time.sleep(0.2)
@@ -664,7 +709,7 @@ class Backend:
         duty = max(self.LIGHT_MIN_DUTY, min(1.0, float(start)))
         bedarf = miss(duty)
         if bedarf is None:
-            return {"duty": round(duty, 2), "steps": messungen, "note": "keine Messung"}
+            return {"duty": round(duty, 2), "steps": messungen, "note": "no reading"}
 
         hinweis = ""
         for _ in range(self.LIGHT_TRIES - 1):
@@ -678,7 +723,7 @@ class Backend:
             if neu > duty and neu_bedarf > bedarf * 0.92:
                 # More lamp, no less demand: this scene is lit by something
                 # the box does not control. Keep what the host had.
-                hinweis = "umgebungslicht"
+                hinweis = "ambient light"
                 break
             duty, bedarf = neu, neu_bedarf
 
@@ -688,7 +733,7 @@ class Backend:
         taugt = [m["duty"] for m in messungen if m["demand"] <= grenze]
         gewaehlt = min(taugt) if taugt else max(m["duty"] for m in messungen)
         return {"duty": gewaehlt, "steps": messungen,
-                "note": "" if taugt else "reicht nicht"}
+                "note": "" if taugt else "not enough"}
 
     #: What a calibration finds, and what the way back to it restores.
     MEASURED = ("exposure_time_us", "analogue_gain", "colour_gain_red",
@@ -783,16 +828,16 @@ class Backend:
         capture_duty = float(gpio_cfg.get("light_capture_duty", 1.0))
         ramp_s = self.session._light_ramp_s()
         result: dict[str, Any] = {}
-        self._calibrate_step("Licht wird gesucht" if tune_light else "Wird vorbereitet")
+        self._calibrate_step(tr("Licht wird gesucht") if tune_light else tr("Wird vorbereitet"))
         lamp = self._lamp_ready()
         if not lamp:
             # Measured all the same: with a broken lamp the light of the room
             # is what the evening has. But it has to be said, because once the
             # lamp is back every picture would be far too bright.
             tune_light = False
-            result["lamp"] = {"note": "Die Leuchte war nicht verbunden, gemessen wurde ohne "
-                                      "sie. Sobald sie an ist, bitte noch einmal einmessen."}
-            self.events.add("Einmessen: Leuchte nicht verbunden, ohne sie gemessen", "warn")
+            result["lamp"] = {"note": tr("Die Leuchte war nicht verbunden, gemessen wurde ohne "
+                                         "sie. Sobald sie an ist, bitte noch einmal einmessen.")}
+            self.events.add(tr("Einmessen: Leuchte nicht verbunden, ohne sie gemessen"), "warn")
         # The search sets the lamp so that a moving hand is frozen. That is
         # the right default for somebody setting up their first booth, and
         # the wrong one for a host who has already chosen how bright the
@@ -800,9 +845,9 @@ class Backend:
         # touches the capture light.
         if tune_light and not bool(gpio_cfg.get("light_auto_search", True)):
             tune_light = False
-            result["light_search"] = "aus"
+            result["light_search"] = "off"
         if tune_light:
-            self._calibrate_step("Aufnahmelicht wird gesucht")
+            self._calibrate_step(tr("Aufnahmelicht wird gesucht"))
             gefunden = self._tune_capture_light(capture_duty, ramp_s)
             result["light"] = {"before": round(capture_duty, 2),
                                "after": gefunden["duty"], "steps": gefunden["steps"]}
@@ -816,13 +861,13 @@ class Backend:
             # the live image. The two came out of two different sensor modes
             # then. Now the photograph is a frame of the stream the guests are
             # looking at, so it is that brightness already.
-            schritte = [("exposure", "Belichtung wird gemessen", camera.measure_exposure),
-                        ("white_balance", "Weißabgleich wird gemessen",
+            schritte = [("exposure", tr("Belichtung wird gemessen"), camera.measure_exposure),
+                        ("white_balance", tr("Weißabgleich wird gemessen"),
                          camera.measure_white_balance)]
             if camera.has_autofocus:
                 # Last, because it looks at the picture: by now that has the
                 # brightness it will have in the evening.
-                schritte.append(("focus", "Schärfe wird gesucht, bitte still stehen",
+                schritte.append(("focus", tr("Schärfe wird gesucht, bitte still stehen"),
                                  camera.autofocus))
             for name, sagen, func in schritte:
                 self._calibrate_step(sagen)
@@ -834,28 +879,36 @@ class Backend:
             seen = self._look()
         finally:
             self.session._set_light(self.idle_light())
-        for name, label, missed in (("exposure", "Belichtung", "kam nicht zur Ruhe"),
-                                    ("white_balance", "Weißabgleich", "kam nicht zur Ruhe"),
-                                    ("focus", "Schärfe", "nicht gefunden")):
+        for name, failed, missed in (
+                ("exposure", mark("Einmessen: Belichtung fehlgeschlagen: {error}"),
+                 mark("Einmessen: Belichtung kam nicht zur Ruhe, alter Wert bleibt")),
+                ("white_balance", mark("Einmessen: Weißabgleich fehlgeschlagen: {error}"),
+                 mark("Einmessen: Weißabgleich kam nicht zur Ruhe, alter Wert bleibt")),
+                ("focus", mark("Einmessen: Schärfe fehlgeschlagen: {error}"),
+                 mark("Einmessen: Schärfe nicht gefunden, alter Wert bleibt"))):
             step = result.get(name) or {}
             if step.get("error"):
-                self.events.add(f"Einmessen: {label} fehlgeschlagen: {step['error']}", "error")
+                self.events.add(tr(failed, error=step["error"]), "error")
             elif step.get("settled") is False:
-                self.events.add(f"Einmessen: {label} {missed}, alter Wert bleibt", "warn")
+                self.events.add(tr(missed), "warn")
         exposure = result.get("exposure") or {}
         sharp = bool((result.get("focus") or {}).get("ok"))
         if exposure.get("settled"):
-            self.events.add("Eingemessen: {} µs, Verstärkung {}, {} lx{}".format(
-                exposure.get("exposure_time_us"), exposure.get("analogue_gain"),
-                exposure.get("lux"),
-                f", Linse {result['focus']['lens_position']}" if sharp else ""), "good")
+            self.events.add(
+                tr("Eingemessen: {us} µs, Verstärkung {gain}, {lux} lx, Linse {lens}" if sharp
+                   else "Eingemessen: {us} µs, Verstärkung {gain}, {lux} lx",
+                   us=exposure.get("exposure_time_us"),
+                   gain=decimal(exposure.get("analogue_gain")),
+                   lux=decimal(exposure.get("lux")),
+                   lens=decimal(result["focus"]["lens_position"]) if sharp else ""), "good")
         licht = result.get("light")
         if licht and abs(licht["after"] - licht["before"]) > 0.005:
             gpio_cfg["light_capture_duty"] = licht["after"]
-            self.events.add("Aufnahmelicht eingestellt: {} % statt {} %".format(
-                round(licht["after"] * 100), round(licht["before"] * 100)), "good")
+            self.events.add(tr("Aufnahmelicht eingestellt: {after} % statt {before} %",
+                               after=round(licht["after"] * 100),
+                               before=round(licht["before"] * 100)), "good")
         if exposure.get("settled"):
-            self._calibrate_step("Licht im Raum wird gemessen")
+            self._calibrate_step(tr("Licht im Raum wird gemessen"))
             self._light_to(self.idle_light(), max(ramp_s, 0.3))
             # Kept beside the values in use, so that the settings can say
             # what is normal for this room, and find the way back to it.
@@ -918,35 +971,36 @@ class Backend:
             return
         if jetzt["lamp"] is not None and jetzt["lamp"] != vorher.get("lamp"):
             if jetzt["lamp"]:
-                self.events.add("Leuchte wieder verbunden", "good")
+                self.events.add(tr("Leuchte wieder verbunden"), "good")
             else:
-                self.events.add("Verbindung zur Leuchte verloren", "error")
+                self.events.add(tr("Verbindung zur Leuchte verloren"), "error")
         if jetzt["touch"] is not None and jetzt["touch"] != vorher.get("touch"):
             if jetzt["touch"]:
-                self.events.add("Touchscreen wieder da", "good")
+                self.events.add(tr("Touchscreen wieder da"), "good")
             else:
-                self.events.add("Touchscreen verloren", "error")
+                self.events.add(tr("Touchscreen verloren"), "error")
         if jetzt["printer"] != vorher.get("printer"):
             if jetzt["printer"]:
-                self.events.add("Drucker angesteckt", "good")
+                self.events.add(tr("Drucker angesteckt"), "good")
             elif jetzt["printer"] is False:
-                self.events.add("Drucker abgesteckt", "warn")
+                self.events.add(tr("Drucker abgesteckt"), "warn")
         self._conn_seen = jetzt
 
-    DRIFTED = {"dark": "Die Fotos werden zu dunkel, es ist weniger Licht da als beim Einmessen",
-               "bright": "Die Fotos werden zu hell, es ist mehr Licht da als beim Einmessen",
-               "yellow": "Die Fotos werden zu gelb, das Licht ist gelber als beim Einmessen",
-               "blue": "Die Fotos werden zu blau, das Licht ist blauer als beim Einmessen",
-               "blurred": "Die Fotos werden unscharf, bitte die Linse ansehen"}
+    DRIFTED = {"dark": mark("Die Fotos werden zu dunkel, es ist weniger Licht da als beim "
+                            "Einmessen"),
+               "bright": mark("Die Fotos werden zu hell, es ist mehr Licht da als beim Einmessen"),
+               "yellow": mark("Die Fotos werden zu gelb, das Licht ist gelber als beim Einmessen"),
+               "blue": mark("Die Fotos werden zu blau, das Licht ist blauer als beim Einmessen"),
+               "blurred": mark("Die Fotos werden unscharf, bitte die Linse ansehen")}
 
     def _note_drift(self, drift: dict[str, Any]) -> None:
         """Once when it begins and once when it is over, never every three seconds."""
         what, calibrated = drift["what"], (self.measured() or {}).get("at")
         before, since = getattr(self, "_drift_noted", ("", calibrated))
         if what and what != before:
-            self.events.add(self.DRIFTED[what], "warn")
+            self.events.add(tr(self.DRIFTED[what]), "warn")
         elif before and not what and since == calibrated and not drift["accepted"]:
-            self.events.add("Die Fotos passen wieder zum Einmessen", "good")
+            self.events.add(tr("Die Fotos passen wieder zum Einmessen"), "good")
         self._drift_noted = (what, calibrated)
 
     def reload_light(self) -> dict[str, Any]:
@@ -969,7 +1023,7 @@ class Backend:
             neu.set(self.idle_light())
         except Exception:  # noqa: BLE001
             log.debug("Could not set the modelling light after switching", exc_info=True)
-        self.events.add(f"Leuchte umgestellt auf {neu.kind}")
+        self.events.add(tr("Leuchte umgestellt auf {kind}", kind=neu.kind))
         return describe(neu)
 
     def choose_lamp(self, kind: str) -> dict[str, Any]:
@@ -1007,8 +1061,8 @@ class Backend:
         self.config.save()
         self.reload_light()
         if not self.light.connected:
-            return {"ok": False, "error": "Die Leuchte gehört jetzt zur Fotobox, meldet sich "
-                                          "aber nicht. Schalte sie einmal aus und wieder ein."}
+            return {"ok": False, "error": tr("Die Leuchte gehört jetzt zur Fotobox, meldet sich "
+                                             "aber nicht. Schalte sie einmal aus und wieder ein.")}
         self.lamp_sign()
         return {"ok": True}
 
@@ -1036,7 +1090,7 @@ class Backend:
         import subprocess  # noqa: PLC0415
         import threading as _threading  # noqa: PLC0415
 
-        self.events.add("Box wird heruntergefahren")
+        self.events.add(tr("Box wird heruntergefahren"))
 
         def spaeter() -> None:
             # A short wait, so the farewell notice still gets painted.
@@ -1110,7 +1164,8 @@ class Backend:
         try:
             pixels = self.camera.preview_array()
         except Exception as exc:  # noqa: BLE001 - reported on the screen
-            return "", {"ok": False, "gefunden": False, "error": f"Kein Kamerabild: {exc}"}
+            return "", {"ok": False, "gefunden": False, "error": tr("Kein Kamerabild: {error}",
+                                                                    error=exc)}
         return self.eventpics.dekodieren(pixels), None
 
     def wifi_scan_tick(self) -> dict[str, Any]:
@@ -1129,9 +1184,8 @@ class Backend:
         daten = wifi.from_code(text)
         if daten is None:
             return {"ok": False, "gefunden": True,
-                    "error": "Das ist kein WLAN-Code. Am Telefon steht er in den "
-                             "WLAN-Einstellungen unter Teilen, sonst auf der Karte "
-                             "vom Router."}
+                    "error": tr("Das ist kein WLAN-Code. Am Telefon steht er in den "
+                                "WLAN-Einstellungen unter Teilen, sonst auf der Karte vom Router.")}
         return {"ok": True, "gefunden": True, **daten}
 
     def eventpics_scan_tick(self) -> dict[str, Any]:
@@ -1139,7 +1193,8 @@ class Backend:
         try:
             pixels = self.camera.preview_array()
         except Exception as exc:  # noqa: BLE001 - reported on the screen
-            return {"ok": False, "gefunden": False, "error": f"Kein Kamerabild: {exc}"}
+            return {"ok": False, "gefunden": False, "error": tr("Kein Kamerabild: {error}",
+                                                                error=exc)}
         result = self.eventpics.vom_bild(pixels)
         if result.get("ok") and self.journal is not None:
             self.journal.wake("eventpics")
@@ -1231,8 +1286,9 @@ class Backend:
         waiting = len(self.journal.owed("usb"))
         if waiting and self.usb.away_s > PARTY_S:
             self.journal.give_up("usb")
-            self.events.add(f"Seit Stunden kein USB-Stick: {waiting} nicht gespeicherte "
-                            f"{'Bild' if waiting == 1 else 'Bilder'} gelöscht", "warn")
+            self.events.add(plural(
+                waiting, "Seit Stunden kein USB-Stick: {n} nicht gespeichertes Bild gelöscht",
+                "Seit Stunden kein USB-Stick: {n} nicht gespeicherte Bilder gelöscht"), "warn")
             waiting = 0
         self.unsaved = waiting
         self.tidy_up()
@@ -1339,7 +1395,7 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
                                drucker_notiz) if note]
 
     events = EventLog(data_dir / "events.log")
-    events.add("Fotobox gestartet")
+    events.add(tr("Fotobox gestartet"))
 
     # The caption size used to be a percentage of a size derived from the text
     # area, which meant the same number gave a different size on every layout.
@@ -1396,8 +1452,8 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
         if path.exists():
             return path
         if not item["stick"]:
-            events.add(f"{path.name} ist verloren, die Box war aus, bevor es auf dem "
-                       "USB-Stick war", "error")
+            events.add(tr("{name} ist verloren, die Box war aus, bevor es auf dem USB-Stick war",
+                          name=path.name), "error")
         return None
 
     # One journal, two destinations. The stick first, and nothing without it.
@@ -1407,12 +1463,12 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
     workers = [
         SinkWorker(journal, "usb",
                    lambda path, item: journal.placed(item["id"], *usb.put(path, item["kind"])),
-                   events=events, label="USB-Stick", find=_in_memory,
+                   events=events, label=mark("USB-Stick"), find=_in_memory,
                    ready=lambda: not usb.missing),
         SinkWorker(journal, "eventpics",
                    lambda path, item: eventpics.upload(path, item["target"] or "",
                                                        item["taken_at"]),
-                   events=events, label="EventPics", strict_order=True, find=usb.find,
+                   events=events, label=mark("EventPics"), strict_order=True, find=usb.find,
                    ready=eventpics.enabled)]
     for worker in workers:
         worker.start()
@@ -1519,8 +1575,9 @@ def build_backend(config_path: Path | None = None, data_dir: Path | None = None)
             log.exception("Could not write down %s", result.name)
             for path, kind, _ in pictures:
                 usb.put(path, kind)
-            events.add("Die Speicherkarte nimmt nichts mehr an und sollte getauscht werden. Die "
-                       "Bilder sind auf dem USB-Stick, gehen aber nicht in die Galerie.", "error")
+            events.add(tr("Die Speicherkarte nimmt nichts mehr an und sollte getauscht werden. "
+                          "Die Bilder sind auf dem USB-Stick, gehen aber nicht in die Galerie."),
+                       "error")
         for worker in workers:
             worker.call()
 
@@ -1607,7 +1664,7 @@ def _start_camera(config, capture_dir: Path, use_mock: bool):
             return camera, None
         except Exception as exc:  # noqa: BLE001 - degrade instead of dying
             log.warning("Real camera unavailable, falling back to mock: %s", exc)
-            note = f"Kamera nicht verfügbar, Mock aktiv: {exc}"
+            note = tr("Camera not available, using the stand-in: {error}", error=exc)
             camera = create_camera(config, capture_dir, use_mock=True)
             camera.start()
             return camera, note
@@ -1642,7 +1699,7 @@ def _find_printer(config) -> str:
         return ""
     cfg["name"] = wahl["printer"]
     config.save()
-    return f"Drucker gewechselt: {wahl['note']}"
+    return tr("Drucker gewechselt: {note}", note=wahl["note"])
 
 
 def _printer_probe(printer_mod, ttl_s: float = 10.0, name=None):
@@ -1656,7 +1713,7 @@ def _printer_probe(printer_mod, ttl_s: float = 10.0, name=None):
     """
     import time as _time  # noqa: PLC0415
 
-    leer = {"ready": False, "queue": None, "attached": None, "reason": "noch nicht gefragt"}
+    leer = {"ready": False, "queue": None, "attached": None, "reason": "not asked yet"}
     state: dict[str, Any] = {"at": 0.0, "value": leer}
 
     def probe() -> dict[str, Any]:
@@ -1682,7 +1739,7 @@ def _start_gpio(config, use_mock: bool):
             return gpio, None
         except Exception as exc:  # noqa: BLE001 - degrade instead of dying
             log.warning("Real GPIO unavailable, falling back to mock: %s", exc)
-            note = f"GPIO nicht verfügbar, Mock aktiv: {exc}"
+            note = tr("GPIO not available, using the stand-in: {error}", error=exc)
             gpio = create_gpio(config, use_mock=True)
             gpio.start()
             return gpio, note
@@ -1701,7 +1758,7 @@ def _start_leds(config, use_mock: bool):
             return leds, None
         except Exception as exc:  # noqa: BLE001 - degrade instead of dying
             log.warning("LED strip unavailable, falling back to mock: %s", exc)
-            note = f"LED-Kette nicht verfügbar, Mock aktiv: {exc}"
+            note = tr("LED strip not available, using the stand-in: {error}", error=exc)
             leds = create_leds(config, use_mock=True)
             leds.start()
             return leds, note

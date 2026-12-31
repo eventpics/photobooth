@@ -13,12 +13,14 @@ Run it after changing the typeface, a text or the size of a box:
     python3 tests/test_text_fits.py --pictures /tmp/screens
 
     python3 tests/test_text_fits.py --scheme night
+    python3 tests/test_text_fits.py --language fr
 
 The second form also saves every screen, to look at them all. The third walks
 through them in another colour scheme. In each one every text has to stand
 out from what it is written on: white letters on a white ground fit perfectly
-and still say nothing. Needs no camera, no printer and no config.json, and
-leaves the booth's own journal, log and settings alone.
+and still say nothing. The fourth does it in another language, and no German
+word may be left on any screen. Needs no camera, no printer and no
+config.json, and leaves the booth's own journal, log and settings alone.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ import math
 import os
 import re
 import shutil
+import string
 import sys
 import tempfile
 import threading
@@ -49,9 +52,17 @@ from shiboken6 import isValid
 
 app = QApplication([])
 
+from booth import language
+from booth.language import decimal, plural, tr
 from booth.ui import theme
+from test_languages import called, constants, texts, values
 
 theme.load_fonts()
+LANGUAGE = sys.argv[sys.argv.index("--language") + 1] if "--language" in sys.argv \
+    else language.SOURCE
+language.use(LANGUAGE)
+if language.current() != LANGUAGE:
+    raise SystemExit(f"  FEHLER die Sprache {LANGUAGE} gibt es nicht")
 
 PICTURES = None
 if "--pictures" in sys.argv:
@@ -75,6 +86,72 @@ checked: set = set()
 faults: dict[str, str] = {}
 shortened: dict[str, str] = {}
 screen_name = ""
+
+# -- the words of the booth ----------------------------------------------------
+known = texts()
+
+
+def pattern(text: str) -> re.Pattern:
+    """What a text looks like once its values are in it."""
+    out, seen = "", set()
+    for literal, name, _spec, _ in string.Formatter().parse(text):
+        out += re.escape(literal)
+        if name:
+            out += f"(?P={name})" if name in seen else f"(?P<{name}>.+?)"
+            seen.add(name)
+    return re.compile(out, re.S)
+
+
+patterns = {text: pattern(text) for text in sorted(known, key=len, reverse=True) if values(text)}
+
+
+def say(german: str) -> str:
+    """What the booth says in this language where it says this in German."""
+    if german in known:
+        return tr(german)
+    for text, shape in patterns.items():
+        hit = shape.fullmatch(german)
+        if hit:
+            put = hit.groupdict()
+            return tr(text, "one" if put.get("n") == "1" else "", **put)
+    raise SystemExit(f"  FEHLER die Fotobox sagt nirgends {german!r}")
+
+
+def said(node: ast.AST) -> list[str]:
+    """What a piece of the source puts on the screen, with 123 for every value."""
+    if called(node) in ("tr", "plural"):
+        slots = node.args[1:3] if called(node) == "plural" else node.args[:1]
+        return [tr(one.value, **dict.fromkeys(values(one.value), "123"))
+                for slot in slots for one in constants(slot) or []]
+    if isinstance(node, ast.JoinedStr):
+        return ["".join(str(x.value) if isinstance(x, ast.Constant) else "123"
+                        for x in node.values)]
+    return [one.value for one in constants(node) or []]
+
+
+#: Written by a host or a neighbour, and the same in every language.
+TYPED = ("Gasthof Hirschen", "FRITZ!Box 7590 AX Gäste", "Freifunk", "Feier am See 2026",
+         "Runder Geburtstag von\nMaximiliane\nund\nChristopher\n2026",
+         "Maximiliane & Christopher", "Hochzeit von Maximiliane und Christopher im Schlosshotel",
+         "Sommerfest der Freiwilligen Feuerwehr Oberndorf 2027", "Sommerfest 2026", "Deutsch")
+#: Words that only German has.
+GERMAN = re.compile(r"[äöüÄÖÜß„]|\b(der|dem|ein|eine|einen|ist|sind|wird|und|oder|nicht|kein"
+                    r"|keine|noch|mit|für|von|vom|zum|zur|auf|nach|bitte|Bild|Bilder|Leuchte"
+                    r"|Drucker|Kamera|Einstellungen|Farbe|Vorlage|Vorlagen|Fehler|Netz"
+                    r"|Abbrechen|Weiter|Fertig|Ja|Nein|Heute|Gestern|Druck|Licht|Uhr)\b")
+
+
+def left_german(text: str) -> None:
+    """German on a screen that should speak another language."""
+    rest = text.replace("&&", "&")
+    if any(text in typed.split("\n") for typed in TYPED):
+        return
+    for typed in TYPED:
+        rest = rest.replace(typed, "")
+    if LANGUAGE != language.SOURCE and len(rest) > 1 and (
+            GERMAN.search(rest) or rest.isupper() and GERMAN.search(rest.capitalize())
+            or rest in known and tr(rest) != rest):
+        fault(text, "steht auf Deutsch da")
 
 
 # -- looking at one text -------------------------------------------------------
@@ -135,6 +212,7 @@ def drawn(p: QPainter, widget: QWidget | QPixmap, where, *rest) -> None:
         return
     checked.add(key)
     borrowed(font, text)
+    left_german(text)
     if isinstance(where, QRectF):
         flags = int(rest[0]) if len(rest) > 1 else 0
         cut = missing(font, where, flags, text)
@@ -253,6 +331,7 @@ def standard_widgets(window: QWidget) -> None:
             continue
         checked.add(key)
         borrowed(w.font(), re.sub(r"<[^>]*>", " ", text) if text.startswith("<") else text)
+        left_german(re.sub(r"<[^>]*>", " ", text))
         if w.isEnabled() and not text.startswith("<"):
             painted.append((w, QRectF(w.contentsRect()), w.palette().color(w.foregroundRole()), text))
         if isinstance(w, QLabel):
@@ -287,6 +366,7 @@ from booth.ui import preview, settings, sheets, shot, splash, templates, welcome
 from booth.ui import window
 from booth.admin import all_fields
 from booth.eventpics import StorageFull
+from booth.hardware import wifi
 from booth.hardware.camera import CameraStalled, PiCamera
 from booth.overlays import BACKGROUNDS
 from booth.scenes import build_scenes
@@ -301,7 +381,9 @@ for module in (controls, figures, guest, keyboard, log, pin, scan, settings, she
 
 work = Path(tempfile.mkdtemp(prefix="text-fits-"))
 cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
-cfg["app"].update(mock=True, first_start=False, capture_dir=str(work / "captures"))
+cfg["app"].update(mock=True, first_start=False, capture_dir=str(work / "captures"),
+                  language=LANGUAGE)
+cfg["booth"]["event_title"] = tr(cfg["booth"]["event_title"])
 cfg["light"]["kind"] = "pwm"            # a new booth has none, and no buttons for it
 if SCHEME:
     cfg.setdefault("theme", {})["scheme"] = SCHEME
@@ -396,12 +478,7 @@ def spoken_errors() -> list[str]:
                          if isinstance(k, ast.Constant) and k.value == "error"]
             elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "_toast":
                 found = node.args[:1]
-            for value in found:
-                parts = value.values if isinstance(value, ast.JoinedStr) else [value]
-                text = "".join(str(x.value) if isinstance(x, ast.Constant) else "123"
-                               for x in parts)
-                if text.strip() and " " in text:
-                    out.add(text)
+            out.update(text for value in found for text in said(value) if " " in text.strip())
     return sorted(out, key=len, reverse=True)
 
 
@@ -418,7 +495,7 @@ print("  ok   Inter in drei Schnitten: normal, halbfett, fett")
 start = splash.SplashScreen()
 for note in ("startet …", "Kamera und Leuchte werden gestartet …",
              "Oberfläche wird aufgebaut …"):
-    start.note = note
+    start.note = say(note)
     look(f"start {note}", start, picture=note == "startet …")
 
 # -- the guests ----------------------------------------------------------------
@@ -492,13 +569,13 @@ for name, printer, upload, link in (
 g._print_step("copies")
 look("gaeste wie oft")
 for note in ("Wird gedruckt …", "6 Bilder werden gedruckt …"):
-    g.print_note = note
+    g.print_note = say(note)
     g._print_step("sent")
     look(f"gaeste {note}")
 view("choose")
 look("gaeste auswahl")
 for error in ("Aufnahme ließ sich nicht rechtzeitig speichern", CameraStalled.TEXT):
-    view("failed", error=error)
+    view("failed", error=say(error))
     look(f"gaeste fehler {error[:12]}")
 
 view("idle")
@@ -517,8 +594,9 @@ for what, usb in {"fehlt": gone, "kommt": {**gone, "attached": True},
 g.status = {}
 g._zeige_stick_hinweis()
 
-long_print = ("Papier eingeklemmt. Klappe öffnen, Papier entfernen und die Taste am "
-              "Drucker drücken, danach druckt er von selbst weiter.")
+# What the driver says and nobody has translated arrives as it is.
+long_print = ("Paper jam. Open the cover, take out the paper and press the button on the "
+              "printer, it carries on by itself after that")
 system = {"temperature_c": 78.4, "memory_used_percent": 100, "memory_used_mb": 904,
           "memory_total_mb": 904, "cpu_percent": 100, "cpu_mhz": 1000, "cpu_mhz_max": 1800,
           "disk_free_gb": 104.8, "disk_total_gb": 116.9, "uptime_s": 400000,
@@ -526,7 +604,7 @@ system = {"temperature_c": 78.4, "memory_used_percent": 100, "memory_used_mb": 9
 good = {"camera_ok": True, "system": system,
         "usb": {"present": True, "attached": True, "free_gb": 104.8, "total_gb": 116.9},
         "printer": {"queue": "x", "attached": True,
-                    "media": {"sheets": 105, "percent": 100, "media": "Postkarte"},
+                    "media": {"sheets": 105, "percent": 100, "media": "Postcard"},
                     "jobs": []},
         "lamp": {"monitored": True, "connected": True, "since": time.time() - 36000},
         "network": {"up": True, "online": True, "kind": "WLAN", "ssid": "Gasthof Hirschen"},
@@ -535,8 +613,8 @@ good = {"camera_ok": True, "system": system,
 bad = {**good, "light": {"drift": {"what": "dark"}},
        "usb": {"present": False, "attached": True},
        "printer": {"queue": "x", "message": long_print,
-                   "media": {"sheets": 3, "percent": 3, "media": "Postkarte"},
-                   "jobs": ["Auftrag 1, 3 Bilder", "Auftrag 2, 1 Bild"] * 6},
+                   "media": {"sheets": 3, "percent": 3, "media": "Postcard"},
+                   "jobs": ["Canon-1", "Canon-2"] * 6},
        "lamp": {"monitored": True, "connected": False, "since": time.time() - 4000},
        "network": {"up": True, "online": False, "kind": "WLAN"},
        "eventpics": {"configured": False}}
@@ -554,7 +632,7 @@ for i, status in enumerate([good, bad, *others]):
     g._on_lamp()
     look(f"zustand {i + 1}", picture=i < 2 or 6 <= i <= 8)
 g.status_overlay.close_overlay()
-g._show_tile_note("Drucker", "Fehler", long_print)
+g._show_tile_note(say("Drucker"), say("Fehler"), long_print)
 look("zustand hinweis")
 g.note_overlay.close_overlay()
 g._on_light_value()
@@ -593,10 +671,9 @@ def through_the_networks(screen, name: str) -> None:
             ({"available": True, "connected": True, "ssid": "Gasthof Hirschen",
               "ip": "192.168.178.123", "signal": 100, "gateway": "192.168.178.1"}, {}),
             ({"available": True, "failure": {"ssid": "Gasthof Hirschen", "text":
-              "Für dieses Netz ist kein Passwort hinterlegt. Einmal von Hand verbinden, "
-              "dann merkt die Box es sich."}}, {}),
+              tr(max(wifi._GRUENDE.values(), key=len))}}, {}),
             ({"available": True}, {"cable": True}),
-            ({"available": False}, {"error": "Passwort zu kurz (mindestens 8 Zeichen)"}))):
+            ({"available": False}, {"error": say("Passwort zu kurz (mindestens 8 Zeichen)")}))):
         screen.wifi.known = {"status": state, "networks": nets, **more}
         screen.wifi.refresh()
         look(f"{name} {i + 1}", picture=i < 2)
@@ -604,10 +681,9 @@ def through_the_networks(screen, name: str) -> None:
 
 def raised(error: str) -> list[str]:
     """Every sentence this error is raised with, read from the source."""
-    return ["".join(ast.literal_eval(node.args[0]))
-            for path in (ROOT / "booth").rglob("*.py")
+    return [text for path in (ROOT / "booth").rglob("*.py")
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == error]
+            if called(node) == error for text in said(node.args[0])]
 
 
 win.open_welcome()
@@ -639,7 +715,7 @@ w._key_there()
 events = [{"linkId": f"e{i}", "title": name, "albums": []} for i, name in enumerate(
     ("Emma & Liam's Wedding", "Sommerfest der Freiwilligen Feuerwehr Oberndorf 2027"))]
 for i, result in enumerate((
-        {"ok": False, "error": "Keine Verbindung zu event.pics. Ist die Box im Netz?"},
+        {"ok": False, "error": say("Keine Verbindung: Name or service not known")},
         {"ok": True, "events": []}, {"ok": True, "events": events})):
     w._events_loaded(result)
     look(f"willkommen events {i + 1}")
@@ -652,7 +728,7 @@ for kind in welcome.LAMPS:
     look(f"willkommen leuchte {kind}")
     if kind == "godox":
         w._pair()
-        w._lamp_says("Gefunden, die Leuchte wird übernommen …")
+        w._lamp_says(say("Gefunden, die Leuchte wird übernommen …"))
         look("willkommen leuchte wird verbunden")
         for text in raised("PairingError"):
             w.busy = True
@@ -693,15 +769,15 @@ win.open_pin()
 win.pin.entered = "12"
 for i, text in enumerate(("", "Gesperrt, noch 300 Sekunden", "Falsche PIN, noch 4 Versuche",
                           "Zu viele Versuche, 300 Sekunden gesperrt")):
-    win.pin.error = text
+    win.pin.error = say(text) if text else ""
     look(f"pin {i + 1}", picture=i in (0, 3))
 win.pin.close_screen()
 
 s.open()
 look("einstellungen")
 for text in ("Gespeichert", "Eine Vorlage muss den Gästen bleiben",
-             "Leuchte nicht umgestellt: Bluetooth-Adresse fehlt"):
-    s.header.flash(text, bad=True)
+             f"Leuchte nicht umgestellt: {say('keine Bluetooth-Adresse eingetragen')}"):
+    s.header.flash(say(text), bad=True)
     look(f"einstellungen {text}", picture=False)
 s._power_ask()
 look("ausschalten")
@@ -765,7 +841,8 @@ record = {"at": time.time() - 9e5, "light": backend._photo_light(), "exposure_bi
           "colour_gain_blue": 2.15, "lens_position": 1.083, "sharp": True}
 camera_cfg = backend.config.section("camera")
 for i, (found, lux, light) in enumerate((
-        (None, None, "Leuchte nicht erreichbar: Bluetooth-Adresse fehlt"), (None, 123.4, ""),
+        (None, None, say("Godox-Leuchte nicht erreichbar: "
+                         + say("keine Bluetooth-Adresse eingetragen"))), (None, 123.4, ""),
         (record, 123.4, ""), ({**record, "light": {"kind": "other"}}, 123.4, ""),
         ({**record, "lens_position": None, "sharp": False}, 123.4, ""),
         ({**record, "lamp": False}, 123.4, ""))):
@@ -810,25 +887,23 @@ for i, (what, answer) in enumerate((
         ("status", key), ("events", {"ok": True, "events": events}),
         ("events", {"ok": True, "events": []}),
         ("events", {"ok": True, "events": events[2:]}),
-        ("events", {"ok": False, "error": "event.pics antwortet nicht, bitte später noch "
-                                          "einmal versuchen"}),
+        ("events", {"ok": False, "error": max(raised("EventPicsError"), key=len)}),
         ("status", {"ok": True, "configured": False, "qr_possible": False}))):
     s._eventpics_result(what, answer)
     look(f"galerie konto {i + 1}")
+too_large = say("20261231-235959-print.jpg ist 26.4 MB groß, erlaubt sind 25 MB")
 some = {"done": 1234, "pending": 12, "failed": 0, "last_done_at": time.time() - 9e5,
         "last_error": None, "online": True, "configured": True}
 for i, more in enumerate(({"pending": 0}, {}, {"online": False}, {"configured": False},
                           {"done": 0, "pending": 0, "last_done_at": None},
                           {"done": 0, "pending": 1}, {"done": 1, "pending": 0},
-                          {"waiting_for": "event.pics antwortet nicht, bitte später noch "
-                                          "einmal versuchen (HTTP 503)"},
+                          {"waiting_for": max(raised("EventPicsError"), key=len)},
                           {"pending": 0, "elsewhere": 1}, {"pending": 0, "elsewhere": 1234},
-                          {"pending": 0, "failed": 1}, {"pending": 0, "failed": 123, "last_error":
-                           "event.pics hat das Bild abgelehnt: Die Datei ist größer als "
-                           "erlaubt, höchstens 25 MB"})):
+                          {"pending": 0, "failed": 1},
+                          {"pending": 0, "failed": 123, "last_error": too_large})):
     s._uploads_counted({**some, **more})
     look(f"galerie stand {i + 1}")
-s._uploads_counted({**some, "full": True, "waiting_for": StorageFull.TEXT})
+s._uploads_counted({**some, "full": True, "waiting_for": tr(StorageFull.TEXT)})
 s._eventpics_result("events", {"ok": True, "events": events})
 for free, full in ((3.2 * 1024 ** 3, False), (199.9 * 1024 ** 3, False),
                    (312 * 1024 ** 2, False), (1200000, True)):
@@ -852,10 +927,9 @@ for role in theme.ROLES:
     s._pick_role(role)
     look(f"farbe waehlen {role}", picture=role == "background")
     s.colour_picker._pick(None)
-for level, text in (("", "Fotobox gestartet"), ("good", "Leuchte verbunden"),
-                    ("warn", "Upload verschoben: keine Verbindung zu event.pics, nächster "
-                             "Versuch in 60 Sekunden. " * 3),
-                    ("error", "Neustart der Fotobox: 2 Aufnahmen in Folge fehlgeschlagen")):
+for level, text in (("", say("Fotobox gestartet")), ("good", say("Leuchte wieder verbunden")),
+                    ("warn", " ".join(raised("EventPicsError")[:3])),
+                    ("error", say("Neustart der Fotobox: Timeout"))):
     backend.events.add(text, level)
 s.go("log")
 look("meldungen")
@@ -864,27 +938,30 @@ for level in s.log_page.filter.buttons:
     look(f"meldungen {level or 'alle'}", picture=level == "error")
 s.go("advanced")
 look("erweitert")
+s.go("language")
+look("sprache")
 
 s.go("")
 for path, spec in all_fields().items():
     kind = spec.get("widget") or spec["type"]
     if kind in ("text", "secret"):
-        s.keyboard.ask_text(spec["label"], "", lambda _t: None,
-                            hint=spec.get("help", "") if kind == "secret" else "",
+        s.keyboard.ask_text(tr(spec["label"]), "", lambda _t: None,
+                            hint=tr(spec.get("help", "")) if kind == "secret" else "",
                             secret=kind == "secret")
         look(f"tastatur {spec['label']}", picture=False)
     elif kind in ("number", "percent"):
-        s.keyboard.ask_number(spec["label"], spec["max"], lambda _t: None,
-                              hint=f"Von {spec['min']:g} bis {spec['max']:g}")
+        s.keyboard.ask_number(tr(spec["label"]), spec["max"], lambda _t: None,
+                              hint=tr("Von {least} bis {most}", least=decimal(f"{spec['min']:g}"),
+                                      most=decimal(f"{spec['max']:g}")))
         look(f"zahlen {spec['label']}", picture=path == "booth.countdown_s")
-s.keyboard.ask_text("Passwort für FRITZ!Box 7590 AX Gäste", "Feier am See 2026", lambda _t: None,
-                    hint="Mindestens 8 Zeichen", secret=True)
-for mode in ("lower", "upper", "symbol"):
+s.keyboard.ask_text(say("Passwort für FRITZ!Box 7590 AX Gäste"), "Feier am See 2026",
+                    lambda _t: None, hint=say("Mindestens 8 Zeichen"), secret=True)
+for mode in ("lower", "upper", "symbol", "accent", "ACCENT"):
     s.keyboard.mode = mode
     s.keyboard._layout()
     look(f"tastatur {mode}")
 s.keyboard._finish(False)
-s.keyboard.ask_text("Titel", "Runder Geburtstag von\nMaximiliane\nund\nChristopher\n2026",
+s.keyboard.ask_text(say("Titel"), "Runder Geburtstag von\nMaximiliane\nund\nChristopher\n2026",
                     lambda _t: None, lines=5)
 look("tastatur mehrere zeilen")
 s.keyboard._finish(False)
@@ -899,8 +976,8 @@ for purpose in ("eventpics", "wifi"):
     s.scan.open(purpose)
     look(f"code scannen {purpose}")
 s.scan._result({"ok": False, "gefunden": True, "error":
-                "Das ist kein WLAN-Code. Am Telefon steht er in den WLAN-Einstellungen "
-                "unter Teilen."})
+                say("Das ist kein WLAN-Code. Am Telefon steht er in den WLAN-Einstellungen "
+                    "unter Teilen, sonst auf der Karte vom Router.")})
 look("code scannen falsch")
 s.scan.open("eventpics")
 s.scan._timed_out()
@@ -914,7 +991,7 @@ for mode in ("photo", "calibrate"):
 s.shot.count.setText("3")
 s.shot._show_only(s.shot.count)
 look("aufnahme zaehlt")
-s.shot._say(s.shot.busy, "Wird eingemessen, bitte still stehen bleiben …")
+s.shot._say(s.shot.busy, say("Wird eingemessen, bitte still stehen bleiben …"))
 s.shot.clock.setText("12 s")
 s.shot._show_only(s.shot.busy, s.shot.clock)
 look("aufnahme misst")
@@ -922,13 +999,15 @@ measured = {"exposure": {"lux": 123.4, "exposure_time_us": 33000, "analogue_gain
             "white_balance": {"colour_gain_red": 2.35, "colour_gain_blue": 2.15},
             "focus": {"ok": True, "lens_position": 1.083},
             "light": {"before": 1.0, "after": 0.35}}
-missed = [{**measured, "focus": {"ok": False, "note": note}}
+missed = [{**measured, "focus": {"ok": False, "note": tr(note, help=tr(PiCamera.FOCUS_HELP))}}
           for note in PiCamera.FOCUS_NOTES.values()]
-missed.append({**missed[0], "lamp": {"note": "Die Leuchte war nicht verbunden, gemessen wurde "
-               "ohne sie. Sobald sie an ist, bitte noch einmal einmessen."}})
+missed.append({**missed[0], "lamp": {"note": say("Die Leuchte war nicht verbunden, gemessen wurde "
+               "ohne sie. Sobald sie an ist, bitte noch einmal einmessen.")}})
 for i, result in enumerate((measured, *missed,
-        {"ok": False, "error": "Einmessen nach 120 Sekunden abgebrochen. Letzter Schritt: "
-                               "helligkeit. Die Box bitte neu starten und erneut einmessen."})):
+        {"ok": False, "error": " ".join(map(say, (
+            "Einmessen nach 120 Sekunden abgebrochen.",
+            f"Letzter Schritt: {say('Schärfe wird gesucht, bitte still stehen')}.",
+            "Die Box bitte neu starten und erneut einmessen.")))})):
     s.shot.running = True
     s.shot._done(result)
     look(f"aufnahme ergebnis {i + 1}")
@@ -941,6 +1020,8 @@ if shortened:
     print("\n  Mit Auslassungspunkten gekürzt:")
     for text, out in shortened.items():
         print(f"       {out}   ({text[:70]!r})".replace("\\n", " / "))
+for text in language.missing:
+    faults[text] = "ist nicht übersetzt"
 print(f"\n  {len(checked)} Texte angesehen")
 if faults:
     print(f"  FEHLER, {len(faults)} passen nicht:")

@@ -58,6 +58,7 @@
     ]
   },
   "app": {
+    "language": "de",
     "capture_dir": "captures",
     "mock": "auto",
     "first_start": true
