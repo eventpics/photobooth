@@ -1005,7 +1005,11 @@ class Backend:
             # From here on the program is ended from outside, without a chance
             # to finish anything.
             wait_for_writes()
-            for befehl in (["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"],
+            # Without the message to everybody who is logged in: it would stand
+            # on the black screen between this one and the next. A booth set up
+            # before 2027 has no permission for that yet and takes the second.
+            for befehl in (["sudo", "-n", "/usr/sbin/shutdown", "-h", "--no-wall", "now"],
+                           ["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"],
                            ["systemctl", "poweroff"]):
                 try:
                     subprocess.run(befehl, timeout=10, capture_output=True, check=True)

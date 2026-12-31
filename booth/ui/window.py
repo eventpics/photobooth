@@ -164,6 +164,7 @@ class MainWindow(QWidget):
     def _welcomed(self) -> None:
         self.welcome.deleteLater()
         self.welcome = None
+        self.update()
         self.back_to_guests()
 
     def lend_preview(self, slot: QWidget) -> None:
@@ -209,6 +210,8 @@ class MainWindow(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         p.fillRect(self.rect(), theme.INK)
+        if self.welcome is not None:
+            self.welcome.paint_beyond(p, self.stage.x(), self.height())
         p.end()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802

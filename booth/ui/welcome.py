@@ -17,7 +17,7 @@ import logging
 import threading
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLayout, QScrollArea, QVBoxLayout,
                                QWidget)
@@ -209,6 +209,12 @@ class StepList(QWidget):
         self.current = ""
         self.done: set[str] = set()
 
+    @staticmethod
+    def paint_ground(p: QPainter, width: float, height: float) -> None:
+        p.fillRect(QRectF(0, 0, width, height), theme.INK_2)
+        p.setPen(QPen(theme.LINE, 1))
+        p.drawLine(QPointF(width - 1, 0), QPointF(width - 1, height))
+
     def show_state(self, current: str, done: set[str]) -> None:
         self.current, self.done = current, set(done)
         self.update()
@@ -217,9 +223,7 @@ class StepList(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        p.fillRect(self.rect(), theme.INK_2)
-        p.setPen(QPen(theme.LINE, 1))
-        p.drawLine(QPointF(LEFT_W - 1, 0), QPointF(LEFT_W - 1, self.height()))
+        self.paint_ground(p, LEFT_W, self.height())
 
         p.setPen(theme.BONE)
         p.setFont(theme.font(44, weight=QFont.Weight.Bold, families=theme.WORDMARK))
@@ -324,11 +328,25 @@ class WelcomeScreen(QWidget):
         self.scan = ScanScreen(self, backend, on_close=lambda: None, on_found=self._code_found)
         self.shot = ShotScreen(self, backend, on_close=self._shot_closed,
                                on_calibrated=lambda _values: None)
+        for full in (self.scan, self.shot):
+            full.installEventFilter(self)
         #: Looks again while the last page is open.
         self.look = QTimer(self)
         self.look.setSingleShot(True)
         self.look.timeout.connect(self._ask_state)
         self.hide()
+
+    # -- beyond the stage ------------------------------------------------------------
+    def paint_beyond(self, p: QPainter, left: int, height: int) -> None:
+        """The screen of the booth is a little higher than the stage. The column
+        goes on up to the edge there, or it would look cut off."""
+        if not (self.scan.isVisible() or self.shot.isVisible()):
+            self.steps.paint_ground(p, left + LEFT_W, height)
+
+    def eventFilter(self, _watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            self.window().update()
+        return False
 
     # -- going through it ------------------------------------------------------------
     def open(self) -> None:

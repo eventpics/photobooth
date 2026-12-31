@@ -117,8 +117,10 @@ echo
 echo "== Herunterfahren vom Bildschirm aus =="
 # The box does not run as root, and logind otherwise asks a confirmation for
 # powering off that nobody can answer on a touchscreen. So: one narrowly
-# scoped permission, exactly one command and nothing else.
-printf '%s ALL=(root) NOPASSWD: /usr/sbin/shutdown -h now\n' "$BENUTZER" \
+# scoped permission, exactly one command and nothing else, with and without
+# the message to everybody who is logged in.
+QUIET="/usr/sbin/shutdown -h --no-wall now"
+printf '%s ALL=(root) NOPASSWD: /usr/sbin/shutdown -h now, %s\n' "$BENUTZER" "$QUIET" \
     | sudo tee /etc/sudoers.d/photobooth-poweroff >/dev/null
 sudo chmod 440 /etc/sudoers.d/photobooth-poweroff
 if sudo visudo -c -f /etc/sudoers.d/photobooth-poweroff >/dev/null 2>&1; then

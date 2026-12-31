@@ -406,6 +406,26 @@ until(lambda: False, 0.3)
 check(not wrong, "eine Antwort, die zu spät kommt, stört niemanden")
 second = window.MainWindow(backend)
 check(second.welcome is None, "beim nächsten Einschalten ist sie gleich bereit")
+
+# The screen of the booth has 1200 lines and the stage 1080.
+def edge(x: int) -> list[str]:
+    app.processEvents()
+    shown = second.grab().toImage()
+    return [shown.pixelColor(x, y).name() for y in (5, 100, 1195)]
+
+
+second.resize(theme.STAGE_W, 1200)
+second.show()
+second.open_welcome()
+check(edge(20) == [theme.INK_2.name()] * 3 and edge(900) == [theme.INK.name()] * 3,
+      "die Spalte links reicht bis an den Rand des Bildschirms")
+second.welcome.scan.show()
+check(edge(20)[0] == theme.INK.name(), "aber nicht hinter dem großen Livebild")
+second.welcome.scan.hide()
+check(edge(20) == [theme.INK_2.name()] * 3, "danach ist sie wieder da")
+second._welcomed()
+check(edge(20)[0] == theme.INK.name(), "und am Startbildschirm gibt es sie nicht mehr")
+second.hide()
 check(not waited, "keine Seite wartet auf eine Datei oder ein Programm" +
       "".join(f"\n         {line}" for line in waited[:5]))
 
