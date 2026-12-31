@@ -610,6 +610,10 @@ win.open_welcome()
 w = win.welcome
 # Nothing is really looked for, and the answers come from here.
 w._work = lambda *_: None
+# The first picture stands in the installation guide: a new booth, where
+# nothing is done yet.
+w.done.clear()
+w.go("hello")
 look("willkommen")
 w._next()
 through_the_networks(w, "willkommen wlan")
