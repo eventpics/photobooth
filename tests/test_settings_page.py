@@ -1,7 +1,8 @@
 """The picture page: does tapping a template actually do anything.
 
-Needs a built box, because it reads the real config and the sheet thumbnails
-the warm-up drew. Run it there:
+Needs no camera, no printer and no config.json. It works on the example
+configuration, so what is set on the booth makes no difference. The thumbnails
+the warm-up drew are used where there are any, which saves drawing them again.
 
     python3 tests/test_settings_page.py
 """
@@ -16,11 +17,9 @@ from booth.backend import build_backend
 from booth.later import wait_for_writes
 
 arbeit = Path(tempfile.mkdtemp(prefix="test-"))
-cfg = json.load(open(f"{WURZEL}/config.json"))
-cfg.setdefault("app", {})["mock"] = True
+cfg = json.loads(Path(WURZEL, "config.example.json").read_text(encoding="utf-8"))
+cfg["app"].update(mock=True, first_start=False)
 cfg["app"]["capture_dir"] = str(arbeit / "captures")
-# Eigene Freigaben, damit der Test nicht davon abhängt, was gerade auf der
-# Box eingestellt ist. Die echte Konfiguration bleibt unberührt.
 cfg["booth"]["guest_choices"] = [
     {"design": "christmas-fir", "layout": "grid4"},
     {"design": "creme", "layout": "single_caption"},
@@ -29,7 +28,9 @@ cfg["booth"]["guest_choices"] = [
 ]
 ziel = arbeit / "captures" / "layouts"
 ziel.parent.mkdir(parents=True, exist_ok=True)
-shutil.copytree(f"{WURZEL}/captures/layouts", ziel, dirs_exist_ok=True)
+drawn = Path(WURZEL, "captures", "layouts")
+if drawn.is_dir():
+    shutil.copytree(drawn, ziel, dirs_exist_ok=True)
 pfad = arbeit / "config.json"
 pfad.write_text(json.dumps(cfg), encoding="utf-8")
 
