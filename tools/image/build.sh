@@ -24,7 +24,7 @@ apt-get -qq install -y --no-install-recommends \
 
 say "Grundsystem entpacken"
 mkdir -p "$ROOT"
-xz -dc /in/base.img.xz > "$CARD"
+xz -T0 -dc /in/base.img.xz > "$CARD"
 truncate -s "+$MORE" "$CARD"
 echo ', +' | sfdisk --quiet --no-reread -N 2 "$CARD"
 
@@ -60,11 +60,15 @@ say "Fotobox einrichten"
 cp /etc/resolv.conf "$ROOT/etc/resolv.conf"
 printf '#!/bin/sh\nexit 101\n' > "$ROOT/usr/sbin/policy-rc.d"
 chmod 755 "$ROOT/usr/sbin/policy-rc.d"
+# What has been fetched once stays outside, for the next image.
+mount --bind /packages "$ROOT/var/cache/apt/archives"
+echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > "$ROOT/etc/apt/apt.conf.d/99image-build"
 cp /in/software.tar /in/version /in/inside.sh "$ROOT/tmp/"
 chroot "$ROOT" /usr/bin/env -i HOME=/root TERM=dumb LANG=C.UTF-8 \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     COUNTRY="$COUNTRY" TIMEZONE="$TIMEZONE" bash /tmp/inside.sh
-rm -f "$ROOT/usr/sbin/policy-rc.d" "$ROOT/etc/resolv.conf"
+umount "$ROOT/var/cache/apt/archives"
+rm -f "$ROOT/usr/sbin/policy-rc.d" "$ROOT/etc/resolv.conf" "$ROOT/etc/apt/apt.conf.d/99image-build"
 [ -e "$ROOT/etc/resolv.conf.image" ] || [ -L "$ROOT/etc/resolv.conf.image" ] \
     && mv "$ROOT/etc/resolv.conf.image" "$ROOT/etc/resolv.conf"
 
@@ -83,6 +87,10 @@ echo "$ROOT_AT, $((blocks * 8))" | sfdisk --quiet --no-reread -N 2 "$CARD"
 truncate -s $(((ROOT_AT + blocks * 8) * 512)) "$CARD"
 echo "   $(($(stat -c %s "$CARD") / 1000000)) MB auf der Karte"
 
+if [ -n "${DRAFT:-}" ]; then
+    cp --sparse=always "$CARD" "/out/$NAME.img"
+    exit
+fi
 say "Komprimieren"
 xz -T0 -6 --stdout "$CARD" > "/out/$NAME.img.xz.part"
 mv "/out/$NAME.img.xz.part" "/out/$NAME.img.xz"

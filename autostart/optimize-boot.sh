@@ -139,13 +139,24 @@ done
 echo "${rest# } $STILL" | sudo tee "$FW/cmdline.txt" >/dev/null
 echo "   Konsole still: ohne Himbeeren, ohne Kernelmeldungen, ohne Cursor"
 
+# Whether there is such a service at all. Asked of the files and not of
+# systemd: while a memory card is being built there is none running, and
+# "systemctl cat" then knows nothing.
+present() {
+    local dir
+    for dir in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+        [ -e "$dir/$1" ] && return 0
+    done
+    return 1
+}
+
 echo
 echo "== Dienste =="
 sudo mkdir -p /etc/cloud
 sudo touch /etc/cloud/cloud-init.disabled
 echo "   cloud-init aus"
 for dienst in "${DIENSTE[@]}"; do
-    if systemctl cat "$dienst" >/dev/null 2>&1; then
+    if present "$dienst"; then
         sudo systemctl disable "$dienst" >/dev/null 2>&1 || true
         echo "   $dienst aus"
     fi
@@ -155,7 +166,7 @@ done
 # test box (systemd-analyze blame). The booth brings its own start screen as
 # soon as its window is up.
 for dienst in "${MASKIERT[@]}"; do
-    if systemctl cat "$dienst" >/dev/null 2>&1; then
+    if present "$dienst"; then
         sudo systemctl mask "$dienst" >/dev/null 2>&1 || true
         echo "   $dienst maskiert"
     fi

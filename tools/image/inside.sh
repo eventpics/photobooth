@@ -54,6 +54,12 @@ echo "$TIMEZONE" > /etc/timezone
 # The dialogue that asks for a name for the first user. It waits for a
 # keyboard that is not there, on the screen that belongs to the booth.
 systemctl mask userconfig.service >/dev/null 2>&1 || true
+# The system's own way to grow. It does nothing here, but on every start it
+# would still have the whole card trimmed, in the way of the booth.
+systemctl disable rpi-resize.service >/dev/null 2>&1 || true
+# Housekeeping for computers that run all day. A booth is off for weeks, so it
+# would all be overdue and start together with the party.
+systemctl disable man-db.timer e2scrub_all.timer dpkg-db-backup.timer >/dev/null 2>&1 || true
 # Without a country the Wi-Fi stays blocked, and nothing says so.
 rm -f /var/lib/systemd/rfkill/* /var/lib/NetworkManager/NetworkManager.state
 words=""
@@ -69,7 +75,6 @@ echo "${words# } cfg80211.ieee80211_regdom=$COUNTRY" > "$FW/cmdline.txt"
 
 say "Aufräumen"
 # Nothing that would be the same on every card, and nothing of the building.
-apt-get -qq clean
 rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /var/cache/man/* /home/*/.cache /root/.cache
 rm -f /etc/ssh/ssh_host_* /var/lib/systemd/random-seed /var/lib/NetworkManager/secret_key
 rm -f /var/lib/dbus/machine-id
@@ -78,6 +83,11 @@ rm -f /var/lib/dbus/machine-id
 truncate -s 0 /etc/machine-id
 find /var/log -type f -delete
 rm -f /root/.bash_history /home/*/.bash_history /etc/*- "$FW"/*.vor-optimize-boot
+# Up to date already. Otherwise the first start builds the linker cache and
+# the message catalogue once more, while somebody is waiting for a picture.
+journalctl --update-catalog
+ldconfig
+/usr/lib/systemd/systemd-update-done
 
 say "Prüfung"
 bad=0
@@ -104,6 +114,9 @@ PY
 [ ! -e /etc/sudoers.d/image-build ] || problem "Sonderrechte vom Bauen sind noch da"
 for unit in photobooth photobooth-card photobooth-touch photobooth-watchdog photobooth-shutdown; do
     [ -L "/etc/systemd/system/multi-user.target.wants/$unit.service" ] || problem "$unit startet nicht"
+done
+for unit in rpi-resize.service NetworkManager-wait-online.service apt-daily.timer man-db.timer; do
+    [ "$(systemctl is-enabled "$unit" 2>/dev/null)" != enabled ] || problem "$unit bremst den Start"
 done
 for list in /lib/modules/*/modules.builtin; do echo "   Kernel $(basename "$(dirname "$list")")"; done
 grep -q '^auto_initramfs=0' "$FW/config.txt" || problem "der Start braucht noch ein initramfs"

@@ -11,7 +11,11 @@
 #
 # Needs Docker, and nothing else is changed on this computer. On a Mac with an
 # Apple chip and on a Raspberry Pi it runs at full speed, everything else has
-# to emulate the processor.
+# to emulate the processor. The packages stay in the Docker volume
+# photobooth-packages, so only the first run has to fetch them.
+#
+# DRAFT=1 leaves the image as it is, without compressing it. That is half of
+# the time, and good enough for trying something out.
 #
 # What goes in is the last commit and nothing that lies around it: no
 # configuration of an actual booth, no keys, no photographs. The image is
@@ -52,9 +56,9 @@ echo "Baue $NAME aus $(basename "$BASE")"
 # Privileged, because the image is mounted in there and its system started in
 # a chroot. The container is gone afterwards.
 docker run --rm --privileged --platform linux/arm64 \
-    -v "$STAGE:/in:ro" -v "$(cd "$OUT" && pwd):/out" \
-    -e "COUNTRY=${COUNTRY:-AT}" -e "TIMEZONE=${TIMEZONE:-Europe/Vienna}" \
+    -v "$STAGE:/in:ro" -v "$(cd "$OUT" && pwd):/out" -v photobooth-packages:/packages \
+    -e "COUNTRY=${COUNTRY:-AT}" -e "TIMEZONE=${TIMEZONE:-Europe/Vienna}" -e "DRAFT=${DRAFT:-}" \
     debian:trixie-slim bash /in/build.sh "$NAME"
 
 echo
-echo "Fertig: $OUT/$NAME.img.xz"
+echo "Fertig: $OUT/$NAME.img$([ -n "${DRAFT:-}" ] || echo .xz)"
