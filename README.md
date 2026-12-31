@@ -19,6 +19,37 @@ whole on any other screen.
 
 ## On the Raspberry Pi
 
+### Finished memory card
+
+The easy way: the Raspberry Pi Imager writes a single file to the card, the card
+goes into the Pi, and when it is switched on for the first time the booth asks
+for the rest on its own screen: Wi-Fi, PIN, EventPics, lamp, measuring. No
+keyboard, no terminal. A Pi 4 and a Pi 5 take the same file.
+
+There is no download yet, but it can be built. Docker and **Raspberry Pi OS Lite
+(64-bit)** as an `.img.xz` are all that is needed:
+
+```bash
+tools/build-image.sh 2026-12-24-raspios-trixie-arm64-lite.img.xz
+```
+
+The result is in `dist/`. In the Imager it goes onto the card with "Use custom".
+Only the last commit goes in, so no configuration, no key and no photograph, and
+the script checks for that at the end.
+
+As of 31 December 2026 it has been checked in a simulated Pi 4, not on a real one
+yet.
+
+The card fits into any computer. On the drive that shows up there the booth
+understands two things:
+
+| Name | What happens when it is switched on next |
+|---|---|
+| folder `new-pin` | it asks for a new PIN, everything else stays |
+| file `ssh-key.pub` | SSH is opened for this key only, user `photobooth` |
+
+### By hand
+
 **Raspberry Pi OS Lite (64-bit)** is recommended, written with the Raspberry Pi
 Imager.
 
@@ -534,6 +565,9 @@ services of an older version that used a browser kiosk.
 | `photobooth-touch.service`, `touch-bridge.py` | touchscreens that register as a mouse |
 | `99-photobooth-usb.rules`, `usb-mount.sh` | mount a USB stick without a desktop |
 | `50-photobooth-journal.conf` | the system journal survives a reboot |
+| `photobooth-splash.service`, `photobooth-shutdown.service`, `boot-splash.sh` | start and shutdown screen |
+| `photobooth-card.service`, `card.sh` | forgotten PIN and SSH key from the drive of the card; grows the image to the size of the card |
+| `printer-reset.sh` | wakes a Selphy that stops in the middle of a print |
 | `optimize-boot.sh` | shorter boot, undo with `--undo` |
 
 ## Layout
@@ -554,8 +588,10 @@ booth/
   hardware/                 camera (picamera2), GPIO (gpiozero/lgpio), LED strip,
                             printer (CUPS), Wi-Fi (NetworkManager), system values -
                             each with a simulation
-  ui/                       the interface: guests, settings, keyboard, PIN
+  ui/                       the interface: welcome, guests, settings, keyboard, PIN
 autostart/                  autostart, watchdog, touch, USB, boot time
+tests/                      checks, they run on a desktop without a booth
+tools/build-image.sh        build the finished memory card
 tools/stress_test.py        stress test with the real camera
 tools/deploy.sh             copy to the booth and restart it
 docs/build-guide.de.md     the build guide, with photographs

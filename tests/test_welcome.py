@@ -419,6 +419,9 @@ second.show()
 second.open_welcome()
 check(edge(20) == [theme.INK_2.name()] * 3 and edge(900) == [theme.INK.name()] * 3,
       "die Spalte links reicht bis an den Rand des Bildschirms")
+check(edge(welcome.LEFT_W - 1) == [theme.LINE.name()] * 3
+      and edge(welcome.LEFT_W - 2) == [theme.INK_2.name()] * 3,
+      "und ihre Linie läuft ohne Versatz durch")
 second.welcome.scan.show()
 check(edge(20)[0] == theme.INK.name(), "aber nicht hinter dem großen Livebild")
 second.welcome.scan.hide()

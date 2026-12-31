@@ -212,8 +212,9 @@ class StepList(QWidget):
     @staticmethod
     def paint_ground(p: QPainter, width: float, height: float) -> None:
         p.fillRect(QRectF(0, 0, width, height), theme.INK_2)
-        p.setPen(QPen(theme.LINE, 1))
-        p.drawLine(QPointF(width - 1, 0), QPointF(width - 1, height))
+        # An area and not a line, which would lie on the border between two
+        # pixels and come out a little differently in the two places.
+        p.fillRect(QRectF(width - 1, 0, 1, height), theme.LINE)
 
     def show_state(self, current: str, done: set[str]) -> None:
         self.current, self.done = current, set(done)

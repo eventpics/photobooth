@@ -19,6 +19,37 @@ Bildschirm als Ganzes skaliert.
 
 ## Auf dem Raspberry Pi
 
+### Fertige Speicherkarte
+
+Der einfache Weg: Der Raspberry Pi Imager schreibt eine einzige Datei auf die
+Karte, die Karte kommt in den Pi, und beim ersten Einschalten fragt die Fotobox
+am Bildschirm nach dem Rest: WLAN, PIN, EventPics, Leuchte, Einmessen. Tastatur
+und Terminal braucht es nicht. Pi 4 und Pi 5 nehmen dieselbe Datei.
+
+Zum Herunterladen gibt es sie noch nicht, aber sie lässt sich bauen. Dafür
+reichen Docker und **Raspberry Pi OS Lite (64-bit)** als `.img.xz`:
+
+```bash
+tools/build-image.sh 2026-12-24-raspios-trixie-arm64-lite.img.xz
+```
+
+Das Ergebnis liegt danach in `dist/`. Im Imager kommt es über „Eigenes Image"
+auf die Karte. Hinein kommt nur der letzte Commit, also keine Konfiguration,
+kein Schlüssel und kein Foto, und das Skript prüft das am Ende auch nach.
+
+Stand 31.12.2026: geprüft in einem simulierten Pi 4, auf einem echten Gerät noch
+nicht.
+
+Die Karte lässt sich in jeden Rechner stecken. Auf dem Laufwerk, das dort
+erscheint, versteht die Fotobox zwei Dinge:
+
+| Name | Was beim nächsten Einschalten passiert |
+|---|---|
+| Ordner `new-pin` | sie fragt nach einer neuen PIN, alles andere bleibt |
+| Datei `ssh-key.pub` | SSH geht an, nur für diesen Schlüssel, Benutzer `photobooth` |
+
+### Von Hand
+
 Empfohlen ist **Raspberry Pi OS Lite (64-bit)**, geschrieben mit dem Raspberry
 Pi Imager.
 
@@ -554,13 +585,16 @@ braucht. Rückgängig mit `bash autostart/setup.sh --remove`. Dienste einer
 | `photobooth-touch.service`, `touch-bridge.py` | Touchscreens, die sich als Maus melden |
 | `99-photobooth-usb.rules`, `usb-mount.sh` | USB-Stick ohne Desktop einhängen |
 | `50-photobooth-journal.conf` | Systemprotokoll überlebt einen Neustart |
+| `photobooth-splash.service`, `photobooth-shutdown.service`, `boot-splash.sh` | Start- und Abschaltbildschirm |
+| `photobooth-card.service`, `card.sh` | vergessene PIN und SSH-Schlüssel vom Laufwerk der Karte, füllt beim Image die ganze Karte aus |
+| `printer-reset.sh` | weckt einen Selphy, der mitten im Druck stehen bleibt |
 | `optimize-boot.sh` | kürzerer Start, rückgängig mit `--undo` |
 
 ## Aufbau
 
 ```
 photobooth.py               Einstiegspunkt
-config.json                 alle veränderbaren Werte
+config.example.json         alle veränderbaren Werte, Vorlage für config.json
 install-pi.sh               Pakete, SPI
 set-pin.sh                  PIN für die Einstellungen neu setzen
 booth/
@@ -570,11 +604,15 @@ booth/
   eventpics.py              Upload und QR-Code je Bild
   usb.py, journal.py        Sicherung auf dem Stick, Warteschlange
   admin.py                  PIN und die Felder der Einstellungen
+  palette.py                Farben und die fertigen Farbschemen
   hardware/                 Kamera (picamera2), GPIO (gpiozero/lgpio), LED-Kette,
                             Drucker (CUPS), WLAN (NetworkManager), Systemwerte -
                             jeweils mit Simulation
-  ui/                       die Oberfläche: Gäste, Einstellungen, Tastatur, PIN
+  ui/                       die Oberfläche: Willkommen, Gäste, Einstellungen,
+                            Tastatur, PIN
 autostart/                  Autostart, Wächter, Touch, USB, Startzeit
+tests/                      Prüfungen, laufen am Rechner ohne Box
+tools/build-image.sh        die fertige Speicherkarte bauen
 tools/stress_test.py        Stresstest mit echter Kamera
 tools/deploy.sh             auf die Box übertragen und neu starten
 docs/build-guide.de.md     die Bauanleitung mit Bildern
