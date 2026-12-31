@@ -111,8 +111,9 @@ außen aussieht wie eine Box, die gar nicht erst anläuft.
 `photobooth-splash.service` zeichnet deshalb schon in der ersten Sekunde der
 Benutzerebene direkt in den Framebuffer: weiß, schwarzes Zeichen, „EventPics
 Fotobox wird gestartet", darunter ein laufender Balken. Beim Herunterfahren
-übernimmt `photobooth-shutdown.service` denselben Bildschirm mit dem Satz
-**„Gleich kannst du den Strom trennen"**. Die Box hat keinen sauberen
+übernimmt `photobooth-shutdown.service` denselben Bildschirm mit einer Bitte:
+den Strom erst trennen, wenn der Bildschirm nach etwa dreißig Sekunden dunkel
+ist. Die Box hat keinen sauberen
 Ausschalter, und zu frühes Stromtrennen ist genau das, was ein Dateisystem
 beschädigt.
 
@@ -311,8 +312,13 @@ im Vorbeigehen daran dreht, färbt jedes Bild des Abends ein.
 
 **Godox über Bluetooth.** Die Leuchten sind Knoten in einem Bluetooth-Mesh,
 keine einfachen BLE-Geräte. Das Protokoll ist nachgebaut; `install-pi.sh` holt
-die Bibliothek nach `vendor/godox-mesh` (MIT). Eingerichtet wird einmalig auf
-der Kommandozeile, die Leuchte muss dabei im Kopplungsmodus sein:
+die Bibliothek nach `vendor/godox-mesh` (MIT). Verbunden wird die Leuchte beim
+ersten Einschalten am Bildschirm: Der Willkommensbildschirm sagt, wie man sie
+zurücksetzt, und erledigt den Rest auf Knopfdruck. An der LP400Bi geht das über
+MENU → Bluetooth → Reset.
+
+Geht dabei etwas schief, zeigen dieselben Schritte auf der Kommandozeile mehr
+Einzelheiten:
 
 ```bash
 cd vendor/godox-mesh
@@ -330,9 +336,10 @@ python3 -m godox_mesh_bt set --device <Adresse> --state ../../godox-mesh-state.j
     --brightness 50 --cct 4000
 ```
 
-Danach `light.kind` auf `godox` und `light.address` auf die Adresse setzen. Das
-**ersetzt die Kopplung mit der Godox-App**. Die App sieht die Leuchte erst
-wieder nach einem Zurücksetzen.
+Danach `light.kind` auf `godox` und `light.address` auf die Adresse setzen, das
+macht der Willkommensbildschirm sonst selbst. Auf beiden Wegen **ersetzt das die
+Kopplung mit der Godox-App**. Die App sieht die Leuchte erst wieder nach einem
+Zurücksetzen.
 
 Drei Dinge, die wir am Pi gelernt haben und die die Software erledigt:
 
@@ -448,6 +455,11 @@ Byte-Reihenfolge als GRB &ndash; dann ist es kein WS2812B, sondern ein verwandte
 Typ.
 
 ### Drucker einrichten
+
+Einstecken und einschalten genügt: Die Box sucht den Drucker selbst, legt ihn in
+CUPS an und stellt das Papier ein, das darin liegt. Das gilt für jeden
+Fotodrucker, den Gutenprint kennt, und für den Selphy CP1500. Von Hand geht es
+so:
 
 ```bash
 sudo lpinfo -v | grep -i canon          # angeschlossenes Gerät samt Seriennummer

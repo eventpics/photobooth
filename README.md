@@ -109,8 +109,9 @@ box that is not starting at all.
 So `photobooth-splash.service` draws straight into the framebuffer within the
 first second of userspace: white, black mark, "EventPics Fotobox wird
 gestartet", a moving bar underneath. On the way down
-`photobooth-shutdown.service` puts up the same screen with the line **"Gleich
-kannst du den Strom trennen"**. The booth has no clean power switch, and
+`photobooth-shutdown.service` puts up the same screen and asks for the plug to
+stay in until the screen has gone dark, which takes about thirty seconds. The
+booth has no clean power switch, and
 cutting power too early is exactly what leaves a filesystem needing repair.
 
 The picture is rendered beforehand, not at boot. The first version built it
@@ -300,8 +301,13 @@ turning it in passing tints every picture of the evening.
 
 **Godox over Bluetooth.** These lamps are nodes in a Bluetooth mesh, not simple
 BLE devices. The protocol has been reverse engineered; `install-pi.sh` fetches
-the library into `vendor/godox-mesh` (MIT). Setup happens once on the command
-line, with the lamp in pairing mode:
+the library into `vendor/godox-mesh` (MIT). The lamp is paired on the screen the
+first time the booth is switched on: the welcome screen says how to reset it and
+does the rest at the touch of a button. On the LP400Bi that reset is under
+MENU → Bluetooth → Reset.
+
+If something goes wrong there, the same steps on the command line say more about
+it:
 
 ```bash
 cd vendor/godox-mesh
@@ -319,9 +325,9 @@ python3 -m godox_mesh_bt set --device <address> --state ../../godox-mesh-state.j
     --brightness 50 --cct 4000
 ```
 
-Then set `light.kind` to `godox` and `light.address` to the address. This
-**replaces the pairing with the Godox app** — the app sees the lamp again only
-after a factory reset.
+Then set `light.kind` to `godox` and `light.address` to the address, which the
+welcome screen otherwise does itself. Either way this **replaces the pairing
+with the Godox app**: the app sees the lamp again only after a factory reset.
 
 Three things we learned on the Pi, which the software handles:
 
@@ -432,6 +438,10 @@ flicker. A 74AHCT125 as a level shifter makes it clean.
 than GRB — then it is not a WS2812B but a relative.
 
 ### Setting up the printer
+
+Plugging it in and switching it on is enough: the booth finds the printer, sets
+it up in CUPS and picks the paper that is loaded. That goes for every photo
+printer Gutenprint knows, and for the Selphy CP1500. By hand it works like this:
 
 ```bash
 sudo lpinfo -v | grep -i canon          # the attached device and its serial
